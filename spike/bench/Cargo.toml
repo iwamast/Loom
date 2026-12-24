@@ -1,0 +1,18 @@
+[package]
+name = "spike-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tga", "tiff", "hdr"] }
+rayon = "1.12"
+spike-core = { path = "../core" }
+exr = "1.74.3"
+half = "2"
+tiff = "0.11.3"
+
+[dependencies.windows]
+version = "0.62"
+features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"]

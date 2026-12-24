@@ -1,0 +1,9 @@
+[workspace]
+resolver = "3"
+members = ["core", "bench", "app"]
+
+[profile.release]
+opt-level = 3
+debug = 0
+codegen-units = 16
+incremental = false

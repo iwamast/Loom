@@ -7,3 +7,10 @@ debug/
 # OS
 Thumbs.db
 Desktop.ini
+
+# Spike (step 1)
+/spike/target/
+/spike/out/
+
+# Local test assets (large, not tracked)
+/Test/
