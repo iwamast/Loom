@@ -1,0 +1,472 @@
+//! Tags and favourites: the only data here that cannot be made again, so it is written with care.
+use crate::project::{read_json, write_json};
+use crate::{Entry, Kind, Project};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+const VERSION: u32 = 1;
+
+/// Size and time of a file when last seen: finds it again after a move that went unnoticed.
+type Print = Option<(u64, i64)>;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Item {
+    tags: BTreeSet<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    print: Print,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Favorite {
+    pub path: String,
+    /// Shown instead of the file name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    print: Print,
+}
+
+impl Favorite {
+    pub fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(self.path.rsplit('/').next().unwrap())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Data {
+    version: u32,
+    /// Paths relative to the root. Those of vanished files stay: the file may come back.
+    items: BTreeMap<String, Item>,
+    favorites: Vec<Favorite>,
+}
+
+impl Default for Data {
+    fn default() -> Self {
+        Self { version: VERSION, items: BTreeMap::new(), favorites: vec![] }
+    }
+}
+
+type Stamp = Option<(SystemTime, u64)>;
+
+/// Per-user marks of one project (`pref/marks.json`). Every edit is on disk when the call returns.
+#[derive(Default)]
+pub struct Marks {
+    file: PathBuf,
+    data: Data,
+    all: BTreeSet<String>,
+    stamp: Stamp,
+    backed_up: bool,
+    /// Why the file must not be written.
+    locked: Option<String>,
+}
+
+fn stamp(p: &Path) -> Stamp {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.modified().ok()?, m.len()))
+}
+
+fn print(e: &Entry) -> Print {
+    (e.kind != Kind::Dir).then_some((e.size, e.mtime))
+}
+
+/// Moves a damaged file out of the way (never deletes it) and falls back to the last backup.
+fn read(file: &Path) -> Result<(Data, Option<String>)> {
+    let bytes = match std::fs::read(file) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Data::default(), None)),
+        Err(e) => return Err(e).context("タグとお気に入りを読めません"),
+    };
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    if serde_json::from_slice::<Version>(bytes).is_ok_and(|v| v.version > VERSION) {
+        bail!("タグとお気に入りは、新しい版の Cliotheca で保存されています");
+    }
+    if let Ok(d) = serde_json::from_slice(bytes) {
+        return Ok((d, None));
+    }
+    let secs = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let aside = file.with_file_name(format!("marks.broken-{secs}.json"));
+    std::fs::rename(file, &aside).context("壊れたタグのファイルを退避できません")?;
+    let backup: Option<Data> = read_json(&backup(file)).ok().flatten();
+    let what = if backup.is_some() { "前回の控えから戻しました" } else { "控えがないため空から始めます" };
+    let note = format!("タグとお気に入りのファイルが壊れていました。{what}（元のファイル: {}）", aside.display());
+    Ok((backup.unwrap_or_default(), Some(note)))
+}
+
+fn backup(file: &Path) -> PathBuf {
+    file.with_file_name("marks.bak.json")
+}
+
+impl Marks {
+    /// Also returns a message for the user when something was wrong with the file.
+    pub fn load(p: &Project) -> (Self, Option<String>) {
+        let mut m = Self { file: p.pref_dir.join("marks.json"), ..Default::default() };
+        let note = match m.reload() {
+            Ok(note) => note,
+            Err(e) => {
+                m.locked = Some(format!("{e:#}"));
+                m.locked.clone()
+            }
+        };
+        (m, note)
+    }
+
+    fn reload(&mut self) -> Result<Option<String>> {
+        let s = stamp(&self.file);
+        let (data, note) = read(&self.file)?;
+        (self.data, self.stamp) = (data, if note.is_some() { None } else { s });
+        self.collect();
+        Ok(note)
+    }
+
+    fn collect(&mut self) {
+        self.all = self.data.items.values().flat_map(|i| i.tags.iter().cloned()).collect();
+    }
+
+    /// `f` tells whether it changed anything.
+    fn edit(&mut self, f: impl FnOnce(&mut Data) -> bool) -> Result<bool> {
+        if let Some(l) = &self.locked {
+            bail!("{l}");
+        }
+        // Another window may have written in the meantime.
+        if stamp(&self.file) != self.stamp {
+            self.reload()?;
+        }
+        if !f(&mut self.data) {
+            return Ok(false);
+        }
+        self.data.items.retain(|_, i| !i.tags.is_empty());
+        self.collect();
+        if !self.backed_up && self.stamp.is_some() {
+            std::fs::copy(&self.file, backup(&self.file)).context("タグの控えを作れません")?;
+        }
+        self.backed_up = true;
+        write_json(&self.file, &self.data).context("タグとお気に入りを保存できません")?;
+        self.stamp = stamp(&self.file);
+        Ok(true)
+    }
+
+    /// All tags in use.
+    pub fn all_tags(&self) -> &BTreeSet<String> {
+        &self.all
+    }
+
+    pub fn tags(&self, rel: &str) -> impl Iterator<Item = &str> {
+        self.data.items.get(rel).into_iter().flat_map(|i| i.tags.iter().map(String::as_str))
+    }
+
+    pub fn has_tag(&self, rel: &str, tag: &str) -> bool {
+        self.data.items.get(rel).is_some_and(|i| i.tags.contains(tag))
+    }
+
+    pub fn favorites(&self) -> &[Favorite] {
+        &self.data.favorites
+    }
+
+    pub fn is_favorite(&self, rel: &str) -> bool {
+        self.data.favorites.iter().any(|f| f.path == rel)
+    }
+
+    pub fn add_tag(&mut self, to: &[Entry], tag: &str) -> Result<bool> {
+        let tag = tag.split_whitespace().collect::<Vec<_>>().join(" ");
+        if tag.is_empty() {
+            return Ok(false);
+        }
+        // `Rock` and `rock` are one tag: the spelling that came first wins.
+        let same = self.all.iter().find(|t| t.to_lowercase() == tag.to_lowercase());
+        let tag = same.cloned().unwrap_or(tag);
+        self.edit(|d| {
+            let mut changed = false;
+            for e in to {
+                let i = d.items.entry(e.rel.clone()).or_default();
+                i.print = print(e);
+                changed |= i.tags.insert(tag.clone());
+            }
+            changed
+        })
+    }
+
+    pub fn remove_tag(&mut self, from: &[Entry], tag: &str) -> Result<bool> {
+        self.edit(|d| from.iter().fold(false, |c, e| d.items.get_mut(&e.rel).is_some_and(|i| i.tags.remove(tag)) || c))
+    }
+
+    pub fn set_favorite(&mut self, of: &[Entry], on: bool) -> Result<bool> {
+        self.edit(|d| {
+            let before = d.favorites.len();
+            if on {
+                for e in of {
+                    if !d.favorites.iter().any(|f| f.path == e.rel) {
+                        d.favorites.push(Favorite { path: e.rel.clone(), name: None, print: print(e) });
+                    }
+                }
+            } else {
+                d.favorites.retain(|f| !of.iter().any(|e| e.rel == f.path));
+            }
+            d.favorites.len() != before
+        })
+    }
+
+    pub fn remove_favorite(&mut self, path: &str) -> Result<bool> {
+        self.edit(|d| {
+            let before = d.favorites.len();
+            d.favorites.retain(|f| f.path != path);
+            d.favorites.len() != before
+        })
+    }
+
+    /// An empty name, or the file's own, goes back to the file name.
+    pub fn rename_favorite(&mut self, path: &str, name: &str) -> Result<bool> {
+        let name = name.trim();
+        self.edit(|d| {
+            let Some(f) = d.favorites.iter_mut().find(|f| f.path == path) else { return false };
+            let own = f.path.rsplit('/').next().unwrap();
+            let new = (!name.is_empty() && name != own).then(|| name.to_string());
+            std::mem::replace(&mut f.name, new.clone()) != new
+        })
+    }
+
+    /// Takes marks along when files moved. `all` is the catalog after the change.
+    pub fn follow(&mut self, moved: &[(String, String)], fresh: &[Entry], all: &BTreeMap<String, Entry>) -> Result<bool> {
+        if self.data.items.is_empty() && self.data.favorites.is_empty() {
+            return Ok(false);
+        }
+        self.edit(|d| d.follow(moved, fresh, all))
+    }
+}
+
+impl Data {
+    fn follow(&mut self, moved: &[(String, String)], fresh: &[Entry], all: &BTreeMap<String, Entry>) -> bool {
+        let known: HashMap<&str, &str> = moved.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let mut by_print: HashMap<(u64, i64), Vec<&Entry>> = HashMap::new();
+        for e in fresh {
+            if let Some(p) = print(e) {
+                by_print.entry(p).or_default().push(e);
+            }
+        }
+        let marked = |d: &Self, r: &str| d.items.contains_key(r) || d.favorites.iter().any(|f| f.path == r);
+        let find = |d: &Self, rel: &str, print: Print| -> Option<String> {
+            if all.contains_key(rel) {
+                return None;
+            }
+            if let Some(n) = known.get(rel) {
+                return Some(n.to_string());
+            }
+            // Inside a folder that moved.
+            for (i, _) in rel.rmatch_indices('/') {
+                if let Some(n) = known.get(&rel[..i]) {
+                    let n = format!("{n}{}", &rel[i..]);
+                    if all.contains_key(&n) {
+                        return Some(n);
+                    }
+                }
+            }
+            // Vanished earlier than its new place showed up.
+            let name = rel.rsplit('/').next().unwrap();
+            let ext = |n: &str| n.rsplit_once('.').map(|x| x.1.to_lowercase());
+            let mut c = by_print.get(&print?)?.clone();
+            c.retain(|e| ext(e.name()) == ext(name) && !marked(d, &e.rel));
+            if c.len() > 1 {
+                c.retain(|e| e.name() == name);
+            }
+            if let [e] = c[..] { Some(e.rel.clone()) } else { None }
+        };
+        let old = self.clone();
+        let mut go: BTreeMap<String, String> = BTreeMap::new();
+        let paths = self.items.iter().map(|(r, i)| (r, i.print)).chain(self.favorites.iter().map(|f| (&f.path, f.print)));
+        for (rel, print) in paths {
+            if let Some(n) = find(self, rel, print) {
+                go.insert(rel.clone(), n);
+            }
+        }
+        // Take all out before putting any back: files may have swapped names.
+        let taken: Vec<_> = go.iter().filter_map(|(a, b)| Some((b.clone(), self.items.remove(a)?))).collect();
+        for (to, i) in taken {
+            let at = self.items.entry(to).or_default();
+            at.tags.extend(i.tags);
+            at.print = i.print;
+        }
+        for f in &mut self.favorites {
+            if let Some(n) = go.get(&f.path) {
+                f.path = n.clone();
+            }
+        }
+        let mut seen = BTreeSet::new();
+        self.favorites.retain(|f| seen.insert(f.path.clone()));
+        for e in fresh {
+            if let Some(i) = self.items.get_mut(&e.rel) {
+                i.print = print(e);
+            }
+            for f in self.favorites.iter_mut().filter(|f| f.path == e.rel) {
+                f.print = print(e);
+            }
+        }
+        *self != old
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Catalog;
+    use std::fs;
+
+    struct T {
+        _tmp: tempfile::TempDir,
+        p: Project,
+        c: Catalog,
+        m: Marks,
+    }
+
+    fn setup() -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Proj");
+        fs::create_dir_all(root.join("Tex/Sub")).unwrap();
+        fs::create_dir_all(root.join("Empty/In")).unwrap();
+        for (f, t) in [("Tex/a.png", "aaa"), ("Tex/b.png", "bbbb"), ("Tex/Sub/c.fbx", "c")] {
+            fs::write(root.join(f), t).unwrap();
+        }
+        let p = Project::open_in(&root, &tmp.path().join("R"), &tmp.path().join("L")).unwrap();
+        let mut c = Catalog::open(&p).unwrap();
+        c.sync_all().unwrap();
+        let (m, note) = Marks::load(&p);
+        assert!(note.is_none());
+        T { _tmp: tmp, p, c, m }
+    }
+
+    impl T {
+        fn e(&self, rels: &[&str]) -> Vec<Entry> {
+            rels.iter().map(|r| self.c.entries()[*r].clone()).collect()
+        }
+        fn mv(&self, a: &str, b: &str) {
+            fs::rename(self.p.abs(a), self.p.abs(b)).unwrap();
+        }
+        fn sync(&mut self) {
+            let d = self.c.sync_all().unwrap();
+            self.m.follow(&d.moved, &d.upserted, self.c.entries()).unwrap();
+        }
+        fn tags(&self, r: &str) -> Vec<&str> {
+            self.m.tags(r).collect()
+        }
+        fn favs(&self) -> Vec<(&str, &str)> {
+            self.m.favorites().iter().map(|f| (f.path.as_str(), f.label())).collect()
+        }
+    }
+
+    #[test]
+    fn edits_survive_reopening() {
+        let mut t = setup();
+        let both = t.e(&["Tex/a.png", "Tex/b.png"]);
+        assert!(t.m.add_tag(&both, " 岩  場 ").unwrap());
+        assert!(t.m.add_tag(&both[..1], "Rock").unwrap());
+        assert!(t.m.add_tag(&both, "rock").unwrap());
+        assert!(!t.m.add_tag(&both, "ROCK").unwrap());
+        assert!(t.m.remove_tag(&both, "岩 場").unwrap());
+        t.m.set_favorite(&t.c.entries().values().filter(|e| e.rel == "Tex" || e.rel == "Tex/b.png").cloned().collect::<Vec<_>>(), true).unwrap();
+        t.m.rename_favorite("Tex", " 素材 ").unwrap();
+        t.m = Marks::load(&t.p).0;
+        assert_eq!(t.tags("Tex/a.png"), ["Rock"]);
+        assert_eq!(t.m.all_tags().iter().collect::<Vec<_>>(), ["Rock"]);
+        assert_eq!(t.favs(), [("Tex", "素材"), ("Tex/b.png", "b.png")]);
+        t.m.rename_favorite("Tex", "").unwrap();
+        t.m.remove_favorite("Tex/b.png").unwrap();
+        assert_eq!(t.favs(), [("Tex", "Tex")]);
+    }
+
+    #[test]
+    fn follows_moves() {
+        let mut t = setup();
+        t.m.add_tag(&t.e(&["Tex/a.png", "Tex/Sub/c.fbx", "Tex/Sub"]), "x").unwrap();
+        t.m.set_favorite(&t.e(&["Tex/Sub", "Empty", "Tex/a.png"]), true).unwrap();
+        t.mv("Tex/a.png", "Tex/Sub/z.png");
+        t.sync();
+        assert_eq!((t.tags("Tex/Sub/z.png"), t.tags("Tex/a.png").len()), (vec!["x"], 0));
+        t.mv("Tex/Sub", "Moved");
+        t.mv("Empty", "empty2");
+        t.sync();
+        assert_eq!(t.favs(), [("Moved", "Moved"), ("empty2", "empty2"), ("Moved/z.png", "z.png")]);
+        assert_eq!((t.tags("Moved"), t.tags("Moved/c.fbx")), (vec!["x"], vec!["x"]));
+        // Swapped names.
+        t.m.add_tag(&t.e(&["Tex/b.png"]), "b").unwrap();
+        t.mv("Tex/b.png", "Tex/t.png");
+        t.sync();
+        assert_eq!(t.tags("Tex/t.png"), ["b"]);
+    }
+
+    #[test]
+    fn identical_files_move_with_their_folder() {
+        let mut t = setup();
+        fs::write(t.p.abs("Tex/Sub/d.png"), "aaa").unwrap();
+        let time = fs::metadata(t.p.abs("Tex/a.png")).unwrap().modified().unwrap();
+        fs::File::options().write(true).open(t.p.abs("Tex/Sub/d.png")).unwrap().set_modified(time).unwrap();
+        t.sync();
+        t.m.add_tag(&t.e(&["Tex/Sub/d.png"]), "d").unwrap();
+        t.mv("Tex", "New");
+        t.sync();
+        assert_eq!((t.tags("New/Sub/d.png"), t.tags("New/a.png").len()), (vec!["d"], 0));
+        // Deleting a tagged file must not hand its tags to an identical copy.
+        fs::remove_file(t.p.abs("New/Sub/d.png")).unwrap();
+        t.sync();
+        assert!(t.tags("New/a.png").is_empty());
+    }
+
+    #[test]
+    fn found_again_later_or_with_a_lost_cache() {
+        let mut t = setup();
+        t.m.add_tag(&t.e(&["Tex/a.png", "Tex/b.png"]), "x").unwrap();
+        // The disappearance and the new place are seen in separate rounds.
+        let away = t._tmp.path().join("a.png");
+        fs::rename(t.p.abs("Tex/a.png"), &away).unwrap();
+        t.sync();
+        assert_eq!(t.tags("Tex/a.png"), ["x"]);
+        fs::rename(&away, t.p.abs("Empty/a2.png")).unwrap();
+        t.sync();
+        assert_eq!(t.tags("Empty/a2.png"), ["x"]);
+        // Moved while the app was closed, and the cache was deleted.
+        t.mv("Tex/b.png", "Empty/In/b.png");
+        let other = Project { cache_dir: t._tmp.path().join("L2"), ..t.p.clone() };
+        fs::create_dir_all(&other.cache_dir).unwrap();
+        t.c = Catalog::open(&other).unwrap();
+        t.sync();
+        assert_eq!(t.tags("Empty/In/b.png"), ["x"]);
+    }
+
+    #[test]
+    fn damaged_file_is_kept_and_restored() {
+        let mut t = setup();
+        t.m.add_tag(&t.e(&["Tex/a.png"]), "one").unwrap();
+        t.m = Marks::load(&t.p).0;
+        t.m.add_tag(&t.e(&["Tex/a.png"]), "two").unwrap();
+        let f = t.p.pref_dir.join("marks.json");
+        fs::write(&f, "{\"version\":1,\"items\":{\"Te").unwrap();
+        let (m, note) = Marks::load(&t.p);
+        assert!(note.is_some());
+        assert_eq!(m.tags("Tex/a.png").collect::<Vec<_>>(), ["one"]);
+        t.m = m;
+        t.m.add_tag(&t.e(&["Tex/b.png"]), "three").unwrap();
+        assert_eq!(Marks::load(&t.p).0.all_tags().len(), 2);
+        assert!(fs::read_dir(&t.p.pref_dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("marks.broken-")));
+        // Written by a later version: look, but do not touch.
+        fs::write(&f, "{\"version\":2}").unwrap();
+        let (mut m, note) = Marks::load(&t.p);
+        assert!(note.is_some() && m.add_tag(&t.e(&["Tex/b.png"]), "x").is_err());
+        assert_eq!(fs::read_to_string(&f).unwrap(), "{\"version\":2}");
+    }
+
+    #[test]
+    fn two_windows_do_not_overwrite_each_other() {
+        let mut t = setup();
+        let mut other = Marks::load(&t.p).0;
+        t.m.add_tag(&t.e(&["Tex/a.png"]), "one").unwrap();
+        other.add_tag(&t.e(&["Tex/b.png"]), "two").unwrap();
+        t.m = Marks::load(&t.p).0;
+        assert_eq!((t.tags("Tex/a.png"), t.tags("Tex/b.png")), (vec!["one"], vec!["two"]));
+    }
+}

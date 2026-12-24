@@ -86,7 +86,7 @@ pub struct Project {
     pub shared: SharedConfig,
 }
 
-fn read_json<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
+pub(crate) fn read_json<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
     match std::fs::read(p) {
         // Editors on Windows like to add a BOM.
         Ok(b) => {
@@ -99,10 +99,14 @@ fn read_json<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
 }
 
 /// Write through a temp file so a crash cannot leave half a file.
-fn write_json(p: &Path, v: &impl Serialize) -> Result<()> {
+pub(crate) fn write_json(p: &Path, v: &impl Serialize) -> Result<()> {
     std::fs::create_dir_all(p.parent().context("no parent")?)?;
     let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(v)?)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    std::io::Write::write_all(&mut f, &serde_json::to_vec_pretty(v)?)?;
+    // On disk before it replaces the old file, or a power cut could leave an empty one.
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, p)?;
     Ok(())
 }

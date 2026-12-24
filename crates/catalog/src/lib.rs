@@ -1,8 +1,10 @@
 //! Projects, per-user data locations, and the file catalog (SQLite cache + live diffing).
 mod catalog;
+mod marks;
 mod project;
 
 pub use catalog::{Catalog, Delta, Entry, Kind, Meta, ThumbState, watch};
+pub use marks::{Favorite, Marks};
 pub use project::{Prefs, Project, Recent, SharedConfig, SortKey, ViewMode, data_roots};
 
 /// Stable across runs and Rust versions, unlike `DefaultHasher`.

@@ -134,7 +134,7 @@ impl Main {
         let res = self.choices(Menu::Res, "解像度", &RES, self.filter.res, |f| &mut f.res, cx);
         let tris = self.choices(Menu::Tris, "ポリゴン数", &TRIS, self.filter.tris, |f| &mut f.tris, cx);
         let clear = self.filter.active().then(|| button("clear", "条件をクリア").on_click(cx.listener(|m, _, _, cx| m.clear_filter(cx))));
-        bar.child(res).child(tris).children(clear).child(div().flex_1()).child(self.sort_menu(cx))
+        bar.child(res).child(tris).child(self.tag_menu(cx)).children(clear).child(div().flex_1()).child(self.sort_menu(cx))
     }
 
     /// A button that opens a list of choices, several of which may be on.
@@ -145,13 +145,39 @@ impl Main {
             n => format!("{label}: {n} つ ▾"),
         };
         let rows = names.iter().enumerate().map(|(i, name)| {
-            choice((label, i), name, mask & 1 << i != 0).on_click(cx.listener(move |m, _, _, cx| {
+            choice((label, i), *name, mask & 1 << i != 0).on_click(cx.listener(move |m, _, _, cx| {
                 *field(&mut m.filter) ^= 1 << i;
                 m.refilter(cx);
             }))
         });
         let rows: Vec<_> = rows.collect();
         self.dropdown(menu, title, mask != 0, false, rows, cx)
+    }
+
+    fn tag_menu(&self, cx: &mut Context<Self>) -> Div {
+        let on = &self.filter.tags;
+        let title = match on.len() {
+            0 => "タグ ▾".to_string(),
+            1 => format!("タグ: {} ▾", on.first().unwrap()),
+            n => format!("タグ: {n} つ ▾"),
+        };
+        if self.menu != Menu::Tags {
+            return self.dropdown(Menu::Tags, title, !on.is_empty(), false, vec![], cx);
+        }
+        // A chosen tag stays listed even when nothing carries it any more.
+        let all: std::collections::BTreeSet<_> = self.marks.all_tags().union(on).cloned().collect();
+        let mut rows: Vec<_> = all.into_iter().enumerate().map(|(i, t)| {
+            choice(("tag", i), t.clone(), on.contains(&t)).on_click(cx.listener(move |m, _, _, cx| {
+                if !m.filter.tags.remove(&t) {
+                    m.filter.tags.insert(t.clone());
+                }
+                m.refilter(cx);
+            }))
+        }).collect();
+        if rows.is_empty() {
+            rows.push(div().id("no-tags").px(px(8.0)).py(px(4.0)).text_color(rgb(DIM)).child("タグはまだありません。ファイルを選んで T で付けられます"));
+        }
+        self.dropdown(Menu::Tags, title, !on.is_empty(), false, rows, cx)
     }
 
     fn sort_menu(&self, cx: &mut Context<Self>) -> Div {
@@ -183,7 +209,7 @@ impl Main {
             cx.notify();
         }));
         let list = (self.menu == menu).then(|| {
-            let list = div().absolute().top(px(26.0)).w(px(190.0)).py(px(4.0)).occlude().bg(rgb(BAR)).border_1();
+            let list = div().id("menu-list").max_h(px(420.0)).overflow_y_scroll().absolute().top(px(26.0)).w(px(190.0)).py(px(4.0)).occlude().bg(rgb(BAR)).border_1();
             let list = list.border_color(rgb(0x4a4a4a)).rounded(px(4.0)).shadow_lg().children(rows);
             deferred(if right { list.right_0() } else { list.left_0() })
         });
@@ -191,7 +217,7 @@ impl Main {
     }
 }
 
-fn choice(id: impl Into<ElementId>, name: &'static str, on: bool) -> Stateful<Div> {
+fn choice(id: impl Into<ElementId>, name: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -201,5 +227,5 @@ fn choice(id: impl Into<ElementId>, name: &'static str, on: bool) -> Stateful<Di
         .hover(|s| s.bg(rgb(HOVER)))
         .cursor_pointer()
         .child(div().w(px(12.0)).flex_none().child(if on { "✓" } else { "" }))
-        .child(name)
+        .child(text(name).min_w_0())
 }

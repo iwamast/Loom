@@ -1,6 +1,7 @@
 //! Main window: folder tree, one file pane, details panel.
 mod find;
 mod input;
+mod marks;
 mod quick;
 
 use crate::engine::{Engine, Event};
@@ -8,7 +9,7 @@ use crate::filter::{self, Filter};
 use crate::images::{Images, Loaded, Want};
 use crate::listing::{self, Entries, TreeRow};
 use crate::{dragout, log};
-use clio_catalog::{Entry, Kind, Prefs, Project, Recent, ThumbState, ViewMode};
+use clio_catalog::{Entry, Kind, Marks, Prefs, Project, Recent, ThumbState, ViewMode};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::prelude::FluentBuilder;
@@ -46,6 +47,7 @@ enum Menu {
     Project,
     Res,
     Tris,
+    Tags,
     Sort,
 }
 
@@ -63,6 +65,13 @@ pub struct Main {
     menu: Menu,
     search: Entity<input::TextInput>,
     filter: Filter,
+    marks: Marks,
+    tag_input: Entity<input::TextInput>,
+    name_input: Entity<input::TextInput>,
+    /// Favourite whose name is being typed.
+    naming: Option<String>,
+    /// Favourite clicked last.
+    favorite: Option<String>,
     /// Files got new properties since the last listing.
     meta_changed: bool,
     relisting: bool,
@@ -169,9 +178,15 @@ impl Main {
             m.refilter(cx);
         })
         .detach();
+        let tag_input = cx.new(input::TextInput::new);
+        tag_input.update(cx, |i, _| i.placeholder = "タグを追加（T）".into());
+        cx.subscribe(&tag_input, |_, _, _: &input::Changed, cx| cx.notify()).detach();
+        let name_input = cx.new(input::TextInput::new);
+        let naming_focus = name_input.read(cx).focus.clone();
+        cx.on_blur(&naming_focus, window, |m, _, cx| m.finish_naming(cx)).detach();
         let start = arg.or_else(|| recent.roots.first().cloned());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, search, filter: Filter::default(), meta_changed: false, relisting: false, typed: None, error: None, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, search, filter: Filter::default(), marks: Marks::default(), tag_input, name_input, naming: None, favorite: None, meta_changed: false, relisting: false, typed: None, error: None, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             items: vec![], tree: vec![], selected: BTreeSet::new(), anchor: None, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
@@ -232,6 +247,7 @@ impl Main {
         self.sent_visible.clear();
         (self.error, self.note, self.loaded, self.pending, self.ready_logged) = (None, None, false, 0, false);
         self.prefs = project.load_prefs();
+        self.load_marks(&project);
         self.saved = self.prefs.clone();
         self.expanded = self.prefs.expanded.iter().cloned().collect();
         if let Err(e) = self.recent.push(&project.root) {
@@ -280,9 +296,10 @@ impl Main {
                         self.entries.remove(r);
                         self.selected.remove(r);
                     }
-                    for e in d.upserted {
-                        self.entries.insert(e.rel.clone(), e);
+                    for e in &d.upserted {
+                        self.entries.insert(e.rel.clone(), e.clone());
                     }
+                    self.follow(&d.moved, &d.upserted);
                     relist = true;
                 }
                 Event::Thumb(e) => {
@@ -335,7 +352,7 @@ impl Main {
         }
         let t = std::time::Instant::now();
         let p = &self.prefs;
-        self.items = filter::list(&self.entries, &p.folder, &self.filter, p.deep, p.sort, p.descending);
+        self.items = filter::list(&self.entries, &self.marks, &p.folder, &self.filter, p.deep, p.sort, p.descending);
         log(|| format!("listed {} of {} in {:.1} ms", self.items.len(), self.entries.len(), t.elapsed().as_secs_f64() * 1e3));
         if self.loaded && !self.selected.is_empty() {
             // What is not listed must not be copied or dragged along unseen.
@@ -497,6 +514,9 @@ impl Main {
         if self.search.read(cx).focus.is_focused(window) {
             return self.search_key(e, window, cx);
         }
+        if self.typing(window, cx) {
+            return self.marks_key(e, window, cx);
+        }
         if self.quick.is_open() {
             return self.quick_key(e, window, cx);
         }
@@ -509,6 +529,13 @@ impl Main {
                 cx.notify();
             }
             "f" if m.control => self.focus_search(window, cx),
+            "d" if m.control => self.toggle_favorite(cx),
+            "t" if !m.control && !m.alt => {
+                self.focus_tags(window, cx);
+                // Or the letter itself would be typed into the box.
+                cx.stop_propagation();
+            }
+            "f2" => self.start_naming(window, cx),
             "backspace" => self.up(cx),
             "space" => self.open_quick(false, cx),
             "left" => self.step(-1, false, window, cx),
@@ -631,7 +658,9 @@ impl Main {
                 row = row.child(
                     self.item(&e.rel, i, cx)
                         .w(px(size))
+                        .relative()
                         .child(div().size(px(size)).p(px(3.0)).child(pic))
+                        .children(self.badges(&e.rel))
                         .child(text(e.name().to_string()).h(px(LABEL_H)).px(px(4.0)).text_size(px(11.0)).text_center()),
                 );
             }
@@ -663,6 +692,8 @@ impl Main {
                         let dir = e.rel.rsplit_once('/').map_or("", |(d, _)| d);
                         text(format!("/{dir}")).flex_1().min_w_0().text_color(rgb(DIM))
                     }))
+                    .child(text(self.marks.tags(&e.rel).collect::<Vec<_>>().join(", ")).w(px(130.0)).flex_none().text_color(rgb(0x7f9fbc)))
+                    .child(div().w(px(12.0)).flex_none().text_color(rgb(0xd0b060)).child(if self.marks.is_favorite(&e.rel) { "★" } else { "" }))
                     .child(text(e.ext().to_uppercase()).w(px(60.0)).flex_none().text_color(rgb(DIM)))
                     .child(text(summary(&e)).w(px(130.0)).flex_none().text_color(rgb(DIM)))
                     .child(text(size).w(px(80.0)).flex_none().text_right().text_color(rgb(DIM))),
@@ -750,15 +781,17 @@ impl Main {
         .collect()
     }
 
-    fn details(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let panel = div().w(px(DETAILS_W)).flex_none().h_full().bg(rgb(PANEL)).border_l_1().border_color(rgb(LINE)).p(px(12.0));
+    fn details(&mut self, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let tags = self.tag_panel(cx);
+        let panel = div().id("details-panel").overflow_y_scroll().w(px(DETAILS_W)).flex_none().h_full().bg(rgb(PANEL)).border_l_1().border_color(rgb(LINE)).p(px(12.0));
         let panel = panel.flex().flex_col().gap(px(8.0));
         if self.selected.len() > 1 {
             let sum = self.selected.iter().filter_map(|r| self.entries.get(r)).map(|e| e.size).sum();
             return panel
                 .child(format!("{} 個を選択中", self.selected.len()))
                 .child(div().text_color(rgb(DIM)).child(format!("合計 {}", listing::file_size(sum))))
-                .child(button("copy", "パスをコピー").on_click(cx.listener(|m, _, _, cx| m.copy_paths(cx))));
+                .child(tags)
+                .child(div().flex().child(button("copy", "パスをコピー").on_click(cx.listener(|m, _, _, cx| m.copy_paths(cx)))));
         }
         let sel = self.selected.first().and_then(|r| self.entries.get(r)).cloned();
         let (Some(e), Some(o)) = (sel, &self.open) else {
@@ -777,6 +810,7 @@ impl Main {
             .child(div().size(px(side)).flex_none().bg(rgb(BG)).child(pic))
             .child(div().text_size(px(14.0)).child(e.name().to_string()))
             .children(rows)
+            .child(tags)
             .child(div().text_color(rgb(DIM)).text_size(px(11.0)).child(path))
             .child(
                 div()
@@ -810,6 +844,7 @@ impl Main {
                 cx.notify();
             })))
             .child(button("up", "↑").on_click(cx.listener(|m, _, _, cx| m.up(cx))))
+            .child(self.star_button(cx))
             .child(text(path).flex_1().min_w_0().px(px(6.0)).py(px(2.0)).bg(rgb(BG)).rounded(px(3.0)))
             .child(button("mode", mode).on_click(cx.listener(|m, _, _, cx| {
                 m.prefs.full_paths = !m.prefs.full_paths;
@@ -981,7 +1016,7 @@ impl Render for Main {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(div().w(px(TREE_W)).flex_none().h_full().bg(rgb(PANEL)).border_r_1().border_color(rgb(LINE)).child(tree.size_full()))
+                    .child(div().w(px(TREE_W)).flex_none().h_full().bg(rgb(PANEL)).border_r_1().border_color(rgb(LINE)).flex().flex_col().children(self.open.is_some().then(|| self.favorites_panel(cx))).child(div().flex_1().min_h_0().child(tree.size_full())))
                     .child(div().flex_1().min_w_0().h_full().flex().flex_col().child(pane))
                     .children(details),
             )

@@ -1,7 +1,8 @@
 //! Searching, filtering and sorting the catalog.
 use crate::listing::{self, Entries, natural};
-use clio_catalog::{Entry, Kind, SortKey};
+use clio_catalog::{Entry, Kind, Marks, SortKey};
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 use std::ops::Bound;
 use unicode_normalization::UnicodeNormalization;
 
@@ -18,11 +19,13 @@ pub struct Filter {
     pub kinds: u8,
     pub res: u8,
     pub tris: u8,
+    /// All of these must be there.
+    pub tags: BTreeSet<String>,
 }
 
 impl Filter {
     pub fn active(&self) -> bool {
-        !self.text.trim().is_empty() || self.by_type()
+        !self.text.trim().is_empty() || !self.tags.is_empty() || self.by_type()
     }
 
     /// Folders have none of these properties, so they are left out.
@@ -90,7 +93,7 @@ impl Query {
 }
 
 /// The items to show for `dir`: folders first, then files, each in the chosen order.
-pub fn list(all: &Entries, dir: &str, f: &Filter, deep: bool, sort: SortKey, descending: bool) -> Vec<String> {
+pub fn list(all: &Entries, marks: &Marks, dir: &str, f: &Filter, deep: bool, sort: SortKey, descending: bool) -> Vec<String> {
     let mut v: Vec<&Entry> = if f.active() && deep {
         let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
         let inside = all.range::<String, _>((Bound::Included(&prefix), Bound::Unbounded));
@@ -101,7 +104,7 @@ pub fn list(all: &Entries, dir: &str, f: &Filter, deep: bool, sort: SortKey, des
     if f.active() {
         let q = Query::new(&f.text);
         let skip = if dir.is_empty() { 0 } else { dir.len() + 1 };
-        v.retain(|e| f.accepts(e) && q.matches(&e.rel[skip..]));
+        v.retain(|e| f.accepts(e) && f.tags.iter().all(|t| marks.has_tag(&e.rel, t)) && q.matches(&e.rel[skip..]));
     }
     let by = |a: &Entry, b: &Entry| {
         // Files without the property come last in either direction.
@@ -155,7 +158,7 @@ mod tests {
     }
 
     fn find(dir: &str, f: Filter, deep: bool) -> Vec<String> {
-        list(&all(), dir, &f, deep, SortKey::Name, false)
+        list(&all(), &Marks::default(), dir, &f, deep, SortKey::Name, false)
     }
 
     fn text(t: &str) -> Filter {
@@ -191,7 +194,7 @@ mod tests {
     #[test]
     fn sorting() {
         let f = Filter::default();
-        let by = |k, d| list(&all(), "Env", &f, false, k, d).into_iter().map(|r| r[4..].to_string()).collect::<Vec<_>>();
+        let by = |k, d| list(&all(), &Marks::default(), "Env", &f, false, k, d).into_iter().map(|r| r[4..].to_string()).collect::<Vec<_>>();
         assert_eq!(by(SortKey::Name, true), ["sub", "岩ガケ.png", "Rock_10.fbx", "Rock_2.png", "note.txt"]);
         assert_eq!(by(SortKey::Size, true), ["sub", "Rock_2.png", "Rock_10.fbx", "岩ガケ.png", "note.txt"]);
         assert_eq!(by(SortKey::Resolution, false), ["sub", "岩ガケ.png", "Rock_2.png", "note.txt", "Rock_10.fbx"]);

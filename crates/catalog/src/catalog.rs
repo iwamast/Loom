@@ -106,10 +106,60 @@ struct Found {
     mtime: i64,
 }
 
+/// Folders carry no identity of their own: judge by where their files went.
+fn moved_dirs(files: &[(String, String)], gone: &[&Entry], fresh: &[Entry]) -> Vec<(String, String)> {
+    let old: BTreeSet<&str> = gone.iter().filter(|e| e.kind == Kind::Dir).map(|e| e.rel.as_str()).collect();
+    let new: BTreeSet<&str> = fresh.iter().filter(|e| e.kind == Kind::Dir).map(|e| e.rel.as_str()).collect();
+    let mut votes: BTreeMap<&str, BTreeMap<&str, usize>> = BTreeMap::new();
+    for (a, b) in files {
+        let (mut a, mut b) = (a.as_str(), b.as_str());
+        while let (Some((da, na)), Some((db, nb))) = (a.rsplit_once('/'), b.rsplit_once('/')) {
+            if na != nb {
+                break;
+            }
+            if old.contains(da) && new.contains(db) {
+                *votes.entry(da).or_default().entry(db).or_default() += 1;
+            }
+            (a, b) = (da, db);
+        }
+    }
+    let mut out: BTreeMap<&str, &str> = BTreeMap::new();
+    for (a, v) in &votes {
+        out.insert(a, v.iter().max_by_key(|x| x.1).unwrap().0);
+    }
+    // Folders without files: only when there is a single, equally built candidate.
+    let top = |s: &BTreeSet<&str>, taken: &dyn Fn(&str) -> bool| -> Vec<String> {
+        s.iter().filter(|r| !s.contains(parent(r)) && !taken(r)).map(|r| r.to_string()).collect()
+    };
+    let a = top(&old, &|r| out.contains_key(r));
+    let b = top(&new, &|r| out.values().any(|v| *v == r));
+    let mut out: Vec<_> = out.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+    if let ([a], [b]) = (a.as_slice(), b.as_slice()) {
+        let inside = |s: &BTreeSet<&str>, d: &str| -> Vec<String> {
+            s.iter().filter_map(|r| r.strip_prefix(d)).filter(|t| t.is_empty() || t.starts_with('/')).map(str::to_string).collect()
+        };
+        let empty = |mut it: Box<dyn Iterator<Item = &Entry> + '_>, d: &str| {
+            !it.any(|e| e.kind != Kind::Dir && e.rel.strip_prefix(d).is_some_and(|t| t.starts_with('/')))
+        };
+        let name = |r: &str| r.rsplit('/').next().unwrap().to_string();
+        let shape = inside(&old, a);
+        if (parent(a) == parent(b) || name(a) == name(b))
+            && shape == inside(&new, b)
+            && empty(Box::new(gone.iter().copied()), a)
+            && empty(Box::new(fresh.iter()), b)
+        {
+            out.extend(shape.iter().map(|t| (format!("{a}{t}"), format!("{b}{t}"))));
+        }
+    }
+    out
+}
+
 #[derive(Default, Debug)]
 pub struct Delta {
     pub upserted: Vec<Entry>,
     pub removed: Vec<String>,
+    /// Old and new place of files and folders among the above that are the same thing, moved.
+    pub moved: Vec<(String, String)>,
 }
 
 impl Delta {
@@ -336,18 +386,35 @@ impl Catalog {
             }
             fresh.push(Entry::new(f));
         }
-        let mut wanted: HashMap<(String, u64, i64), usize> = HashMap::new();
-        for e in &fresh {
-            *wanted.entry((e.ext(), e.size, e.mtime)).or_default() += 1;
+        let mut wanted: HashMap<(String, u64, i64), Vec<usize>> = HashMap::new();
+        for (i, e) in fresh.iter().enumerate().filter(|(_, e)| e.kind != Kind::Dir) {
+            wanted.entry((e.ext(), e.size, e.mtime)).or_default().push(i);
         }
-        for e in fresh.iter_mut().filter(|e| e.kind != Kind::Dir) {
-            let k = (e.ext(), e.size, e.mtime);
-            if let (Some([old]), Some(1)) = (moved.get(&k).map(Vec::as_slice), wanted.get(&k)) {
-                let old = &self.entries[*old];
-                (e.key, e.thumb, e.meta) = (old.key, old.thumb, old.meta.clone());
+        let mut pairs = vec![];
+        for (k, new) in &wanted {
+            let Some(old) = moved.get(k) else { continue };
+            if let ([o], [n]) = (old.as_slice(), new.as_slice()) {
+                pairs.push((o.to_string(), *n));
+                continue;
+            }
+            // Identical files: the name tells them apart, if it is unique as well.
+            for o in old {
+                let name = |r: &str| r.rsplit('/').next().unwrap().to_string();
+                let same: Vec<_> = new.iter().filter(|i| fresh[**i].name() == name(o)).collect();
+                if let ([n], 1) = (same.as_slice(), old.iter().filter(|x| name(x) == name(o)).count()) {
+                    pairs.push((o.to_string(), **n));
+                }
             }
         }
-        let delta = Delta { upserted: fresh, removed: gone };
+        let mut moved = vec![];
+        for (o, n) in pairs {
+            let (old, e) = (&self.entries[&o], &mut fresh[n]);
+            (e.key, e.thumb, e.meta) = (old.key, old.thumb, old.meta.clone());
+            moved.push((o, e.rel.clone()));
+        }
+        let old: Vec<&Entry> = gone.iter().filter_map(|g| self.entries.get(g)).collect();
+        moved.extend(moved_dirs(&moved, &old, &fresh));
+        let delta = Delta { upserted: fresh, removed: gone, moved };
         if !delta.is_empty() {
             let tx = self.db.transaction()?;
             {
