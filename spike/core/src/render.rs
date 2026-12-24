@@ -13,10 +13,70 @@ pub struct Camera {
     pub yaw: f32,
     pub pitch: f32,
     pub zoom: f32,
+    /// Offset of the look-at point from the model centre, in model radii.
+    pub target: Vec3,
 }
 impl Default for Camera {
     fn default() -> Self {
-        Self { yaw: 0.7, pitch: 0.4, zoom: 1.0 }
+        Self { yaw: 0.7, pitch: 0.4, zoom: 1.0, target: Vec3::ZERO }
+    }
+}
+
+const FOV: f32 = 35.0 * std::f32::consts::PI / 180.0;
+
+impl Camera {
+    /// Unit vector from the look-at point to the eye.
+    fn dir(&self) -> Vec3 {
+        Vec3::new(self.yaw.sin() * self.pitch.cos(), self.pitch.sin(), self.yaw.cos() * self.pitch.cos())
+    }
+
+    /// Eye distance in model radii: the model fits the shorter side at zoom 1.
+    fn dist(&self, aspect: f32) -> f32 {
+        let half = if aspect < 1.0 { ((FOV * 0.5).tan() * aspect).atan() } else { FOV * 0.5 };
+        1.0 / half.sin() / self.zoom
+    }
+
+    /// Pan by a mouse movement in pixels so the model stays under the cursor.
+    pub fn pan(&mut self, dx: f32, dy: f32, (w, h): (u32, u32)) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let per_px = 2.0 * self.dist(w as f32 / h as f32) * (FOV * 0.5).tan() / h as f32;
+        let back = self.dir();
+        let right = Vec3::Y.cross(back).normalize();
+        self.target += (right * -dx + back.cross(right) * dy) * per_px;
+    }
+
+    /// View-projection matrix and eye position in world space.
+    pub fn matrix(&self, center: Vec3, radius: f32, (w, h): (u32, u32)) -> (Mat4, Vec3) {
+        let aspect = w as f32 / h as f32;
+        let dist = self.dist(aspect) * radius;
+        let at = center + self.target * radius;
+        let eye = at + self.dir() * dist;
+        // After panning and rotating, the model may be nearer or farther than the look-at point.
+        let reach = radius * (1.1 + self.target.length());
+        let proj = Mat4::perspective_rh(FOV, aspect, (dist - reach).max(dist * 0.01), dist + reach);
+        (proj * Mat4::look_at_rh(eye, at, Vec3::Y), eye)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pan_keeps_model_under_cursor() {
+        for size in [(720, 480), (400, 900)] {
+            for (yaw, pitch, zoom) in [(0.7, 0.4, 1.0), (-2.0, -1.2, 5.0), (3.0, 1.5, 0.3)] {
+                let mut cam = Camera { yaw, pitch, zoom, ..Default::default() };
+                let (c, r) = (Vec3::new(10.0, -3.0, 5.0), 42.0);
+                cam.pan(60.0, -35.0, size);
+                let p = cam.matrix(c, r, size).0.project_point3(c);
+                let px = (p.x * 0.5 * size.0 as f32, -p.y * 0.5 * size.1 as f32);
+                assert!((px.0 - 60.0).abs() < 0.1 && (px.1 + 35.0).abs() < 0.1, "{px:?}");
+                assert!((0.0..=1.0).contains(&p.z));
+            }
+        }
     }
 }
 
@@ -187,19 +247,7 @@ impl Gpu {
     ) -> wgpu::CommandEncoder {
         let pipeline = self.pipeline(format);
         if let Some(m) = mesh {
-            let dir = Vec3::new(
-                cam.yaw.sin() * cam.pitch.cos(),
-                cam.pitch.sin(),
-                cam.yaw.cos() * cam.pitch.cos(),
-            );
-            let fov = 35f32.to_radians();
-            let aspect = t.size.0 as f32 / t.size.1 as f32;
-            let half = if aspect < 1.0 { ((fov * 0.5).tan() * aspect).atan() } else { fov * 0.5 };
-            let dist = m.radius / half.sin() / cam.zoom;
-            let eye = m.center + dir * dist;
-            let near = (dist - m.radius * 1.1).max(dist * 0.01);
-            let proj = Mat4::perspective_rh(fov, aspect, near, dist + m.radius * 1.1);
-            let mvp = proj * Mat4::look_at_rh(eye, m.center, Vec3::Y);
+            let (mvp, eye) = cam.matrix(m.center, m.radius, t.size);
             let mut u = [0f32; 20];
             u[..16].copy_from_slice(&mvp.to_cols_array());
             u[16..19].copy_from_slice(&eye.to_array());

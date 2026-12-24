@@ -1,5 +1,5 @@
 //! Quick look: a wgpu 3D view over a GPUI window. `quicklook <mesh> child|popup [--auto]`
-//! Space: toggle, drag: rotate, wheel: zoom, Enter: open a separate viewer window.
+//! Space: toggle, left drag: rotate, middle drag: pan, wheel: zoom, Enter: open a separate viewer window.
 use gpui::*;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use spike_app::view3d::{Kind, View3d};
@@ -187,6 +187,17 @@ fn autotest(main: isize, child: bool, sh: Arc<spike_app::view3d::Shared>) {
         }
         std::thread::sleep(Duration::from_millis(100));
         println!("wheel: zoom {z:.2} -> {:.2}", sh.camera().zoom);
+        sh.set_camera(Default::default());
+        // Middle-button pan must move the target and leave the rotation alone.
+        let _ = PostMessageW(Some(h(view)), WM_MBUTTONDOWN, WPARAM(0x10), l(200, 200));
+        for i in 1..=20 {
+            let _ = PostMessageW(Some(h(view)), WM_MOUSEMOVE, WPARAM(0x10), l(200 + i * 8, 200 + i * 4));
+        }
+        let _ = PostMessageW(Some(h(view)), WM_MBUTTONUP, WPARAM(0), l(360, 280));
+        let _ = PostMessageW(Some(h(view)), WM_MOUSEMOVE, WPARAM(0), l(10, 10)); // released: no effect
+        std::thread::sleep(Duration::from_millis(100));
+        println!("pan 160,80px: {:?}", sh.camera());
+        std::thread::sleep(Duration::from_secs(2)); // time for a screenshot
         sh.set_camera(Default::default());
         // 3. Move / resize the main window every refresh while sampling both rects at each composition.
         for resize in [false, true] {

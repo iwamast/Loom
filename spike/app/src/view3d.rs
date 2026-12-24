@@ -66,12 +66,18 @@ impl Shared {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Drag {
+    Rotate,
+    Pan,
+}
+
 type KeyFn = Box<dyn Fn(u16)>;
 
 struct WinData {
     shared: Arc<Shared>,
     kind: Kind,
-    drag: Option<(i32, i32)>,
+    drag: Option<(Drag, i32, i32)>,
     on_key: KeyFn,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -141,22 +147,35 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             return DefWindowProcW(h, msg, wp, lp);
         }
         match msg {
-            WM_LBUTTONDOWN => {
-                (*p).drag = Some(xy(lp));
+            WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+                let (x, y) = xy(lp);
+                let kind = if msg == WM_MBUTTONDOWN { Drag::Pan } else { Drag::Rotate };
+                (*p).drag = Some((kind, x, y));
                 SetCapture(h);
             }
-            WM_LBUTTONUP => {
-                (*p).drag = None;
-                let _ = ReleaseCapture();
+            WM_LBUTTONUP | WM_MBUTTONUP => {
+                // Ignore the release of a button that did not start the current drag.
+                let kind = if msg == WM_MBUTTONUP { Drag::Pan } else { Drag::Rotate };
+                if (*p).drag.is_some_and(|d| d.0 == kind) {
+                    (*p).drag = None;
+                    let _ = ReleaseCapture();
+                }
             }
+            WM_CAPTURECHANGED => (*p).drag = None,
             WM_MOUSEMOVE => {
                 let at = Instant::now();
-                if let Some((x0, y0)) = (*p).drag {
+                if let Some((kind, x0, y0)) = (*p).drag {
                     let (x, y) = xy(lp);
-                    (*p).drag = Some((x, y));
+                    (*p).drag = Some((kind, x, y));
                     (*p).shared.change(|s| {
-                        s.cam.yaw -= (x - x0) as f32 * 0.01;
-                        s.cam.pitch = (s.cam.pitch + (y - y0) as f32 * 0.01).clamp(-1.5, 1.5);
+                        let (dx, dy) = ((x - x0) as f32, (y - y0) as f32);
+                        match kind {
+                            Drag::Rotate => {
+                                s.cam.yaw -= dx * 0.01;
+                                s.cam.pitch = (s.cam.pitch + dy * 0.01).clamp(-1.5, 1.5);
+                            }
+                            Drag::Pan => s.cam.pan(dx, dy, s.size),
+                        }
                         s.input_at.get_or_insert(at);
                     });
                 }
