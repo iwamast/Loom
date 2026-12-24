@@ -1,0 +1,537 @@
+use crate::{Project, fnv1a};
+use anyhow::{Context, Result};
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Bound;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+const SCHEMA: i32 = 1;
+const IGNORED: &[&str] =
+    &[".git", ".svn", ".hg", ".vs", "$recycle.bin", "system volume information", "thumbs.db", "desktop.ini"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Dir = 0,
+    Image = 1,
+    Mesh = 2,
+    Other = 3,
+}
+
+impl Kind {
+    pub fn of(name: &str) -> Self {
+        match ext(name).as_str() {
+            "jpg" | "jpeg" | "png" | "tga" | "tif" | "tiff" | "exr" | "hdr" => Self::Image,
+            "fbx" | "obj" => Self::Mesh,
+            _ => Self::Other,
+        }
+    }
+}
+
+fn ext(name: &str) -> String {
+    // Houdini's compressed geometry has a two-part extension.
+    if name.to_ascii_lowercase().ends_with(".bgeo.sc") {
+        return "bgeo.sc".into();
+    }
+    name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThumbState {
+    /// Not a type we render; show an icon.
+    None = 0,
+    Pending = 1,
+    Ready = 2,
+    Failed = 3,
+}
+
+/// Facts learnt while making the thumbnail.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Meta {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub channels: Option<u8>,
+    pub bits: Option<u8>,
+    pub float: bool,
+    pub triangles: Option<u64>,
+    pub vertices: Option<u64>,
+    pub parts: Option<u32>,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// Path below the root with `/` separators, e.g. `Mesh/Env/a.fbx`.
+    pub rel: String,
+    pub kind: Kind,
+    pub size: u64,
+    /// 100 ns units since the Unix epoch (Windows file time resolution).
+    pub mtime: i64,
+    pub key: u64,
+    pub thumb: ThumbState,
+    pub meta: Meta,
+}
+
+impl Entry {
+    fn new(f: Found) -> Self {
+        let key = fnv1a(&[f.rel.as_bytes(), &f.size.to_le_bytes(), &f.mtime.to_le_bytes()]);
+        let thumb = match f.kind {
+            Kind::Image | Kind::Mesh => ThumbState::Pending,
+            _ => ThumbState::None,
+        };
+        Self { rel: f.rel, kind: f.kind, size: f.size, mtime: f.mtime, key, thumb, meta: Meta::default() }
+    }
+    pub fn name(&self) -> &str {
+        self.rel.rsplit('/').next().unwrap()
+    }
+    pub fn parent(&self) -> &str {
+        parent(&self.rel)
+    }
+    pub fn ext(&self) -> String {
+        if self.kind == Kind::Dir { String::new() } else { ext(self.name()) }
+    }
+}
+
+fn parent(rel: &str) -> &str {
+    rel.rsplit_once('/').map_or("", |(d, _)| d)
+}
+
+#[derive(Clone, Debug)]
+struct Found {
+    rel: String,
+    kind: Kind,
+    size: u64,
+    mtime: i64,
+}
+
+#[derive(Default, Debug)]
+pub struct Delta {
+    pub upserted: Vec<Entry>,
+    pub removed: Vec<String>,
+}
+
+impl Delta {
+    pub fn is_empty(&self) -> bool {
+        self.upserted.is_empty() && self.removed.is_empty()
+    }
+}
+
+pub struct Catalog {
+    root: PathBuf,
+    ignore: Vec<String>,
+    db: Connection,
+    entries: BTreeMap<String, Entry>,
+}
+
+fn open_db(path: &Path) -> Result<Connection> {
+    let db = Connection::open(path)?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+    let v: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if v != SCHEMA {
+        // Only a cache: rebuild instead of migrating.
+        db.execute_batch(&format!(
+            "DROP TABLE IF EXISTS entry;
+             CREATE TABLE entry(rel TEXT PRIMARY KEY, kind INTEGER NOT NULL, size INTEGER NOT NULL,
+               mtime INTEGER NOT NULL, key INTEGER NOT NULL, thumb INTEGER NOT NULL, meta TEXT NOT NULL) WITHOUT ROWID;
+             PRAGMA user_version={SCHEMA};"
+        ))?;
+    }
+    Ok(db)
+}
+
+fn load(db: &Connection) -> Result<BTreeMap<String, Entry>> {
+    let mut st = db.prepare("SELECT rel,kind,size,mtime,key,thumb,meta FROM entry")?;
+    let rows = st.query_map([], |r| {
+        Ok(Entry {
+            rel: r.get(0)?,
+            kind: match r.get::<_, i64>(1)? {
+                0 => Kind::Dir,
+                1 => Kind::Image,
+                2 => Kind::Mesh,
+                _ => Kind::Other,
+            },
+            size: r.get::<_, i64>(2)? as u64,
+            mtime: r.get(3)?,
+            key: r.get::<_, i64>(4)? as u64,
+            thumb: match r.get::<_, i64>(5)? {
+                1 => ThumbState::Pending,
+                2 => ThumbState::Ready,
+                3 => ThumbState::Failed,
+                _ => ThumbState::None,
+            },
+            meta: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+        })
+    })?;
+    Ok(rows.map(|r| r.map(|e| (e.rel.clone(), e))).collect::<rusqlite::Result<_>>()?)
+}
+
+impl Catalog {
+    /// Opens the cache and returns immediately with what was known last time.
+    pub fn open(p: &Project) -> Result<Self> {
+        let file = p.cache_dir.join("catalog.db");
+        let (db, entries) = match open_db(&file).and_then(|db| load(&db).map(|e| (db, e))) {
+            Ok(x) => x,
+            Err(_) => {
+                // Damaged cache: start over.
+                for s in ["", "-wal", "-shm"] {
+                    let _ = std::fs::remove_file(p.cache_dir.join(format!("catalog.db{s}")));
+                }
+                (open_db(&file).with_context(|| file.display().to_string())?, BTreeMap::new())
+            }
+        };
+        let ignore = IGNORED.iter().map(|s| s.to_string()).chain(p.shared.ignore.iter().map(|s| s.to_lowercase()));
+        Ok(Self { root: p.root.clone(), ignore: ignore.collect(), db, entries })
+    }
+
+    pub fn entries(&self) -> &BTreeMap<String, Entry> {
+        &self.entries
+    }
+
+    fn ignored(&self, name: &str) -> bool {
+        let n = name.to_lowercase();
+        self.ignore.iter().any(|i| *i == n)
+    }
+
+    fn abs(&self, rel: &str) -> PathBuf {
+        if rel.is_empty() { self.root.clone() } else { self.root.join(rel) }
+    }
+
+    /// Lists one folder. With `deep`, continues into every sub-folder.
+    /// Sub-folders that cannot be read are reported so their entries are kept, not deleted.
+    fn list(&self, dir: &str, deep: bool, unreadable: &mut Vec<String>) -> std::io::Result<Vec<Found>> {
+        let mut out = vec![];
+        let mut stack = vec![dir.to_string()];
+        while let Some(d) = stack.pop() {
+            let rd = match std::fs::read_dir(self.abs(&d)) {
+                Ok(rd) => rd,
+                Err(e) if d == dir => return Err(e),
+                Err(_) => {
+                    unreadable.push(d);
+                    continue;
+                }
+            };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                // On Windows this metadata comes with the listing: no extra disk access.
+                let Ok(m) = e.metadata() else { continue };
+                // Links and junctions are skipped: they can loop back into the project.
+                if self.ignored(&name) || m.is_symlink() {
+                    continue;
+                }
+                let rel = if d.is_empty() { name.clone() } else { format!("{d}/{name}") };
+                if m.is_dir() {
+                    if deep {
+                        stack.push(rel.clone());
+                    }
+                    out.push(Found { rel, kind: Kind::Dir, size: 0, mtime: 0 });
+                } else {
+                    let mtime = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                        .map_or(0, |d| (d.as_nanos() / 100) as i64);
+                    out.push(Found { rel, kind: Kind::of(&name), size: m.len(), mtime });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Everything strictly below `dir`.
+    fn below<'a>(&'a self, dir: &str) -> impl Iterator<Item = &'a Entry> + use<'a> {
+        let (from, prefix) = if dir.is_empty() {
+            (Bound::Unbounded, String::new())
+        } else {
+            let p = format!("{dir}/");
+            (Bound::Included(p.clone()), p)
+        };
+        self.entries.range::<String, _>((from, Bound::Unbounded)).map(|(_, e)| e).take_while(move |e| e.rel.starts_with(&prefix))
+    }
+
+    /// Full walk of the project.
+    pub fn sync_all(&mut self) -> Result<Delta> {
+        let mut unreadable = vec![];
+        let found = self.list("", true, &mut unreadable).with_context(|| self.root.display().to_string())?;
+        let seen: std::collections::HashSet<&str> = found.iter().map(|f| f.rel.as_str()).collect();
+        let gone = self
+            .entries
+            .keys()
+            .filter(|r| !seen.contains(r.as_str()))
+            .filter(|r| !unreadable.iter().any(|u| r.strip_prefix(u.as_str()).is_some_and(|t| t.starts_with('/'))))
+            .cloned()
+            .collect();
+        self.apply(found, gone)
+    }
+
+    /// Re-reads only the folders that contain the changed paths. Listing the folder, rather
+    /// than testing each path, gives the true letter case and copes with events that arrive late.
+    pub fn sync_paths(&mut self, paths: &[PathBuf]) -> Result<Delta> {
+        let mut dirs = BTreeSet::new();
+        for p in paths {
+            let Ok(rel) = p.strip_prefix(&self.root) else { continue };
+            let rel = rel.to_string_lossy().replace('\\', "/");
+            if rel.split('/').any(|c| self.ignored(c)) {
+                continue;
+            }
+            dirs.insert(parent(&rel).to_string());
+        }
+        let mut found: BTreeMap<String, Found> = BTreeMap::new();
+        let mut gone: BTreeSet<String> = BTreeSet::new();
+        let mut done = BTreeSet::new();
+        // Parents sort before their children, so a renamed folder is seen before its old contents.
+        for mut d in dirs {
+            let (d, children) = loop {
+                let known = d.is_empty()
+                    || (!gone.contains(&d) && self.entries.get(&d).is_some_and(|e| e.kind == Kind::Dir));
+                if known {
+                    match self.list(&d, false, &mut vec![]) {
+                        Ok(c) => break (d, c),
+                        Err(e) if d.is_empty() => return Err(e).context(self.root.display().to_string()),
+                        Err(_) => {}
+                    }
+                }
+                d = parent(&d).to_string();
+            };
+            if !done.insert(d.clone()) {
+                continue;
+            }
+            let names: std::collections::HashSet<&str> = children.iter().map(|c| c.rel.as_str()).collect();
+            let depth = if d.is_empty() { 0 } else { d.len() + 1 };
+            for e in self.below(&d) {
+                let direct = match e.rel[depth..].find('/') {
+                    Some(i) => &e.rel[..depth + i],
+                    None => &e.rel,
+                };
+                if !names.contains(direct) {
+                    gone.insert(e.rel.clone());
+                }
+            }
+            for c in children {
+                if c.kind == Kind::Dir && !self.entries.contains_key(&c.rel) {
+                    let sub = self.list(&c.rel, true, &mut vec![]).unwrap_or_default();
+                    found.extend(sub.into_iter().map(|f| (f.rel.clone(), f)));
+                }
+                found.insert(c.rel.clone(), c);
+            }
+        }
+        self.apply(found.into_values().collect(), gone.into_iter().collect())
+    }
+
+    fn apply(&mut self, found: Vec<Found>, gone: Vec<String>) -> Result<Delta> {
+        // A vanished and a new file with equal type, size and time are one moved file:
+        // keep its thumbnail. Ambiguous matches are simply rendered again.
+        let mut moved: HashMap<(String, u64, i64), Vec<&str>> = HashMap::new();
+        for g in &gone {
+            if let Some(e) = self.entries.get(g).filter(|e| e.kind != Kind::Dir) {
+                moved.entry((e.ext(), e.size, e.mtime)).or_default().push(g);
+            }
+        }
+        let mut fresh = vec![];
+        for f in found {
+            if self.entries.get(&f.rel).is_some_and(|e| (e.kind, e.size, e.mtime) == (f.kind, f.size, f.mtime)) {
+                continue;
+            }
+            fresh.push(Entry::new(f));
+        }
+        let mut wanted: HashMap<(String, u64, i64), usize> = HashMap::new();
+        for e in &fresh {
+            *wanted.entry((e.ext(), e.size, e.mtime)).or_default() += 1;
+        }
+        for e in fresh.iter_mut().filter(|e| e.kind != Kind::Dir) {
+            let k = (e.ext(), e.size, e.mtime);
+            if let (Some([old]), Some(1)) = (moved.get(&k).map(Vec::as_slice), wanted.get(&k)) {
+                let old = &self.entries[*old];
+                (e.key, e.thumb, e.meta) = (old.key, old.thumb, old.meta.clone());
+            }
+        }
+        let delta = Delta { upserted: fresh, removed: gone };
+        if !delta.is_empty() {
+            let tx = self.db.transaction()?;
+            {
+                let mut del = tx.prepare_cached("DELETE FROM entry WHERE rel=?1")?;
+                for r in &delta.removed {
+                    del.execute([r])?;
+                }
+                for e in &delta.upserted {
+                    write(&tx, e)?;
+                }
+            }
+            tx.commit()?;
+            for r in &delta.removed {
+                self.entries.remove(r);
+            }
+            for e in &delta.upserted {
+                self.entries.insert(e.rel.clone(), e.clone());
+            }
+        }
+        Ok(delta)
+    }
+
+    /// Records a thumbnail result; `None` if the file changed or vanished in the meantime.
+    pub fn set_thumb(&mut self, rel: &str, key: u64, state: ThumbState, meta: Option<Meta>) -> Result<Option<Entry>> {
+        let Some(e) = self.entries.get_mut(rel).filter(|e| e.key == key) else { return Ok(None) };
+        e.thumb = state;
+        if let Some(m) = meta {
+            e.meta = m;
+        }
+        write(&self.db, e)?;
+        Ok(Some(e.clone()))
+    }
+}
+
+fn write(db: &Connection, e: &Entry) -> Result<()> {
+    db.prepare_cached("INSERT OR REPLACE INTO entry VALUES(?1,?2,?3,?4,?5,?6,?7)")?.execute(params![
+        e.rel,
+        e.kind as i64,
+        e.size as i64,
+        e.mtime,
+        e.key as i64,
+        e.thumb as i64,
+        serde_json::to_string(&e.meta)?
+    ])?;
+    Ok(())
+}
+
+/// Watches `root`; the callback gets changed paths, or `None` when events were lost and a full sync is due.
+pub fn watch(root: &Path, mut f: impl FnMut(Option<Vec<PathBuf>>) + Send + 'static) -> Result<Box<dyn Send>> {
+    use notify::{RecursiveMode, Watcher};
+    let mut w = notify::recommended_watcher(move |r: notify::Result<notify::Event>| match r {
+        Ok(e) if e.need_rescan() => f(None),
+        Ok(e) if e.kind.is_access() => {}
+        Ok(e) => f(Some(e.paths)),
+        Err(_) => f(None),
+    })?;
+    w.watch(root, RecursiveMode::Recursive)?;
+    Ok(Box::new(w))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    struct T {
+        _tmp: tempfile::TempDir,
+        p: Project,
+        c: Catalog,
+    }
+
+    fn setup() -> T {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("Proj");
+        fs::create_dir_all(root.join("Tex/Sub")).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/x.png"), "x").unwrap();
+        fs::write(root.join("Tex/a.png"), "aaa").unwrap();
+        fs::write(root.join("Tex/Sub/b.fbx"), "bb").unwrap();
+        fs::write(root.join("Tex/c.hda"), "c").unwrap();
+        let p = Project::open_in(&root, &tmp.path().join("R"), &tmp.path().join("L")).unwrap();
+        let mut c = Catalog::open(&p).unwrap();
+        c.sync_all().unwrap();
+        T { _tmp: tmp, p, c }
+    }
+
+    fn names(c: &Catalog) -> Vec<&str> {
+        c.entries().keys().map(String::as_str).collect()
+    }
+
+    /// After any incremental sync the catalog must equal a fresh full scan, in memory and on disk.
+    fn check(t: &mut T) {
+        let d = t.c.sync_all().unwrap();
+        assert!(d.is_empty(), "incremental sync missed {d:?}");
+        assert_eq!(&load(&t.c.db).unwrap(), t.c.entries());
+    }
+
+    #[test]
+    fn scan_and_reopen() {
+        let mut t = setup();
+        assert_eq!(names(&t.c), ["Tex", "Tex/Sub", "Tex/Sub/b.fbx", "Tex/a.png", "Tex/c.hda"]);
+        assert_eq!(t.c.entries()["Tex/c.hda"].thumb, ThumbState::None);
+        check(&mut t);
+        let again = Catalog::open(&t.p).unwrap();
+        assert_eq!(again.entries(), t.c.entries());
+    }
+
+    #[test]
+    fn add_modify_delete() {
+        let mut t = setup();
+        let f = t.p.abs("Tex/new.png");
+        fs::write(&f, "1").unwrap();
+        assert_eq!(t.c.sync_paths(&[f.clone()]).unwrap().upserted.len(), 1);
+        let k = t.c.entries()["Tex/new.png"].key;
+        t.c.set_thumb("Tex/new.png", k, ThumbState::Ready, None).unwrap().unwrap();
+        fs::write(&f, "1234").unwrap();
+        t.c.sync_paths(&[f.clone()]).unwrap();
+        assert_eq!(t.c.entries()["Tex/new.png"].thumb, ThumbState::Pending);
+        assert!(t.c.set_thumb("Tex/new.png", k, ThumbState::Ready, None).unwrap().is_none(), "stale result accepted");
+        fs::remove_file(&f).unwrap();
+        assert_eq!(t.c.sync_paths(&[f]).unwrap().removed, ["Tex/new.png"]);
+        check(&mut t);
+    }
+
+    #[test]
+    fn rename_keeps_thumbnail() {
+        let mut t = setup();
+        let k = t.c.entries()["Tex/a.png"].key;
+        t.c.set_thumb("Tex/a.png", k, ThumbState::Ready, None).unwrap();
+        // File, then its folder, then a letter-case-only change.
+        fs::rename(t.p.abs("Tex/a.png"), t.p.abs("Tex/z.png")).unwrap();
+        t.c.sync_paths(&[t.p.abs("Tex/a.png"), t.p.abs("Tex/z.png")]).unwrap();
+        fs::rename(t.p.abs("Tex"), t.p.abs("Moved")).unwrap();
+        t.c.sync_paths(&[t.p.abs("Tex/z.png"), t.p.abs("Tex"), t.p.abs("Moved")]).unwrap();
+        fs::rename(t.p.abs("Moved"), t.p.abs("moved")).unwrap();
+        t.c.sync_paths(&[t.p.abs("Moved/z.png"), t.p.abs("Moved"), t.p.abs("moved")]).unwrap();
+        assert_eq!(names(&t.c), ["moved", "moved/Sub", "moved/Sub/b.fbx", "moved/c.hda", "moved/z.png"]);
+        let e = &t.c.entries()["moved/z.png"];
+        assert_eq!((e.key, e.thumb), (k, ThumbState::Ready));
+        check(&mut t);
+    }
+
+    #[test]
+    fn folder_tree_added_and_removed() {
+        let mut t = setup();
+        fs::create_dir_all(t.p.abs("New/Deep")).unwrap();
+        fs::write(t.p.abs("New/Deep/x.exr"), "x").unwrap();
+        // Only the innermost event arrives.
+        t.c.sync_paths(&[t.p.abs("New/Deep/x.exr")]).unwrap();
+        assert!(t.c.entries().contains_key("New/Deep/x.exr"));
+        fs::remove_dir_all(t.p.abs("New")).unwrap();
+        t.c.sync_paths(&[t.p.abs("New/Deep/x.exr"), t.p.abs("New")]).unwrap();
+        assert_eq!(t.c.entries().len(), 5);
+        check(&mut t);
+    }
+
+    #[test]
+    fn missing_root_does_not_wipe_catalog() {
+        let mut t = setup();
+        let away = t.p.root.with_file_name("Away");
+        fs::rename(&t.p.root, &away).unwrap();
+        assert!(t.c.sync_all().is_err());
+        assert!(t.c.sync_paths(&[t.p.abs("Tex/a.png")]).is_err());
+        assert_eq!(t.c.entries().len(), 5);
+    }
+
+    #[test]
+    fn damaged_cache_is_rebuilt() {
+        let t = setup();
+        let (p, _tmp) = (t.p.clone(), t._tmp);
+        drop(t.c);
+        fs::write(p.cache_dir.join("catalog.db"), vec![7u8; 9000]).unwrap();
+        let mut c = Catalog::open(&p).unwrap();
+        assert!(c.entries().is_empty());
+        c.sync_all().unwrap();
+        assert_eq!(c.entries().len(), 5);
+    }
+
+    #[test]
+    fn ids_and_paths() {
+        let t = setup();
+        assert_eq!(t.p.display_path("Tex/a.png", false), "/Tex/a.png");
+        assert!(t.p.display_path("Tex/a.png", true).ends_with(r"\Proj\Tex\a.png"));
+        assert!(t.p.pref_dir.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("Proj_"));
+        assert!(!t.p.root.join("cliotheca.project.json").exists());
+    }
+}

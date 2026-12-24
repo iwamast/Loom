@@ -1,0 +1,17 @@
+//! Projects, per-user data locations, and the file catalog (SQLite cache + live diffing).
+mod catalog;
+mod project;
+
+pub use catalog::{Catalog, Delta, Entry, Kind, Meta, ThumbState, watch};
+pub use project::{Prefs, Project, Recent, SharedConfig, ViewMode, data_roots};
+
+/// Stable across runs and Rust versions, unlike `DefaultHasher`.
+pub(crate) fn fnv1a(parts: &[&[u8]]) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for p in parts {
+        for b in p.iter().chain(&[0]) {
+            h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
+        }
+    }
+    h
+}

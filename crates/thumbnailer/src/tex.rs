@@ -1,0 +1,210 @@
+use anyhow::{Result, anyhow};
+use fast_image_resize::images::{Image as FirImage, ImageRef};
+use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
+use image::{DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader};
+use std::io::BufReader;
+use std::path::Path;
+
+pub struct Thumb {
+    pub rgb: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    pub src_w: u32,
+    pub src_h: u32,
+    pub channels: u8,
+    pub bits: u8,
+    pub float: bool,
+}
+
+fn reader(path: &Path) -> Result<ImageReader<BufReader<std::fs::File>>> {
+    let mut r = ImageReader::open(path)?.with_guessed_format()?;
+    // The default 512 MiB limit rejects 8K float images; the worker's budget guards memory instead.
+    r.no_limits();
+    Ok(r)
+}
+
+/// Rough peak memory needed to decode a file, read from its header.
+pub fn decoded_size(path: &Path) -> Option<u64> {
+    let r = reader(path).ok()?;
+    if r.format() == Some(ImageFormat::OpenExr) {
+        let m = exr::meta::MetaData::read_from_file(path, false).ok()?;
+        // Everything becomes 3 x f32, next to the decompressed source.
+        return Some(m.headers.first()?.layer_size.area() as u64 * 24);
+    }
+    Some(r.into_decoder().ok()?.total_bytes().saturating_mul(2))
+}
+
+struct Decoded {
+    img: DynamicImage,
+    channels: u8,
+    bits: u8,
+    float: bool,
+}
+
+fn decode(path: &Path) -> Result<Decoded> {
+    let r = reader(path)?;
+    if r.format() == Some(ImageFormat::OpenExr) {
+        return decode_exr(path);
+    }
+    let dec = r.into_decoder()?;
+    let c = dec.original_color_type();
+    let float = matches!(dec.color_type(), image::ColorType::Rgb32F | image::ColorType::Rgba32F);
+    let channels = c.channel_count();
+    Ok(Decoded { img: DynamicImage::from_decoder(dec)?, channels, bits: (c.bits_per_pixel() / channels as u16) as u8, float })
+}
+
+/// Reads any flat EXR: RGB, or single-channel files (displacement, depth, masks) as grey.
+fn decode_exr(path: &Path) -> Result<Decoded> {
+    use exr::prelude::*;
+    let img = read()
+        .no_deep_data()
+        .largest_resolution_level()
+        .all_channels()
+        .first_valid_layer()
+        .all_attributes()
+        .from_file(path)?;
+    let layer = &img.layer_data;
+    let (w, h) = (layer.size.width(), layer.size.height());
+    let ch = &layer.channel_data.list;
+    // Channel names may carry a layer prefix ("diffuse.R").
+    let find = |n: &str| {
+        ch.iter().find(|c| c.name.to_string().rsplit('.').next().is_some_and(|s| s.eq_ignore_ascii_case(n)))
+    };
+    let first = ch.first().ok_or_else(|| anyhow!("no channels"))?;
+    let pick = match (find("R"), find("G"), find("B")) {
+        (Some(r), Some(g), Some(b)) => [r, g, b],
+        _ => [find("Y").unwrap_or(first); 3],
+    };
+    let mut out = vec![0f32; w * h * 3];
+    for (i, c) in pick.iter().enumerate() {
+        if c.sample_data.len() != w * h {
+            return Err(anyhow!("subsampled channels are not supported"));
+        }
+        for (o, v) in out[i..].iter_mut().step_by(3).zip(c.sample_data.values_as_f32()) {
+            *o = v;
+        }
+    }
+    let half = matches!(first.sample_data, FlatSamples::F16(_));
+    let int = matches!(first.sample_data, FlatSamples::U32(_));
+    let buf = ImageBuffer::from_raw(w as u32, h as u32, out).ok_or_else(|| anyhow!("bad size"))?;
+    Ok(Decoded {
+        img: DynamicImage::ImageRgb32F(buf),
+        channels: ch.len().min(255) as u8,
+        bits: if half { 16 } else { 32 },
+        float: !int,
+    })
+}
+
+fn resize(bytes: &[u8], (w, h): (u32, u32), pt: PixelType, (tw, th): (u32, u32)) -> Result<Vec<u8>> {
+    let src = ImageRef::new(w, h, bytes, pt)?;
+    let mut dst = FirImage::new(tw, th, pt);
+    // Alpha holds data (masks, roughness) in game textures: never premultiply by it.
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Box)).use_alpha(false);
+    Resizer::new().resize(&src, &mut dst, &opts)?;
+    Ok(dst.into_vec())
+}
+
+/// Linear light to sRGB with a Reinhard curve, for colour images.
+fn tonemap(v: f32) -> u8 {
+    let v = if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let v = v / (1.0 + v);
+    let s = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0 + 0.5) as u8
+}
+
+/// Data textures (normals, displacement, masks) are shown as stored.
+fn raw(v: f32) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+fn is_data(path: &Path) -> bool {
+    const WORDS: &[&str] = &[
+        "normal", "normaldx", "normalgl", "nrm", "nor", "displacement", "disp", "height", "bump", "roughness", "rough",
+        "metallic", "metalness", "ao", "orm", "arm", "mask", "opacity", "depth", "vector", "flow",
+    ];
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().to_lowercase();
+    name.split(|c: char| !c.is_alphanumeric()).any(|t| WORDS.contains(&t))
+}
+
+pub fn thumbnail(path: &Path, max: u32) -> Result<Thumb> {
+    let Decoded { img, channels, bits, float } = decode(path)?;
+    let (w, h) = (img.width(), img.height());
+    if w == 0 || h == 0 {
+        return Err(anyhow!("empty image"));
+    }
+    let s = (max as f64 / w.max(h) as f64).min(1.0);
+    let to = (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1));
+    let from = (w, h);
+    let mut rgb = Vec::with_capacity((to.0 * to.1 * 3) as usize);
+    macro_rules! put {
+        ($buf:expr, $n:expr, $conv:expr) => {
+            for p in $buf.chunks_exact($n) {
+                let c = if $n < 3 { [p[0]; 3] } else { [p[0], p[1], p[2]] };
+                rgb.extend(c.map($conv));
+            }
+        };
+    }
+    let id = |v: u8| v;
+    let hi = |v: u16| (v >> 8) as u8;
+    let fl = if is_data(path) { raw } else { tonemap };
+    let u16s = |b: Vec<u8>| bytemuck::pod_collect_to_vec::<u8, u16>(&b);
+    let f32s = |b: Vec<u8>| bytemuck::pod_collect_to_vec::<u8, f32>(&b);
+    use PixelType as P;
+    match img {
+        DynamicImage::ImageLuma8(i) => put!(resize(&i, from, P::U8, to)?, 1usize, id),
+        DynamicImage::ImageLumaA8(i) => put!(resize(&i, from, P::U8x2, to)?, 2usize, id),
+        DynamicImage::ImageRgb8(i) => put!(resize(&i, from, P::U8x3, to)?, 3usize, id),
+        DynamicImage::ImageRgba8(i) => put!(resize(&i, from, P::U8x4, to)?, 4usize, id),
+        DynamicImage::ImageLuma16(i) => put!(u16s(resize(bytemuck::cast_slice(&i), from, P::U16, to)?), 1usize, hi),
+        DynamicImage::ImageLumaA16(i) => put!(u16s(resize(bytemuck::cast_slice(&i), from, P::U16x2, to)?), 2usize, hi),
+        DynamicImage::ImageRgb16(i) => put!(u16s(resize(bytemuck::cast_slice(&i), from, P::U16x3, to)?), 3usize, hi),
+        DynamicImage::ImageRgba16(i) => put!(u16s(resize(bytemuck::cast_slice(&i), from, P::U16x4, to)?), 4usize, hi),
+        DynamicImage::ImageRgb32F(i) => put!(f32s(resize(bytemuck::cast_slice(&i), from, P::F32x3, to)?), 3usize, fl),
+        other => put!(f32s(resize(bytemuck::cast_slice(&other.to_rgba32f()), from, P::F32x4, to)?), 4usize, fl),
+    }
+    Ok(Thumb { rgb, w: to.0, h: to.1, src_w: w, src_h: h, channels, bits, float })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::{Luma, Rgb, Rgba};
+
+    fn px(t: &Thumb) -> [u8; 3] {
+        let i = ((t.h / 2 * t.w + t.w / 2) * 3) as usize;
+        [t.rgb[i], t.rgb[i + 1], t.rgb[i + 2]]
+    }
+
+    #[test]
+    fn formats_and_depths() {
+        let d = tempfile::tempdir().unwrap();
+        let f = |n: &str| d.path().join(n);
+        ImageBuffer::from_pixel(1000, 500, Rgba([200u8, 100, 50, 0])).save(f("a.png")).unwrap();
+        ImageBuffer::from_pixel(64, 64, Rgb([40000u16, 20000, 10000])).save(f("b.tif")).unwrap();
+        ImageBuffer::from_pixel(64, 64, Luma([51400u16])).save(f("c.png")).unwrap();
+        ImageBuffer::from_pixel(64, 64, Rgb([200u8, 100, 50])).save(f("d.tga")).unwrap();
+        let t = thumbnail(&f("a.png"), 256).unwrap();
+        // Fully transparent pixels must still show their colour.
+        assert_eq!((t.w, t.h, t.src_w, t.channels, t.bits, px(&t)), (256, 128, 1000, 4, 8, [200, 100, 50]));
+        let t = thumbnail(&f("b.tif"), 256).unwrap();
+        assert_eq!((t.channels, t.bits, t.float, px(&t)), (3, 16, false, [156, 78, 39]));
+        let t = thumbnail(&f("c.png"), 256).unwrap();
+        assert_eq!((t.channels, t.bits, px(&t)), (1, 16, [200; 3]));
+        assert_eq!(px(&thumbnail(&f("d.tga"), 256).unwrap()), [200, 100, 50]);
+        assert_eq!(decoded_size(&f("a.png")), Some(1000 * 500 * 4 * 2));
+    }
+
+    #[test]
+    fn exr_colour_and_data() {
+        use exr::prelude::*;
+        let d = tempfile::tempdir().unwrap();
+        let v = |_: Vec2<usize>| (f16::from_f32(1.0), f16::from_f32(0.5), f16::from_f32(0.0));
+        for n in ["sky.exr", "Rock_Normal.exr"] {
+            Image::from_channels((32, 32), SpecificChannels::rgb(v)).write().to_file(d.path().join(n)).unwrap();
+        }
+        let t = thumbnail(&d.path().join("sky.exr"), 256).unwrap();
+        assert_eq!((t.channels, t.bits, t.float), (3, 16, true));
+        assert_eq!(px(&t), [188, 156, 0]);
+        assert_eq!(px(&thumbnail(&d.path().join("Rock_Normal.exr"), 256).unwrap()), [255, 128, 0]);
+    }
+}

@@ -1,0 +1,20 @@
+[package]
+name = "spike-core"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1", features = ["derive"] }
+exr = "1.74.3"
+fast_image_resize = { version = "6.2.0", features = ["rayon"] }
+glam = "0.30"
+half = "2"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tga", "tiff", "hdr", "exr", "rayon"] }
+jwalk = "0.9.0"
+pollster = "0.4"
+rayon = "1.12"
+tobj = "4.0.5"
+ufbx = "0.11.8"
+wgpu = "31.0.1"

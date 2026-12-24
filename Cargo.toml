@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = ["crates/catalog", "crates/thumbnailer", "crates/app"]
+exclude = ["spike"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+debug = 0
+
+[profile.dev.package."*"]
+opt-level = 2
