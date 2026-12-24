@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 mod dragout;
 mod engine;
+mod filter;
 mod images;
 mod listing;
 mod ui;

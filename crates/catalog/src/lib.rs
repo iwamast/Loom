@@ -3,7 +3,7 @@ mod catalog;
 mod project;
 
 pub use catalog::{Catalog, Delta, Entry, Kind, Meta, ThumbState, watch};
-pub use project::{Prefs, Project, Recent, SharedConfig, ViewMode, data_roots};
+pub use project::{Prefs, Project, Recent, SharedConfig, SortKey, ViewMode, data_roots};
 
 /// Stable across runs and Rust versions, unlike `DefaultHasher`.
 pub(crate) fn fnv1a(parts: &[&[u8]]) -> u64 {

@@ -66,13 +66,6 @@ pub fn natural(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Folders first, then files, each in natural order.
-pub fn folder(all: &Entries, dir: &str) -> Vec<String> {
-    let mut v = children(all, dir);
-    v.sort_by(|a, b| (a.kind != Kind::Dir).cmp(&(b.kind != Kind::Dir)).then_with(|| natural(a.name(), b.name())));
-    v.into_iter().map(|e| e.rel.clone()).collect()
-}
-
 pub fn tree(all: &Entries, expanded: &HashSet<String>) -> Vec<TreeRow> {
     fn walk(all: &Entries, dir: &str, depth: usize, expanded: &HashSet<String>, out: &mut Vec<TreeRow>) {
         let mut subs: Vec<_> = children(all, dir).into_iter().filter(|e| e.kind == Kind::Dir).collect();
@@ -131,9 +124,10 @@ mod tests {
             ("a", Dir), ("a b", Dir), ("a b/x", Other), ("a-b", Other), ("a/f10", Other), ("a/F2", Other),
             ("a/sub", Dir), ("a/sub/deep", Dir), ("a/sub/deep/z", Other), ("b", Other),
         ]);
-        assert_eq!(folder(&m, ""), ["a", "a b", "a-b", "b"]);
-        assert_eq!(folder(&m, "a"), ["a/sub", "a/F2", "a/f10"]);
-        assert_eq!(folder(&m, "a/sub/deep"), ["a/sub/deep/z"]);
+        let folder = |dir| crate::filter::list(&m, dir, &Default::default(), true, Default::default(), false);
+        assert_eq!(folder(""), ["a", "a b", "a-b", "b"]);
+        assert_eq!(folder("a"), ["a/sub", "a/F2", "a/f10"]);
+        assert_eq!(folder("a/sub/deep"), ["a/sub/deep/z"]);
         let open: HashSet<String> = ["a".to_string()].into();
         let t: Vec<_> = tree(&m, &open).into_iter().map(|r| (r.rel, r.depth, r.has_children)).collect();
         let want = [("", 0, true), ("a", 1, true), ("a/sub", 2, true), ("a b", 1, false)];

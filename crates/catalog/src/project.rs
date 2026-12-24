@@ -32,6 +32,18 @@ pub enum ViewMode {
     List,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortKey {
+    #[default]
+    Name,
+    Modified,
+    Size,
+    Resolution,
+    Triangles,
+    Type,
+}
+
 /// Per-user, per-project view state (`pref/view.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -43,6 +55,10 @@ pub struct Prefs {
     /// Last opened folder, relative to the root.
     pub folder: String,
     pub expanded: Vec<String>,
+    pub sort: SortKey,
+    pub descending: bool,
+    /// Searches also look into sub-folders.
+    pub deep: bool,
 }
 
 impl Default for Prefs {
@@ -54,6 +70,9 @@ impl Default for Prefs {
             details_open: true,
             folder: String::new(),
             expanded: vec![],
+            sort: SortKey::Name,
+            descending: false,
+            deep: true,
         }
     }
 }

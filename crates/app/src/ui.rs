@@ -1,7 +1,10 @@
 //! Main window: folder tree, one file pane, details panel.
+mod find;
+mod input;
 mod quick;
 
 use crate::engine::{Engine, Event};
+use crate::filter::{self, Filter};
 use crate::images::{Images, Loaded, Want};
 use crate::listing::{self, Entries, TreeRow};
 use crate::{dragout, log};
@@ -37,6 +40,15 @@ const TEXT: u32 = 0xc8c8c8;
 const DIM: u32 = 0x8a8a8a;
 const WARN: u32 = 0xd0a060;
 
+#[derive(Clone, Copy, PartialEq)]
+enum Menu {
+    None,
+    Project,
+    Res,
+    Tris,
+    Sort,
+}
+
 struct Open {
     project: Project,
     engine: Engine,
@@ -48,7 +60,14 @@ pub struct Main {
     hwnd: isize,
     open: Option<Open>,
     recent: Recent,
-    menu: bool,
+    menu: Menu,
+    search: Entity<input::TextInput>,
+    filter: Filter,
+    /// Files got new properties since the last listing.
+    meta_changed: bool,
+    relisting: bool,
+    /// When the search text last changed, until the result is on screen.
+    typed: Option<std::time::Instant>,
     error: Option<String>,
     note: Option<String>,
     loaded: bool,
@@ -143,9 +162,16 @@ impl Main {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let recent = Recent::load();
+        let search = cx.new(input::TextInput::new);
+        cx.subscribe(&search, |m, s, _: &input::Changed, cx| {
+            m.typed = Some(std::time::Instant::now());
+            m.filter.text = s.read(cx).text().to_string();
+            m.refilter(cx);
+        })
+        .detach();
         let start = arg.or_else(|| recent.roots.first().cloned());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: false, error: None, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, search, filter: Filter::default(), meta_changed: false, relisting: false, typed: None, error: None, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             items: vec![], tree: vec![], selected: BTreeSet::new(), anchor: None, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
@@ -174,7 +200,7 @@ impl Main {
     // ---- projects ----
 
     fn open_project(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = false;
+        self.menu = Menu::None;
         self.opening += 1;
         let ticket = self.opening;
         // Off the UI thread: a sleeping disk or dead network path can take seconds.
@@ -197,6 +223,7 @@ impl Main {
     fn switch_to(&mut self, project: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
         self.close_quick(cx);
+        self.clear_filter(cx);
         self.open = None; // stops the old engine and its worker
         self.images.clear(window);
         self.entries.clear();
@@ -221,6 +248,7 @@ impl Main {
                 }
                 let r = this.update_in(cx, |m, window, cx| {
                     m.engine_events(batch, window);
+                    m.relist_soon(cx);
                     m.sync_quick(cx);
                     cx.notify();
                 });
@@ -258,6 +286,7 @@ impl Main {
                     relist = true;
                 }
                 Event::Thumb(e) => {
+                    self.meta_changed = true;
                     self.entries.insert(e.rel.clone(), e);
                 }
                 Event::Pending(n) => {
@@ -278,7 +307,7 @@ impl Main {
     }
 
     fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = false;
+        self.menu = Menu::None;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -304,7 +333,18 @@ impl Main {
                 self.prefs.folder = self.prefs.folder.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string());
             }
         }
-        self.items = listing::folder(&self.entries, &self.prefs.folder);
+        let t = std::time::Instant::now();
+        let p = &self.prefs;
+        self.items = filter::list(&self.entries, &p.folder, &self.filter, p.deep, p.sort, p.descending);
+        log(|| format!("listed {} of {} in {:.1} ms", self.items.len(), self.entries.len(), t.elapsed().as_secs_f64() * 1e3));
+        if self.loaded && !self.selected.is_empty() {
+            // What is not listed must not be copied or dragged along unseen.
+            let listed: HashSet<&String> = self.items.iter().collect();
+            self.selected.retain(|r| listed.contains(r));
+            if self.selected.is_empty() {
+                self.anchor = None;
+            }
+        }
         self.tree = listing::tree(&self.entries, &self.expanded);
         if self.anchor.as_ref().is_some_and(|a| !self.entries.contains_key(a)) {
             self.anchor = None;
@@ -333,10 +373,11 @@ impl Main {
     }
 
     fn press_item(&mut self, rel: &str, e: &MouseDownEvent, cx: &mut Context<Self>) {
-        self.menu = false;
+        self.menu = Menu::None;
         self.note = None;
         let is_dir = self.entries.get(rel).is_some_and(|e| e.kind == Kind::Dir);
         if e.click_count == 2 && is_dir {
+            self.clear_filter(cx);
             return self.go(rel.to_string(), cx);
         }
         let mut narrow = false;
@@ -452,7 +493,10 @@ impl Main {
         cx.notify();
     }
 
-    fn key(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+    fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.read(cx).focus.is_focused(window) {
+            return self.search_key(e, window, cx);
+        }
         if self.quick.is_open() {
             return self.quick_key(e, window, cx);
         }
@@ -464,6 +508,7 @@ impl Main {
                 self.selected = self.items.iter().cloned().collect();
                 cx.notify();
             }
+            "f" if m.control => self.focus_search(window, cx),
             "backspace" => self.up(cx),
             "space" => self.open_quick(false, cx),
             "left" => self.step(-1, false, window, cx),
@@ -472,11 +517,12 @@ impl Main {
             "down" => self.step(row, false, window, cx),
             "enter" => {
                 if let Some(a) = self.anchor.clone().filter(|a| self.entries.get(a).is_some_and(|e| e.kind == Kind::Dir)) {
+                    self.clear_filter(cx);
                     self.go(a, cx);
                 }
             }
             "escape" => {
-                self.menu = false;
+                self.menu = Menu::None;
                 self.selected.clear();
                 cx.notify();
             }
@@ -530,8 +576,9 @@ impl Main {
             .rounded(px(3.0))
             .when(on, |d| d.bg(rgb(SELECT)))
             .when(!on, |d| d.hover(|s| s.bg(rgb(HOVER))))
-            .on_mouse_down(MouseButton::Left, cx.listener(move |m, e, _, cx| {
+            .on_mouse_down(MouseButton::Left, cx.listener(move |m, e, w, cx| {
                 cx.stop_propagation();
+                w.focus(&m.focus, cx);
                 m.press_item(&r, e, cx)
             }))
     }
@@ -612,6 +659,10 @@ impl Main {
                     .gap(px(8.0))
                     .child(div().flex_none().size(px(ROW_H - 4.0)).child(pic))
                     .child(text(e.name().to_string()).flex_1().min_w_0())
+                    .children(self.flat().then(|| {
+                        let dir = e.rel.rsplit_once('/').map_or("", |(d, _)| d);
+                        text(format!("/{dir}")).flex_1().min_w_0().text_color(rgb(DIM))
+                    }))
                     .child(text(e.ext().to_uppercase()).w(px(60.0)).flex_none().text_color(rgb(DIM)))
                     .child(text(summary(&e)).w(px(130.0)).flex_none().text_color(rgb(DIM)))
                     .child(text(size).w(px(80.0)).flex_none().text_right().text_color(rgb(DIM))),
@@ -629,8 +680,13 @@ impl Main {
             );
         }
         if self.items.is_empty() {
-            let hint = if self.loaded { "このフォルダは空です" } else { "読み込み中…" };
-            return pane.flex().items_center().justify_center().text_color(rgb(DIM)).child(hint);
+            let hint = match (self.loaded, self.filter.active()) {
+                (false, _) => "読み込み中…",
+                (true, true) => "条件に合うファイルがありません",
+                (true, false) => "このフォルダは空です",
+            };
+            let clear = self.filter.active().then(|| button("clear2", "条件をクリア").text_color(rgb(TEXT)).on_click(cx.listener(|m, _, _, cx| m.clear_filter(cx))));
+            return pane.flex().flex_col().gap(px(12.0)).items_center().justify_center().text_color(rgb(DIM)).child(hint).children(clear);
         }
         let list = match self.prefs.view {
             ViewMode::Tile => {
@@ -643,7 +699,7 @@ impl Main {
             MouseButton::Left,
             cx.listener(|m, _, _, cx| {
                 m.selected.clear();
-                m.menu = false;
+                m.menu = Menu::None;
                 cx.notify();
             }),
         )
@@ -687,7 +743,7 @@ impl Main {
                 ))
                 .child(text(name).flex_1().min_w_0())
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
-                    m.menu = false;
+                    m.menu = Menu::None;
                     m.go(go.clone(), cx)
                 }))
         })
@@ -710,6 +766,8 @@ impl Main {
         };
         let path = o.project.display_path(&e.rel, self.prefs.full_paths);
         let abs = o.project.abs(&e.rel);
+        let rel = e.rel.clone();
+        let locate = self.flat().then(|| button("locate", "このフォルダを開く").on_click(cx.listener(move |m, _, w, cx| m.show_in_folder(rel.clone(), w, cx))));
         let side = DETAILS_W - 24.0;
         let pic = self.picture(&e, side, window.scale_factor());
         let rows = facts(&e).into_iter().map(|(k, v)| {
@@ -723,7 +781,9 @@ impl Main {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .gap(px(6.0))
+                    .children(locate)
                     .child(button("copy", "パスをコピー").on_click(cx.listener(|m, _, _, cx| m.copy_paths(cx))))
                     .child(button("reveal", "エクスプローラーで表示").on_click(move |_, _, cx| cx.reveal_path(&abs))),
             )
@@ -746,7 +806,7 @@ impl Main {
             .border_b_1()
             .border_color(rgb(LINE))
             .child(button("project", format!("{name} ▾")).max_w(px(TREE_W - 16.0)).truncate().on_click(cx.listener(|m, _, _, cx| {
-                m.menu = !m.menu;
+                m.menu = if m.menu == Menu::Project { Menu::None } else { Menu::Project };
                 cx.notify();
             })))
             .child(button("up", "↑").on_click(cx.listener(|m, _, _, cx| m.up(cx))))
@@ -792,7 +852,7 @@ impl Main {
     }
 
     fn status_bar(&self, cx: &mut Context<Self>) -> Div {
-        let mut left = format!("{} 項目", self.items.len());
+        let mut left = if self.filter.active() { format!("{} 件が一致", self.items.len()) } else { format!("{} 項目", self.items.len()) };
         if !self.selected.is_empty() {
             left += &format!("（{} 個を選択）", self.selected.len());
         }
@@ -894,6 +954,9 @@ fn local_time(unix_100ns: i64) -> String {
 
 impl Render for Main {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(t) = self.typed.take() {
+            window.on_next_frame(move |_, _| log(|| format!("result shown after {:.0} ms", t.elapsed().as_secs_f64() * 1e3)));
+        }
         let pane = self.pane(window, cx);
         let details = (self.prefs.details_open && self.open.is_some()).then(|| self.details(window, cx));
         let quick = self.quick.is_open().then(|| self.quick_panel(window, cx));
@@ -912,6 +975,7 @@ impl Render for Main {
             .on_mouse_move(cx.listener(|m, e, _, cx| m.mouse_move(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|m, _, _, cx| m.mouse_up(cx)))
             .child(self.top_bar(cx))
+            .children(self.open.is_some().then(|| self.find_bar(cx)))
             .child(
                 div()
                     .flex_1()
@@ -922,7 +986,7 @@ impl Render for Main {
                     .children(details),
             )
             .child(self.status_bar(cx))
-            .when(self.menu, |d| d.child(self.project_menu(cx)))
+            .when(self.menu == Menu::Project, |d| d.child(self.project_menu(cx)))
             .children(quick)
     }
 }

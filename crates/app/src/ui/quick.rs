@@ -126,7 +126,7 @@ impl Main {
     pub(super) fn open_quick(&mut self, keep: bool, cx: &mut Context<Self>) {
         let Some(e) = self.anchor.as_ref().and_then(|a| self.entries.get(a)).filter(|e| e.kind != Kind::Dir).cloned() else { return };
         let Some(path) = self.open.as_ref().map(|o| o.project.abs(&e.rel)) else { return };
-        self.menu = false;
+        self.menu = Menu::None;
         self.quick.seq += 1;
         self.quick.generation += 1;
         let seq = self.quick.seq;
