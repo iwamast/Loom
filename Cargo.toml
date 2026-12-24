@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/catalog", "crates/thumbnailer", "crates/app"]
+members = ["crates/catalog", "crates/media", "crates/thumbnailer", "crates/viewer", "crates/app"]
 exclude = ["spike"]
 
 [workspace.package]

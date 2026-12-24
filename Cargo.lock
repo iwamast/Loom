@@ -629,7 +629,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "clio-thumbnailer"
+name = "clio-media"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -638,13 +638,44 @@ dependencies = [
  "fast_image_resize",
  "glam",
  "image",
- "pollster",
- "serde",
- "serde_json",
  "tempfile",
  "tobj",
  "ufbx",
+]
+
+[[package]]
+name = "clio-thumbnailer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "clio-media",
+ "glam",
+ "image",
+ "pollster",
+ "serde",
+ "serde_json",
  "wgpu",
+]
+
+[[package]]
+name = "clio-viewer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "clio-media",
+ "glam",
+ "half",
+ "image",
+ "pollster",
+ "raw-window-handle",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wgpu",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -654,6 +685,7 @@ dependencies = [
  "anyhow",
  "clio-catalog",
  "clio-thumbnailer",
+ "clio-viewer",
  "futures",
  "gpui",
  "gpui_platform",
@@ -1969,6 +2001,7 @@ version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
+ "bytemuck",
  "cfg-if",
  "crunchy",
  "num-traits",

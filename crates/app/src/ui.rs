@@ -1,4 +1,6 @@
 //! Main window: folder tree, one file pane, details panel.
+mod quick;
+
 use crate::engine::{Engine, Event};
 use crate::images::{Images, Loaded, Want};
 use crate::listing::{self, Entries, TreeRow};
@@ -67,6 +69,7 @@ pub struct Main {
     sliding: bool,
     sent_visible: Vec<String>,
     pending: usize,
+    quick: quick::QuickLook,
     /// For measurements: logged once everything on screen has its picture.
     ready_logged: bool,
 }
@@ -147,7 +150,7 @@ impl Main {
             items: vec![], tree: vec![], selected: BTreeSet::new(), anchor: None, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
             scroll: UniformListScrollHandle::new(), slider: Rc::default(), sliding: false, sent_visible: vec![],
-            pending: 0, ready_logged: false,
+            pending: 0, quick: Default::default(), ready_logged: false,
         };
         if let Some(p) = start {
             m.open_project(p, window, cx);
@@ -193,6 +196,7 @@ impl Main {
 
     fn switch_to(&mut self, project: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
+        self.close_quick(cx);
         self.open = None; // stops the old engine and its worker
         self.images.clear(window);
         self.entries.clear();
@@ -217,6 +221,7 @@ impl Main {
                 }
                 let r = this.update_in(cx, |m, window, cx| {
                     m.engine_events(batch, window);
+                    m.sync_quick(cx);
                     cx.notify();
                 });
                 if r.is_err() {
@@ -424,8 +429,35 @@ impl Main {
         cx.notify();
     }
 
-    fn key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// Selects the item `by` places further on and scrolls to it.
+    fn step(&mut self, by: isize, files_only: bool, window: &Window, cx: &mut Context<Self>) {
+        let at = self.anchor.as_ref().and_then(|a| self.items.iter().position(|i| i == a));
+        let is_file = |r: &String| self.entries.get(r).is_some_and(|e| e.kind != Kind::Dir);
+        let last = self.items.len() as isize - 1;
+        let mut i = match at {
+            Some(i) => i as isize + by,
+            None => 0,
+        };
+        while files_only && self.items.get(i as usize).is_some_and(|r| !is_file(r)) {
+            i += by.signum();
+        }
+        if !(0..=last).contains(&i) {
+            return;
+        }
+        let rel = self.items[i as usize].clone();
+        self.selected = [rel.clone()].into();
+        self.anchor = Some(rel);
+        let row = if self.prefs.view == ViewMode::Tile { i as usize / self.columns(window) } else { i as usize };
+        self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        cx.notify();
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+        if self.quick.is_open() {
+            return self.quick_key(e, window, cx);
+        }
         let m = &e.keystroke.modifiers;
+        let row = if self.prefs.view == ViewMode::Tile { self.columns(window) as isize } else { 1 };
         match e.keystroke.key.as_str() {
             "c" if m.control => self.copy_paths(cx),
             "a" if m.control => {
@@ -433,6 +465,11 @@ impl Main {
                 cx.notify();
             }
             "backspace" => self.up(cx),
+            "space" => self.open_quick(false, cx),
+            "left" => self.step(-1, false, window, cx),
+            "right" => self.step(1, false, window, cx),
+            "up" => self.step(-row, false, window, cx),
+            "down" => self.step(row, false, window, cx),
             "enter" => {
                 if let Some(a) = self.anchor.clone().filter(|a| self.entries.get(a).is_some_and(|e| e.kind == Kind::Dir)) {
                     self.go(a, cx);
@@ -859,6 +896,7 @@ impl Render for Main {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pane = self.pane(window, cx);
         let details = (self.prefs.details_open && self.open.is_some()).then(|| self.details(window, cx));
+        let quick = self.quick.is_open().then(|| self.quick_panel(window, cx));
         let tree = uniform_list("tree", if self.open.is_some() { self.tree.len() } else { 0 }, cx.processor(|m, r, _, cx| m.tree_rows(r, cx)));
         div()
             .size_full()
@@ -870,7 +908,7 @@ impl Render for Main {
             .text_size(px(12.0))
             .font_family("Yu Gothic UI")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|m, e, _, cx| m.key(e, cx)))
+            .on_key_down(cx.listener(|m, e, w, cx| m.key(e, w, cx)))
             .on_mouse_move(cx.listener(|m, e, _, cx| m.mouse_move(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|m, _, _, cx| m.mouse_up(cx)))
             .child(self.top_bar(cx))
@@ -885,5 +923,6 @@ impl Render for Main {
             )
             .child(self.status_bar(cx))
             .when(self.menu, |d| d.child(self.project_menu(cx)))
+            .children(quick)
     }
 }

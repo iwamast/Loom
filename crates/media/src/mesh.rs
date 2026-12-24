@@ -7,9 +7,11 @@ use std::path::Path;
 pub struct Vertex {
     pub pos: [f32; 3],
     pub nrm: [f32; 3],
+    /// Bit i is set when the triangle side opposite corner i is an edge of the original polygon.
+    pub edges: u32,
 }
 
-/// Unindexed triangle list: simple, and good enough to measure.
+/// Unindexed triangle list.
 pub struct MeshData {
     pub verts: Vec<Vertex>,
     pub min: Vec3,
@@ -17,9 +19,11 @@ pub struct MeshData {
     pub parts: u32,
     /// Vertex count as authored, not the unindexed count.
     pub vertices: u64,
+    /// Positions are in metres. OBJ files do not say which unit they use.
+    pub meters: bool,
 }
 
-fn finish(mut verts: Vec<Vertex>, parts: usize, vertices: usize) -> Result<MeshData> {
+fn finish(mut verts: Vec<Vertex>, parts: usize, vertices: usize, meters: bool) -> Result<MeshData> {
     if verts.is_empty() {
         bail!("no triangles");
     }
@@ -37,7 +41,7 @@ fn finish(mut verts: Vec<Vertex>, parts: usize, vertices: usize) -> Result<MeshD
     if !(min.is_finite() && max.is_finite()) {
         bail!("non-finite positions");
     }
-    Ok(MeshData { verts, min, max, parts: parts as u32, vertices: vertices as u64 })
+    Ok(MeshData { verts, min, max, parts: parts as u32, vertices: vertices as u64, meters })
 }
 
 pub fn load(path: &Path) -> Result<MeshData> {
@@ -49,8 +53,14 @@ pub fn load(path: &Path) -> Result<MeshData> {
     }
 }
 
+/// Which sides of a triangle, given by corner numbers within its polygon of `n` corners, are real edges.
+fn edges(tri: [usize; 3], n: usize) -> u32 {
+    let real = |a: usize, b: usize| a.abs_diff(b) == 1 || a.abs_diff(b) == n - 1;
+    real(tri[1], tri[2]) as u32 | (real(tri[2], tri[0]) as u32) << 1 | (real(tri[0], tri[1]) as u32) << 2
+}
+
 fn load_obj(path: &Path) -> Result<MeshData> {
-    let opts = tobj::LoadOptions { triangulate: true, ..Default::default() };
+    let opts = tobj::LoadOptions { triangulate: false, ..Default::default() };
     // Materials are ignored: a missing .mtl must not fail the mesh.
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let (models, _) = tobj::load_obj_buf(&mut r, &opts, |_| Ok(Default::default()))?;
@@ -59,14 +69,25 @@ fn load_obj(path: &Path) -> Result<MeshData> {
     for m in models {
         let m = m.mesh;
         vertices += m.positions.len() / 3;
-        for (k, &i) in m.indices.iter().enumerate() {
-            let at = |v: &[f32], i: usize| v.get(i * 3..i * 3 + 3).map(|s| [s[0], s[1], s[2]]);
-            let Some(pos) = at(&m.positions, i as usize) else { bail!("bad index") };
-            let nrm = m.normal_indices.get(k).and_then(|&n| at(&m.normals, n as usize)).unwrap_or_default();
-            verts.push(Vertex { pos, nrm });
+        let at = |v: &[f32], i: usize| v.get(i * 3..i * 3 + 3).map(|s| [s[0], s[1], s[2]]);
+        // No arities means that every face is a triangle.
+        let faces = if m.face_arities.is_empty() { m.indices.len() / 3 } else { m.face_arities.len() };
+        let mut begin = 0;
+        for f in 0..faces {
+            let n = m.face_arities.get(f).map_or(3, |&n| n as usize);
+            for i in 2..n {
+                let tri = [0, i - 1, i];
+                for c in tri {
+                    let k = begin + c;
+                    let Some(pos) = m.indices.get(k).and_then(|&p| at(&m.positions, p as usize)) else { bail!("bad index") };
+                    let nrm = m.normal_indices.get(k).and_then(|&n| at(&m.normals, n as usize)).unwrap_or_default();
+                    verts.push(Vertex { pos, nrm, edges: edges(tri, n) });
+                }
+            }
+            begin += n;
         }
     }
-    finish(verts, parts, vertices)
+    finish(verts, parts, vertices, false)
 }
 
 fn load_fbx(path: &Path) -> Result<MeshData> {
@@ -94,7 +115,9 @@ fn load_fbx(path: &Path) -> Result<MeshData> {
         let nrm_m = ufbx::matrix_for_normals(to_world);
         for &face in &mesh.faces {
             let n = ufbx::triangulate_face_vec(&mut tri, mesh, face) as usize;
-            for &ix in &tri[..n * 3] {
+            for (k, &ix) in tri[..n * 3].iter().enumerate() {
+                let t = &tri[k / 3 * 3..k / 3 * 3 + 3];
+                let e = edges([t[0], t[1], t[2]].map(|i| (i - face.index_begin) as usize), face.num_indices as usize);
                 let p = ufbx::transform_position(to_world, mesh.vertex_position[ix as usize]);
                 let nrm = if mesh.vertex_normal.exists {
                     let v = ufbx::transform_direction(&nrm_m, mesh.vertex_normal[ix as usize]);
@@ -102,11 +125,11 @@ fn load_fbx(path: &Path) -> Result<MeshData> {
                 } else {
                     [0.0; 3]
                 };
-                verts.push(Vertex { pos: [p.x as f32, p.y as f32, p.z as f32], nrm });
+                verts.push(Vertex { pos: [p.x as f32, p.y as f32, p.z as f32], nrm, edges: e });
             }
         }
     }
-    finish(verts, parts, vertices)
+    finish(verts, parts, vertices, true)
 }
 
 #[cfg(test)]
@@ -121,6 +144,8 @@ mod tests {
         let m = load(&p).unwrap();
         assert_eq!((m.verts.len(), m.vertices, m.parts), (6, 4, 1));
         assert_eq!(m.verts[0].nrm, [0.0, 0.0, 1.0]);
+        // The diagonal of the quad is not an edge.
+        assert_eq!((m.verts[0].edges, m.verts[3].edges), (0b101, 0b011));
         std::fs::write(&p, "garbage").unwrap();
         assert!(load(&p).is_err());
     }

@@ -1,9 +1,8 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 //! Thumbnail worker. Reads `Request` lines, writes `Reply` lines, exits when stdin closes.
-mod mesh;
 mod render;
-mod tex;
 
+use clio_media::{is_busy, is_mesh, mesh, tex};
 use clio_thumbnailer::{Reply, Request, THUMB_SIZE};
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -36,10 +35,6 @@ impl Drop for Lease {
         *self.0.used.lock().unwrap() -= self.1;
         self.0.cv.notify_all();
     }
-}
-
-fn is_mesh(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx") || e.eq_ignore_ascii_case("obj"))
 }
 
 fn estimate(p: &Path) -> u64 {
@@ -81,14 +76,6 @@ fn process(r: &Request, gpu: &Mutex<Option<Arc<render::Gpu>>>) -> anyhow::Result
         (reply.channels, reply.bits, reply.float) = (Some(t.channels), Some(t.bits), t.float);
     }
     Ok(reply)
-}
-
-/// Sharing violation (32), lock violation (33) or access denied (5) while another program writes.
-fn is_busy(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| {
-        let io = c.downcast_ref::<std::io::Error>();
-        io.and_then(|e| e.raw_os_error()).is_some_and(|c| matches!(c, 5 | 32 | 33))
-    }) || e.to_string().contains("os error 32")
 }
 
 fn main() {

@@ -8,15 +8,9 @@ publish.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+clio-media = { path = "../media" }
 bytemuck = { version = "1", features = ["derive"] }
-exr = "1.74.3"
-fast_image_resize = "6.2.0"
 glam = "0.30"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tga", "tiff", "hdr", "exr"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 pollster = "0.4"
-tobj = "4.0.5"
-ufbx = "0.11.8"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12", "wgsl"] }
-
-[dev-dependencies]
-tempfile = "3"

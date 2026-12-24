@@ -1,5 +1,5 @@
 //! Offscreen mesh rendering for thumbnails.
-use crate::mesh::{MeshData, Vertex};
+use clio_media::mesh::{MeshData, Vertex};
 use anyhow::{Result, anyhow, bail};
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;

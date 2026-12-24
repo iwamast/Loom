@@ -10,6 +10,7 @@ serde.workspace = true
 serde_json.workspace = true
 clio-catalog = { path = "../catalog" }
 clio-thumbnailer = { path = "../thumbnailer" }
+clio-viewer = { path = "../viewer" }
 futures = "0.3"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"

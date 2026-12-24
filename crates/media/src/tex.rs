@@ -34,17 +34,18 @@ pub fn decoded_size(path: &Path) -> Option<u64> {
     Some(r.into_decoder().ok()?.total_bytes().saturating_mul(2))
 }
 
-struct Decoded {
-    img: DynamicImage,
-    channels: u8,
-    bits: u8,
-    float: bool,
+pub struct Decoded {
+    pub img: DynamicImage,
+    pub channels: u8,
+    pub bits: u8,
+    pub float: bool,
 }
 
-fn decode(path: &Path) -> Result<Decoded> {
+/// Full-size pixels. `alpha` keeps the alpha channel of EXR files, which costs a third more memory.
+pub fn decode(path: &Path, alpha: bool) -> Result<Decoded> {
     let r = reader(path)?;
     if r.format() == Some(ImageFormat::OpenExr) {
-        return decode_exr(path);
+        return decode_exr(path, alpha);
     }
     let dec = r.into_decoder()?;
     let c = dec.original_color_type();
@@ -54,7 +55,7 @@ fn decode(path: &Path) -> Result<Decoded> {
 }
 
 /// Reads any flat EXR: RGB, or single-channel files (displacement, depth, masks) as grey.
-fn decode_exr(path: &Path) -> Result<Decoded> {
+fn decode_exr(path: &Path, alpha: bool) -> Result<Decoded> {
     use exr::prelude::*;
     let img = read()
         .no_deep_data()
@@ -75,20 +76,26 @@ fn decode_exr(path: &Path) -> Result<Decoded> {
         (Some(r), Some(g), Some(b)) => [r, g, b],
         _ => [find("Y").unwrap_or(first); 3],
     };
-    let mut out = vec![0f32; w * h * 3];
+    let pick: Vec<_> = pick.into_iter().chain(find("A").filter(|_| alpha)).collect();
+    let n = pick.len();
+    let mut out = vec![0f32; w * h * n];
     for (i, c) in pick.iter().enumerate() {
         if c.sample_data.len() != w * h {
             return Err(anyhow!("subsampled channels are not supported"));
         }
-        for (o, v) in out[i..].iter_mut().step_by(3).zip(c.sample_data.values_as_f32()) {
+        for (o, v) in out[i..].iter_mut().step_by(n).zip(c.sample_data.values_as_f32()) {
             *o = v;
         }
     }
     let half = matches!(first.sample_data, FlatSamples::F16(_));
     let int = matches!(first.sample_data, FlatSamples::U32(_));
-    let buf = ImageBuffer::from_raw(w as u32, h as u32, out).ok_or_else(|| anyhow!("bad size"))?;
+    let (w, h) = (w as u32, h as u32);
+    let img = match n {
+        4 => ImageBuffer::from_raw(w, h, out).map(DynamicImage::ImageRgba32F),
+        _ => ImageBuffer::from_raw(w, h, out).map(DynamicImage::ImageRgb32F),
+    };
     Ok(Decoded {
-        img: DynamicImage::ImageRgb32F(buf),
+        img: img.ok_or_else(|| anyhow!("bad size"))?,
         channels: ch.len().min(255) as u8,
         bits: if half { 16 } else { 32 },
         float: !int,
@@ -117,7 +124,7 @@ fn raw(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
-fn is_data(path: &Path) -> bool {
+pub fn is_data(path: &Path) -> bool {
     const WORDS: &[&str] = &[
         "normal", "normaldx", "normalgl", "nrm", "nor", "displacement", "disp", "height", "bump", "roughness", "rough",
         "metallic", "metalness", "ao", "orm", "arm", "mask", "opacity", "depth", "vector", "flow",
@@ -127,7 +134,7 @@ fn is_data(path: &Path) -> bool {
 }
 
 pub fn thumbnail(path: &Path, max: u32) -> Result<Thumb> {
-    let Decoded { img, channels, bits, float } = decode(path)?;
+    let Decoded { img, channels, bits, float } = decode(path, false)?;
     let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 {
         return Err(anyhow!("empty image"));

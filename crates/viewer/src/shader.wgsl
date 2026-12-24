@@ -1,0 +1,79 @@
+struct MeshCam { mvp: mat4x4<f32>, eye: vec4<f32>, wire: vec4<f32> };
+@group(0) @binding(0) var<uniform> cam: MeshCam;
+struct V {
+    @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @location(1) p: vec3<f32>,
+    @location(2) bary: vec3<f32>, @location(3) @interpolate(flat) edges: u32,
+};
+@vertex fn mesh_vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) edges: u32, @builtin(vertex_index) i: u32) -> V {
+    var o: V;
+    o.clip = cam.mvp * vec4(pos, 1.0);
+    o.n = nrm;
+    o.p = pos;
+    o.bary = vec3(f32(i % 3u == 0u), f32(i % 3u == 1u), f32(i % 3u == 2u));
+    o.edges = edges;
+    return o;
+}
+fn encode(c: vec3<f32>) -> vec3<f32> {
+    let v = max(c, vec3(0.0));
+    return select(1.055 * pow(v, vec3(1.0 / 2.4)) - 0.055, v * 12.92, v <= vec3(0.0031308));
+}
+fn decode(v: vec3<f32>) -> vec3<f32> {
+    return select(pow((v + 0.055) / 1.055, vec3(2.4)), v / 12.92, v <= vec3(0.04045));
+}
+@fragment fn mesh_fs(i: V) -> @location(0) vec4<f32> {
+    let v = normalize(cam.eye.xyz - i.p);
+    var n = normalize(i.n);
+    if (dot(n, v) < 0.0) { n = -n; }
+    let key = max(dot(n, normalize(v + vec3(0.4, 0.7, 0.0))), 0.0);
+    let sky = 0.5 + 0.5 * n.y;
+    var c = encode(vec3(0.62, 0.60, 0.57) * (0.12 + 0.18 * sky + 0.75 * key));
+    let per_px = max(fwidth(i.bary), vec3(1e-9));
+    let d = i.bary / per_px;
+    // Triangles only a few pixels high would turn solid black: fade their lines out.
+    let room = smoothstep(vec3(1.0), vec3(9.0), 1.0 / per_px);
+    let real = vec3(f32(i.edges & 1u), f32((i.edges >> 1u) & 1u), f32((i.edges >> 2u) & 1u));
+    let line = (1.0 - smoothstep(vec3(0.4), vec3(1.4), d)) * real * mix(vec3(0.15), vec3(1.0), room);
+    c = mix(c, vec3(0.05, 0.09, 0.13), cam.wire.x * 0.85 * max(line.x, max(line.y, line.z)));
+    return vec4(c, 1.0);
+}
+
+struct Flat {
+    at: vec2<f32>, view: vec2<f32>, size: vec2<f32>, zoom: f32, gain: f32,
+    channel: u32, tiles: f32, mode: u32, texel: f32,
+};
+@group(0) @binding(0) var<uniform> flat_u: Flat;
+@group(0) @binding(1) var tex: texture_2d<f32>;
+@group(0) @binding(2) var smooth_s: sampler;
+@group(0) @binding(3) var sharp_s: sampler;
+@vertex fn full_vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), 0.0, 1.0);
+}
+@fragment fn flat_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let u = flat_u;
+    let whole = u.size * u.tiles;
+    let p = (pos.xy - u.view * 0.5) / u.zoom + u.at + whole * 0.5;
+    if (any(p < vec2(0.0)) || any(p >= whole)) { return vec4(0.075, 0.075, 0.075, 1.0); }
+    let uv = p / u.size;
+    // `texel` is how many image pixels one stored pixel covers.
+    let on_screen = u.zoom * u.texel;
+    var c: vec4<f32>;
+    if (on_screen >= 2.0) {
+        c = textureSampleLevel(tex, sharp_s, uv, 0.0);
+    } else {
+        c = textureSampleLevel(tex, smooth_s, uv, max(-log2(on_screen), 0.0));
+    }
+    var rgb = c.rgb;
+    if (u.channel > 0u) { rgb = vec3(c[u.channel - 1u]); }
+    // Mode 0: sRGB colour, 1: linear colour, 2: data shown as stored. Alpha is always data.
+    if (u.mode == 2u || u.channel == 4u) { return vec4(rgb * u.gain, 1.0); }
+    if (u.mode == 1u) { return vec4(encode(rgb * u.gain), 1.0); }
+    if (u.gain != 1.0) { rgb = encode(decode(rgb) * u.gain); }
+    return vec4(rgb, 1.0);
+}
+
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var src_s: sampler;
+@fragment fn mip_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let to = vec2<f32>(max(textureDimensions(src) / 2u, vec2(1u)));
+    return textureSampleLevel(src, src_s, pos.xy / to, 0.0);
+}
