@@ -1,5 +1,6 @@
 //! Quick look: a large view of the selected file, drawn by the `clio-viewer` process into a
 //! child window. GPUI cannot draw on top of that window, so all controls sit around it.
+use super::frame::{button, icon_button, text};
 use super::*;
 use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Opts};
 use windows::Win32::Foundation::HWND;
@@ -10,7 +11,6 @@ const IDLE: Duration = Duration::from_secs(60);
 /// The previous picture stays up this long before the stand-in thumbnail replaces it.
 const PATIENCE: Duration = Duration::from_millis(120);
 const MARGIN: f32 = 28.0;
-const ACTIVE: u32 = 0x4d6a86;
 
 enum Load {
     Waiting,
@@ -233,17 +233,17 @@ impl Main {
 
     pub(super) fn quick_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some((rel, message, info)) = self.quick.item.as_ref().map(|i| match &i.load {
-            Load::Waiting => (i.rel.clone(), Some(("読み込み中…".to_string(), DIM)), None),
+            Load::Waiting => (i.rel.clone(), Some(("読み込み中…".to_string(), false)), None),
             Load::Done(info) => (i.rel.clone(), None, Some(info.clone())),
-            Load::Failed(e) => (i.rel.clone(), Some((e.clone(), WARN)), None),
+            Load::Failed(e) => (i.rel.clone(), Some((e.clone(), true)), None),
         }) else {
             return div().into_any_element();
         };
         let Some(entry) = self.entries.get(&rel).cloned() else { return div().into_any_element() };
-        let failed = matches!(&message, Some((_, WARN)));
+        let failed = matches!(&message, Some((_, true)));
         // Stand-in until the viewer has drawn the real thing on top.
         let size = window.viewport_size();
-        let side = (f32::from(size.width.min(size.height)) - 2.0 * MARGIN - 110.0).max(64.0);
+        let side = (f32::from(size.width.min(size.height)) - 2.0 * MARGIN - 150.0).max(64.0);
         let picture = (!failed || entry.thumb == ThumbState::Ready).then(|| self.picture(&entry, side, window.scale_factor()));
         let (hwnd, placed) = (self.quick.hwnd, self.quick.placed.clone());
         let place = canvas(
@@ -268,19 +268,19 @@ impl Main {
                 let p = div().size(px(side)).flex_none().child(p);
                 div().absolute().size_full().flex().items_center().justify_center().child(p)
             }))
-            .children(message.map(|(m, color)| {
-                let label = div().px(px(12.0)).py(px(6.0)).rounded(px(4.0)).bg(rgb(BAR)).text_color(rgb(color)).child(m);
-                div().absolute().size_full().flex().items_end().justify_center().pb(px(24.0)).child(label)
+            .children(message.map(|(m, bad)| {
+                let label = div().px(s(12.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(th().band)).text_color(rgb(if bad { th().warn } else { th().dim })).child(m);
+                div().absolute().size_full().flex().items_end().justify_center().pb(s(24.0)).child(label)
             }))
             .child(place.absolute().size_full());
         let panel = div()
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(PANEL))
+            .bg(rgb(th().side))
             .border_1()
-            .border_color(rgb(0x4a4a4a))
-            .rounded(px(4.0))
+            .border_color(rgb(th().raised_edge))
+            .rounded(s(4.0))
             .shadow_lg()
             .occlude()
             .child(self.quick_tools(&entry, cx))
@@ -293,7 +293,7 @@ impl Main {
                 .size_full()
                 .top_0()
                 .left_0()
-                .p(px(MARGIN))
+                .p(s(MARGIN))
                 .bg(rgba(0x000000a0))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|m, _, _, cx| m.close_quick(cx)))
@@ -304,9 +304,9 @@ impl Main {
 
     fn quick_tools(&self, e: &Entry, cx: &mut Context<Self>) -> Div {
         let o = self.quick.opts;
-        let on = |b: Stateful<Div>, active: bool| b.when(active, |b| b.bg(rgb(ACTIVE)));
-        let mut bar = div().h(px(36.0)).flex_none().flex().items_center().gap(px(6.0)).px(px(10.0)).bg(rgb(BAR));
-        bar = bar.child(text(e.name().to_string()).flex_1().min_w_0().text_size(px(13.0)));
+        let on = |b: Stateful<Div>, active: bool| b.when(active, |b| b.bg(rgb(th().selected)));
+        let mut bar = div().h(s(36.0)).flex_none().flex().items_center().gap(s(6.0)).px(s(10.0)).bg(rgb(th().band));
+        bar = bar.child(text(e.name().to_string()).flex_1().min_w_0().text_size(s(13.0)));
         if e.kind == Kind::Image {
             for (n, label) in ["RGB", "R", "G", "B", "A"].into_iter().enumerate() {
                 let b = button(("channel", n), label).on_click(cx.listener(move |m, _, _, cx| m.set_opts(|o| o.channel = n as u8, cx)));
@@ -314,11 +314,11 @@ impl Main {
             }
             let ev = format!("明るさ {:+.1}", o.ev);
             bar = bar
-                .child(div().w(px(10.0)))
+                .child(div().w(s(10.0)))
                 .child(button("darker", "−").on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.ev -= 0.5, cx))))
                 .child(on(button("ev", ev), o.ev != 0.0).on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.ev = 0.0, cx))))
                 .child(button("brighter", "＋").on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.ev += 0.5, cx))))
-                .child(div().w(px(10.0)))
+                .child(div().w(s(10.0)))
                 .child(on(button("tiles", format!("タイル {0}×{0}", o.tiles)), o.tiles > 1).on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.tiles = o.tiles % 3 + 1, cx))))
                 .child(button("fit", "全体").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))))
                 .child(button("actual", "100%").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::ActualSize))));
@@ -327,7 +327,7 @@ impl Main {
                 .child(on(button("wire", "ワイヤーフレーム"), o.wire).on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.wire = !o.wire, cx))))
                 .child(button("fit", "視点を戻す").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))));
         }
-        bar.child(div().w(px(10.0))).child(button("close", "×").on_click(cx.listener(|m, _, _, cx| m.close_quick(cx))))
+        bar.child(div().w(s(10.0))).child(icon_button("close-quick", "close", "閉じる（スペース）", false).on_click(cx.listener(|m, _, _, cx| m.close_quick(cx))))
     }
 
     fn quick_facts(&self, e: &Entry, info: Option<Info>) -> Div {
@@ -352,16 +352,16 @@ impl Main {
             _ => "←→: 前後のファイル　スペース: 閉じる",
         };
         div()
-            .h(px(28.0))
+            .h(s(28.0))
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(12.0))
-            .px(px(10.0))
-            .bg(rgb(BAR))
-            .text_size(px(11.0))
+            .gap(s(12.0))
+            .px(s(10.0))
+            .bg(rgb(th().band))
+            .text_size(s(11.0))
             .child(text(facts.join("　")).flex_1().min_w_0())
-            .child(div().flex_none().text_color(rgb(DIM)).child(help))
+            .child(div().flex_none().text_color(rgb(th().dim)).child(help))
     }
 }
 

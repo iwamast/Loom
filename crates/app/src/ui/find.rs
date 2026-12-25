@@ -1,4 +1,5 @@
-//! The bar below the header: search box, filters and sorting.
+//! Search box, filters and sorting.
+use super::frame::{button, choice, icon_button, tip};
 use super::*;
 use crate::filter::{KINDS, RES, TRIS};
 use clio_catalog::SortKey;
@@ -11,7 +12,6 @@ const SORTS: [(SortKey, &str); 6] = [
     (SortKey::Triangles, "ポリゴン数"),
     (SortKey::Type, "種類"),
 ];
-const ON: u32 = 0x4d6a86;
 
 impl Main {
     /// The list may hold files from below the current folder.
@@ -86,47 +86,64 @@ impl Main {
         cx.stop_propagation();
     }
 
-    pub(super) fn find_bar(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn toggle_tag_filter(&mut self, tag: &str, cx: &mut Context<Self>) {
+        if !self.filter.tags.remove(tag) {
+            self.filter.tags.insert(tag.to_string());
+        }
+        self.refilter(cx);
+    }
+
+    /// Clicking the current key again turns the order around.
+    pub(super) fn sort_by(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        // Newest and largest first is what one usually looks for.
+        self.prefs.descending = if self.prefs.sort == key { !self.prefs.descending } else { !matches!(key, SortKey::Name | SortKey::Type) };
+        self.prefs.sort = key;
+        self.refilter(cx);
+    }
+
+    pub(super) fn search_box(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let t = th();
         let folder = self.prefs.folder.rsplit('/').next().unwrap_or_default();
         let folder = if folder.is_empty() { "プロジェクト全体".to_string() } else { format!("「{folder}」") };
         let below = if self.prefs.deep && !self.prefs.folder.is_empty() { "以下" } else { "" };
-        self.search.update(cx, |s, _| s.placeholder = format!("{folder}{below}を検索（Ctrl+F）").into());
-        let on = |b: Stateful<Div>, active: bool| b.when(active, |b| b.bg(rgb(ON)));
-        let field = div()
-            .w(px(300.0))
-            .min_w(px(120.0))
-            .h(px(22.0))
-            .px(px(6.0))
+        self.search.update(cx, |x, _| x.placeholder = format!("{folder}{below}を検索（Ctrl+F）").into());
+        let focused = self.search.read(cx).focus.is_focused(window);
+        let found = (!self.filter.text.is_empty()).then(|| {
+            div().flex_none().flex().items_center().text_size(s(t.size_small)).text_color(rgb(t.dim)).child(format!("{} 件", listing::thousands(self.items.len() as u64)))
+                .child(icon_button("clear-text", "close", "検索をやめる（Esc）", false).on_click(cx.listener(|m, _, _, cx| m.search.update(cx, |x, cx| x.set_text("", cx)))))
+        });
+        div()
+            .w_full()
+            .max_w(s(520.0))
+            .h(s(28.0))
+            .pl(s(10.0))
+            .pr(s(2.0))
+            .occlude()
+            .capture_any_mouse_down(cx.listener(|m, _, _, cx| m.close_quick(cx)))
             .flex()
             .items_center()
-            .gap(px(4.0))
-            .rounded(px(3.0))
-            .bg(rgb(BG))
+            .gap(s(8.0))
+            .rounded(s(4.0))
+            .bg(rgb(t.window))
             .border_1()
-            .border_color(rgb(if self.filter.text.is_empty() { 0x444444 } else { ON }))
-            .capture_any_mouse_down(cx.listener(|m, _, _, cx| {
-                m.menu = Menu::None;
-                cx.notify();
-            }))
-            .child(div().flex_1().min_w_0().h_full().child(self.search.clone()));
-        let mut bar = div()
-            .h(px(32.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .px(px(8.0))
-            .bg(rgb(PANEL))
-            .border_b_1()
-            .border_color(rgb(LINE))
-            .child(field)
-            .child(on(button("deep", "サブフォルダも"), self.prefs.deep).on_click(cx.listener(|m, _, _, cx| {
-                m.prefs.deep = !m.prefs.deep;
-                m.refilter(cx);
-            })))
-            .child(div().w(px(6.0)));
+            .border_color(rgb(if focused { t.focus } else { t.raised_edge }))
+            .text_size(s(t.size_list))
+            .text_color(rgb(t.item))
+            .child(icon("search", 14.0, t.faint))
+            .child(div().flex_1().min_w_0().h_full().child(self.search.clone()))
+            .children(found)
+    }
+
+    /// The row of filters below the pane's toolbar.
+    pub(super) fn filter_bar(&self, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let mut bar = div().flex_none().flex().flex_wrap().items_center().gap(s(6.0)).px(s(8.0)).py(s(4.0)).bg(rgb(t.pane)).border_b_1().border_color(rgb(t.edge));
+        bar = bar.child(lit(button("deep", "サブフォルダも"), self.prefs.deep).tooltip(tip("検索と絞り込みで、下のフォルダの中も探す")).on_click(cx.listener(|m, _, _, cx| {
+            m.prefs.deep = !m.prefs.deep;
+            m.refilter(cx);
+        })));
         for (i, k) in KINDS.into_iter().enumerate() {
-            bar = bar.child(on(button(("kind", i), k), self.filter.kinds & 1 << i != 0).on_click(cx.listener(move |m, _, _, cx| {
+            bar = bar.child(lit(button(("kind", i), k), self.filter.kinds & 1 << i != 0).on_click(cx.listener(move |m, _, _, cx| {
                 m.filter.kinds ^= 1 << i;
                 m.refilter(cx);
             })));
@@ -134,24 +151,25 @@ impl Main {
         let res = self.choices(Menu::Res, "解像度", &RES, self.filter.res, |f| &mut f.res, cx);
         let tris = self.choices(Menu::Tris, "ポリゴン数", &TRIS, self.filter.tris, |f| &mut f.tris, cx);
         let clear = self.filter.active().then(|| button("clear", "条件をクリア").on_click(cx.listener(|m, _, _, cx| m.clear_filter(cx))));
-        bar.child(res).child(tris).child(self.tag_menu(cx)).children(clear).child(div().flex_1()).child(self.sort_menu(cx))
+        bar.child(res).child(tris).child(self.tag_menu(cx)).children(clear)
     }
 
     /// A button that opens a list of choices, several of which may be on.
-    fn choices(&self, menu: Menu, label: &'static str, names: &[&'static str], mask: u8, field: fn(&mut crate::filter::Filter) -> &mut u8, cx: &mut Context<Self>) -> Div {
+    fn choices(&self, menu: Menu, label: &'static str, names: &'static [&'static str], mask: u8, field: fn(&mut crate::filter::Filter) -> &mut u8, cx: &mut Context<Self>) -> Div {
         let title = match mask.count_ones() {
             0 => format!("{label} ▾"),
             1 => format!("{label}: {} ▾", names[mask.trailing_zeros() as usize]),
             n => format!("{label}: {n} つ ▾"),
         };
-        let rows = names.iter().enumerate().map(|(i, name)| {
-            choice((label, i), *name, mask & 1 << i != 0).on_click(cx.listener(move |m, _, _, cx| {
-                *field(&mut m.filter) ^= 1 << i;
-                m.refilter(cx);
-            }))
-        });
-        let rows: Vec<_> = rows.collect();
-        self.dropdown(menu, title, mask != 0, false, rows, cx)
+        let list = self.popup(menu, false, 190.0, |cx| {
+            names.iter().enumerate().map(|(i, name)| {
+                choice((label, i), *name, mask & 1 << i != 0).on_click(cx.listener(move |m, _, _, cx| {
+                    *field(&mut m.filter) ^= 1 << i;
+                    m.refilter(cx);
+                })).into_any_element()
+            }).collect()
+        }, cx);
+        self.opener(menu, title, mask != 0, list, cx)
     }
 
     fn tag_menu(&self, cx: &mut Context<Self>) -> Div {
@@ -161,71 +179,55 @@ impl Main {
             1 => format!("タグ: {} ▾", on.first().unwrap()),
             n => format!("タグ: {n} つ ▾"),
         };
-        if self.menu != Menu::Tags {
-            return self.dropdown(Menu::Tags, title, !on.is_empty(), false, vec![], cx);
-        }
-        // A chosen tag stays listed even when nothing carries it any more.
-        let all: std::collections::BTreeSet<_> = self.marks.all_tags().union(on).cloned().collect();
-        let mut rows: Vec<_> = all.into_iter().enumerate().map(|(i, t)| {
-            choice(("tag", i), t.clone(), on.contains(&t)).on_click(cx.listener(move |m, _, _, cx| {
-                if !m.filter.tags.remove(&t) {
-                    m.filter.tags.insert(t.clone());
-                }
-                m.refilter(cx);
-            }))
-        }).collect();
-        if rows.is_empty() {
-            rows.push(div().id("no-tags").px(px(8.0)).py(px(4.0)).text_color(rgb(DIM)).child("タグはまだありません。ファイルを選んで T で付けられます"));
-        }
-        self.dropdown(Menu::Tags, title, !on.is_empty(), false, rows, cx)
+        let list = self.popup(Menu::Tags, false, 210.0, |cx| {
+            // A chosen tag stays listed even when nothing carries it any more.
+            let all: std::collections::BTreeSet<_> = self.marks.all_tags().union(on).cloned().collect();
+            let mut rows: Vec<_> = all.into_iter().enumerate().map(|(i, tag)| {
+                choice(("tag", i), tag.clone(), on.contains(&tag)).on_click(cx.listener(move |m, _, _, cx| m.toggle_tag_filter(&tag, cx))).into_any_element()
+            }).collect();
+            if rows.is_empty() {
+                rows.push(div().px(s(8.0)).py(s(4.0)).text_color(rgb(th().dim)).child("タグはまだありません。ファイルを選んで T で付けられます").into_any_element());
+            }
+            rows
+        }, cx);
+        self.opener(Menu::Tags, title, !on.is_empty(), list, cx)
     }
 
-    fn sort_menu(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn sort_menu(&self, cx: &mut Context<Self>) -> Div {
         let (key, down) = (self.prefs.sort, self.prefs.descending);
-        let name = SORTS.iter().find(|s| s.0 == key).map_or("", |s| s.1);
-        let mut rows: Vec<_> = SORTS.iter().enumerate().map(|(i, &(k, name))| {
-            choice(("sort", i), name, k == key).on_click(cx.listener(move |m, _, _, cx| {
-                // Newest and largest first is what one usually looks for.
-                m.prefs.descending = !matches!(k, SortKey::Name | SortKey::Type);
-                m.prefs.sort = k;
-                m.menu = Menu::None;
-                m.refilter(cx);
-            }))
-        }).collect();
-        for (i, (name, d)) in [("昇順 ▲", false), ("降順 ▼", true)].into_iter().enumerate() {
-            let row = choice(("direction", i), name, down == d).when(i == 0, |r| r.border_t_1().border_color(rgb(0x4a4a4a)));
-            rows.push(row.on_click(cx.listener(move |m, _, _, cx| {
-                m.prefs.descending = d;
-                m.menu = Menu::None;
-                m.refilter(cx);
-            })));
-        }
-        self.dropdown(Menu::Sort, format!("並び順: {name} {}", if down { "▼" } else { "▲" }), false, true, rows, cx)
+        let name = SORTS.iter().find(|x| x.0 == key).map_or("", |x| x.1);
+        let list = self.popup(Menu::Sort, true, 170.0, |cx| {
+            let mut rows: Vec<_> = SORTS.iter().enumerate().map(|(i, &(k, name))| {
+                choice(("sort", i), name, k == key).on_click(cx.listener(move |m, _, _, cx| {
+                    m.menu = Menu::None;
+                    if m.prefs.sort != k {
+                        m.sort_by(k, cx);
+                    }
+                    cx.notify();
+                })).into_any_element()
+            }).collect();
+            rows.push(div().h(px(1.0)).my(s(4.0)).bg(rgb(th().raised_edge)).into_any_element());
+            for (i, (name, d)) in [("昇順 ▴", false), ("降順 ▾", true)].into_iter().enumerate() {
+                rows.push(choice(("direction", i), name, down == d).on_click(cx.listener(move |m, _, _, cx| {
+                    m.prefs.descending = d;
+                    m.menu = Menu::None;
+                    m.refilter(cx);
+                })).into_any_element());
+            }
+            rows
+        }, cx);
+        let title = format!("{name} {}", if down { "▾" } else { "▴" });
+        let b = button("sort-by", title).gap(s(4.0)).tooltip(tip("並び順")).on_click(cx.listener(|m, _, _, cx| m.toggle_menu(Menu::Sort, cx)));
+        div().relative().flex_none().child(b).children(list)
     }
 
-    fn dropdown(&self, menu: Menu, title: String, active: bool, right: bool, rows: Vec<Stateful<Div>>, cx: &mut Context<Self>) -> Div {
-        let b = button(("menu", menu as usize), title).when(active, |b| b.bg(rgb(ON))).on_click(cx.listener(move |m, _, _, cx| {
-            m.menu = if m.menu == menu { Menu::None } else { menu };
-            cx.notify();
-        }));
-        let list = (self.menu == menu).then(|| {
-            let list = div().id("menu-list").max_h(px(420.0)).overflow_y_scroll().absolute().top(px(26.0)).w(px(190.0)).py(px(4.0)).occlude().bg(rgb(BAR)).border_1();
-            let list = list.border_color(rgb(0x4a4a4a)).rounded(px(4.0)).shadow_lg().children(rows);
-            deferred(if right { list.right_0() } else { list.left_0() })
-        });
+    fn opener(&self, menu: Menu, title: String, active: bool, list: Option<Div>, cx: &mut Context<Self>) -> Div {
+        let b = lit(button(("menu", menu as usize), title), active).on_click(cx.listener(move |m, _, _, cx| m.toggle_menu(menu, cx)));
         div().relative().flex_none().child(b).children(list)
     }
 }
 
-fn choice(id: impl Into<ElementId>, name: impl Into<SharedString>, on: bool) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .gap(px(6.0))
-        .px(px(8.0))
-        .py(px(4.0))
-        .hover(|s| s.bg(rgb(HOVER)))
-        .cursor_pointer()
-        .child(div().w(px(12.0)).flex_none().child(if on { "✓" } else { "" }))
-        .child(text(name).min_w_0())
+/// Marks a button that is switched on.
+fn lit(b: Stateful<Div>, on: bool) -> Stateful<Div> {
+    b.when(on, |b| b.bg(rgb(th().selected)).border_color(rgb(th().accent)))
 }

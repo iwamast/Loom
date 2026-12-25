@@ -28,6 +28,11 @@ impl Filter {
         !self.text.trim().is_empty() || !self.tags.is_empty() || self.by_type()
     }
 
+    /// How many kinds of restriction are set besides the text.
+    pub fn count(&self) -> usize {
+        [self.kinds != 0, self.res != 0, self.tris != 0, !self.tags.is_empty()].iter().filter(|x| **x).count()
+    }
+
     /// Folders have none of these properties, so they are left out.
     fn by_type(&self) -> bool {
         self.kinds != 0 || self.by_meta()

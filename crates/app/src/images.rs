@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
-const LIMIT: usize = 80 << 20;
+const LIMIT: usize = 56 << 20;
 const THREADS: usize = 4;
 
 /// Thumbnail key and whether the full 256 px version is needed (128 px otherwise).

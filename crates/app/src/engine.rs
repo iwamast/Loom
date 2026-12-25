@@ -24,6 +24,8 @@ pub enum Event {
     Thumb(Entry),
     /// Thumbnails still to make.
     Pending(usize),
+    /// Whether the catalog matches the disk as far as known.
+    Indexed(bool),
     /// `None` clears the message.
     Error(Option<String>),
 }
@@ -237,10 +239,12 @@ impl State {
                 if !d.is_empty() {
                     self.send(Event::Changed(d));
                 }
+                self.send(Event::Indexed(true));
             }
             Err(e) => {
                 // Drive or network gone: keep showing the cached catalog and try again.
                 self.offline = true;
+                self.send(Event::Indexed(false));
                 self._watch = None;
                 self.resync_at = Some(Instant::now() + RECONNECT);
                 self.send(Event::Error(Some(format!("プロジェクトのフォルダを読めません: {e:#}"))));

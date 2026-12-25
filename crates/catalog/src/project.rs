@@ -51,7 +51,6 @@ pub struct Prefs {
     pub view: ViewMode,
     pub tile_size: f32,
     pub full_paths: bool,
-    pub details_open: bool,
     /// Last opened folder, relative to the root.
     pub folder: String,
     pub expanded: Vec<String>,
@@ -65,9 +64,8 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             view: ViewMode::Tile,
-            tile_size: 128.0,
+            tile_size: 108.0,
             full_paths: false,
-            details_open: true,
             folder: String::new(),
             expanded: vec![],
             sort: SortKey::Name,
@@ -149,7 +147,7 @@ impl Project {
     /// Unreadable preferences fall back to defaults rather than blocking the project.
     pub fn load_prefs(&self) -> Prefs {
         let mut p: Prefs = read_json(&self.pref_dir.join("view.json")).ok().flatten().unwrap_or_default();
-        p.tile_size = if p.tile_size.is_finite() { p.tile_size.clamp(64.0, 256.0) } else { 128.0 };
+        p.tile_size = if p.tile_size.is_finite() { p.tile_size.clamp(96.0, 180.0) } else { 108.0 };
         p
     }
 
@@ -168,6 +166,54 @@ impl Project {
     /// Text shown and copied for an entry: `/Assets/a.png` or the full Windows path.
     pub fn display_path(&self, rel: &str, full: bool) -> String {
         if full { self.abs(rel).to_string_lossy().into_owned() } else { format!("/{rel}") }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+/// How the window is arranged, for all projects (`%APPDATA%\\Cliotheca\\layout.json`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub side: f32,
+    pub details: f32,
+    pub details_open: bool,
+    pub filters_open: bool,
+    /// Folded sections of the side bar.
+    pub closed: Vec<String>,
+    pub window: Option<SavedWindow>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self { side: 220.0, details: 316.0, details_open: true, filters_open: false, closed: vec![], window: None }
+    }
+}
+
+impl Layout {
+    fn file() -> Result<PathBuf> {
+        Ok(data_roots()?.0.join("layout.json"))
+    }
+
+    /// Values from a damaged or hand-edited file are brought back into range.
+    pub fn load() -> Self {
+        let mut l: Self = Self::file().and_then(|f| read_json(&f)).ok().flatten().unwrap_or_default();
+        let d = Self::default();
+        l.side = if l.side.is_finite() { l.side.clamp(160.0, 360.0) } else { d.side };
+        l.details = if l.details.is_finite() { l.details.clamp(240.0, 520.0) } else { d.details };
+        l.window = l.window.filter(|w| [w.x, w.y, w.width, w.height].iter().all(|v| v.is_finite()) && w.width >= 300.0 && w.height >= 200.0);
+        l
+    }
+
+    pub fn save(&self) -> Result<()> {
+        write_json(&Self::file()?, self)
     }
 }
 

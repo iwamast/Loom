@@ -256,7 +256,7 @@ impl Element for Field {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, b: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> ShapedLine {
         let style = window.text_style();
         let i = self.0.read(cx);
-        let (shown, color) = if i.text.is_empty() { (i.placeholder.clone(), rgb(super::DIM).into()) } else { (i.text.clone(), style.color) };
+        let (shown, color) = if i.text.is_empty() { (i.placeholder.clone(), rgb(super::th().faint).into()) } else { (i.text.clone(), style.color) };
         let run = |len, line: bool| TextRun {
             len,
             font: style.font(),
@@ -285,11 +285,11 @@ impl Element for Field {
         let x = |at| if empty { b.left() } else { b.left() + line.x_for_index(at) - scroll };
         let on = focus.is_focused(window);
         if on && !selected.is_empty() {
-            window.paint_quad(fill(Bounds::from_corners(point(x(selected.start), b.top()), point(x(selected.end), b.bottom())), rgb(0x3d5166)));
+            window.paint_quad(fill(Bounds::from_corners(point(x(selected.start), b.top()), point(x(selected.end), b.bottom())), rgb(super::th().selected)));
         }
         let _ = line.paint(point(b.left() - scroll, b.top()), window.line_height(), TextAlign::Left, None, window, cx);
         if on && selected.is_empty() {
-            window.paint_quad(fill(Bounds::new(point(x(caret), b.top()), size(px(1.0), b.size.height)), rgb(0xd0d0d0)));
+            window.paint_quad(fill(Bounds::new(point(x(caret), b.top()), size(px(1.0), b.size.height)), rgb(super::th().item)));
         }
         let line = line.clone();
         self.0.update(cx, |i, _| (i.line, i.bounds) = (Some(line), Some(b)));
