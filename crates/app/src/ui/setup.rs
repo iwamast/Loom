@@ -14,10 +14,11 @@ pub(super) enum Page {
     General,
     Look,
     Sections,
+    Menus,
     Keys,
 }
 
-pub(super) const PAGES: [(Page, &str); 5] = [(Page::Project, "プロジェクト"), (Page::General, "一般"), (Page::Look, "テーマ"), (Page::Sections, "表示"), (Page::Keys, "ショートカット")];
+pub(super) const PAGES: [(Page, &str); 6] = [(Page::Project, "プロジェクト"), (Page::General, "一般"), (Page::Look, "テーマ"), (Page::Sections, "表示"), (Page::Menus, "右クリックメニュー"), (Page::Keys, "ショートカット")];
 
 /// Lists on these pages that are put in order.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -51,6 +52,7 @@ pub(super) struct Setup {
     /// An extension for the filter with this number.
     pub ext: Entity<input::TextInput>,
     pub ext_for: Option<usize>,
+    pub menus: super::editor::Menus,
     pub excluded: Store<Excluded>,
     pub caches: Option<Vec<Cache>>,
     /// The cache that is about to be deleted.
@@ -64,8 +66,8 @@ pub(super) struct Setup {
 }
 
 impl Setup {
-    pub fn inputs(&self) -> [&Entity<input::TextInput>; 4] {
-        [&self.name, &self.variable, &self.skip, &self.ext]
+    pub fn inputs(&self) -> [&Entity<input::TextInput>; 5] {
+        [&self.name, &self.variable, &self.skip, &self.ext, &self.menus.name]
     }
 
     pub fn recording(&self) -> bool {
@@ -160,7 +162,10 @@ impl Main {
             };
             let ext = new("例: glb", cx);
             let (name, variable, skip) = (new("フォルダの名前", cx), new("例: TEST_PROJ", cx), new("例: backup（同じ名前のファイルとフォルダすべて）", cx));
-            self.setup = Some(Setup { front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default(), steps: HashMap::new() });
+            let group = new("グループの名前", cx);
+            let focus = group.read(cx).focus.clone();
+            cx.on_blur(&focus, window, |m, _, cx| m.finish_group(true, cx)).detach();
+            self.setup = Some(Setup { menus: super::editor::Menus::new(group), front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default(), steps: HashMap::new() });
             self.fill_setup(cx);
         }
         let x = self.setup.as_mut().unwrap();
@@ -219,6 +224,10 @@ impl Main {
             "tab" if e.keystroke.modifiers.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
             "escape" if self.arranging => self.end_arranging(cx),
+            k @ ("enter" | "escape") if self.setup.as_ref().is_some_and(|x| x.menus.name.read(cx).focus.is_focused(window)) => {
+                self.finish_group(k == "enter", cx);
+                window.focus(&self.focus, cx);
+            }
             "escape" => {
                 window.focus(&self.focus, cx);
                 if let Some(x) = &mut self.setup {
@@ -313,6 +322,7 @@ impl Main {
         let body = match page {
             Page::Sections => self.page_sections(cx),
             Page::Look => self.page_look(cx),
+            Page::Menus => self.page_menus(window, cx),
             Page::Keys => self.page_keys(cx),
             Page::Project => self.page_project(window, cx),
             Page::General => self.page_general(window, cx),
@@ -322,7 +332,7 @@ impl Main {
         div().flex_1().min_h_0().w_full().flex().bg(rgb(t.pane)).border_1().border_color(rgb(t.pane_edge)).rounded(s(t.r_pane)).overflow_hidden().text_size(s(t.size))
             .child(list)
             .child(div().id("setup-page").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&scroll)
-                .child(div().w_full().flex().justify_center().px(s(if narrow { 12.0 } else { 24.0 })).child(div().w_full().max_w(s(760.0)).py(s(16.0)).flex().flex_col().gap(s(8.0))
+                .child(div().w_full().flex().justify_center().px(s(if narrow { 12.0 } else { 24.0 })).child(div().w_full().max_w(s(if page == Page::Menus { 1000.0 } else { 760.0 })).py(s(16.0)).flex().flex_col().gap(s(8.0))
                     .child(div().text_size(s(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(title))
                     .child(body.flex().flex_col().gap(s(8.0))))))
     }
@@ -678,6 +688,6 @@ fn row_key(list: Order, id: &str) -> String {
 }
 
 /// A number for an id made of text and more.
-fn hash(id: &str) -> usize {
+pub(super) fn hash(id: &str) -> usize {
     id.bytes().fold(7, |h: usize, b| h.wrapping_mul(131) ^ b as usize)
 }

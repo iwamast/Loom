@@ -324,7 +324,7 @@ fn context_menus(cx: &mut TestAppContext) {
     let at = u.row(0, "a.txt");
     let v = u.right_click(at);
     assert_eq!(u.main.read_with(u.cx, |m, _| m.selection()), ["a.txt"]);
-    assert!(has(&v, "rename") && has(&v, "tool:bru") && !has(&v, "unpack") && !has(&v, "open-tab") && v.last().unwrap() == "edit", "{v:?}");
+    assert!(has(&v, "rename") && !has(&v, "tool:bru") && has(&v, "tag") && !has(&v, "to-copy") && !has(&v, "unpack") && !has(&v, "open-tab") && v.last().unwrap() == "edit", "{v:?}");
     u.keys("escape");
     let at = u.row(0, "b.zip");
     assert!(has(&u.right_click(at), "unpack-here"));
@@ -342,9 +342,11 @@ fn context_menus(cx: &mut TestAppContext) {
     // Zip and unpack from the menu.
     u.select(&["D"]);
     u.keys("menu");
-    let n = u.main.read_with(u.cx, |m, _| m.context_ids().iter().filter(|r| r.0 != "-" && r.1).position(|r| r.0 == "zip").unwrap());
-    u.keys(&"down ".repeat(n).trim_end().to_string());
-    u.keys("enter");
+    // The key opened it with the first one marked: the row of icons.
+    u.keys("up");
+    u.keys("down");
+    u.keys("up");
+    u.pick("zip");
     u.listed(&["D", "新しいフォルダー", "a.txt", "b.zip", "D.zip"]);
     // The project's own folder cannot be renamed or deleted, and an emptied menu can still be edited.
     u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Tree, vec![String::new()], Point::default(), w, cx));
@@ -352,12 +354,12 @@ fn context_menus(cx: &mut TestAppContext) {
     assert!(!v.iter().any(|r| r.0 == "delete" || r.0 == "rename" || r.0 == "cut") && v.iter().any(|r| r.0 == "new-folder" || r.0 == "open"));
     u.keys("escape");
     u.main.update_in(u.cx, |m, w, cx| {
-        m.menu_set.items.clear();
+        *m.menu_set.set_mut(crate::menu::Scene::File) = Default::default();
         m.open_context(context::On::Items, vec!["a.txt".into()], Point::default(), w, cx);
     });
     assert_eq!(u.main.read_with(u.cx, |m, _| m.context_ids()), [("edit".to_string(), true)]);
     u.keys("down enter");
-    assert!(u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Menu { blank: false }))));
+    assert!(u.main.read_with(u.cx, |m, _| m.setup_front() && m.setup.as_ref().is_some_and(|x| x.page == super::setup::Page::Menus && x.menus.scene == crate::menu::Scene::File)));
 }
 
 #[gpui::test]
@@ -557,10 +559,18 @@ fn renaming_tags(cx: &mut TestAppContext) {
     assert_eq!(u.tags("a.txt"), ["stone"]);
     // Merged from the menu.
     let at = u.side(SideRow::Tag("stone".into()));
-    assert_eq!(u.right_click(at), ["tag-filter", "tag-name"]);
-    u.keys("up enter");
+    assert_eq!(u.right_click(at), ["tag-filter", "tag-name", "-", "edit"]);
+    u.pick("tag-name");
     u.cx.simulate_input("岩");
     u.keys("enter");
+    // Two become one only after a question.
+    assert!(u.dialog_is(|d| matches!(d, Dialog::Merge { from, to, files: (2, 2) } if from == "stone" && to == "岩")));
+    u.keys("escape");
+    assert_eq!(u.tags("a.txt"), ["stone"]);
+    u.right_click(at);
+    u.pick("tag-name");
+    u.cx.simulate_input("岩");
+    u.keys("enter enter");
     u.listed(&["a.txt", "b.txt", "c.txt"]);
     assert_eq!(u.main.read_with(u.cx, |m, _| m.marks.all_tags().len()), 1);
     // In between a file operation: everything is undone in order.
@@ -684,7 +694,10 @@ impl Ui<'_> {
     fn pick(&mut self, id: &str) {
         let v = self.menu();
         let n = v.iter().filter(|r| r.0 != "-" && r.1).position(|r| r.0 == id).unwrap_or_else(|| panic!("no {id} in {v:?}"));
-        self.keys(&"down ".repeat(n + 1));
+        // From the beginning; the row of icons is one step.
+        let icons = self.main.update(self.cx, |m, _| m.context_icons());
+        let steps = if n < icons { "down ".to_string() + &"right ".repeat(n) } else { "down ".repeat(n + 1 - icons.saturating_sub(1)) };
+        self.keys(steps.trim_end());
         self.keys("enter");
     }
     fn menu_on(&mut self, on: context::On, rels: &[&str]) {
@@ -1241,7 +1254,7 @@ fn collections(cx: &mut TestAppContext) {
     u.select(&["c.txt", "d.txt"]);
     u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
     let v = u.menu_of_selection();
-    assert_eq!(v[0].0, "uncollect");
+    assert_eq!(v[4].0, "uncollect");
     u.keys("escape delete");
     u.listed(&["A/a.txt"]);
     assert!(u.root.join("c.txt").exists() && u.root.join("d.txt").exists());
@@ -1559,8 +1572,8 @@ fn settings_by_keyboard(cx: &mut TestAppContext) {
     u.keys("tab tab tab");
     u.press("enter");
     assert!(u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().page == Page::Look), "{:?}", u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().page));
-    // Behind the five pages comes the first tint; the one after it is taken.
-    u.keys("tab tab tab tab");
+    // Behind the six pages comes the first tint; the one after it is taken.
+    u.keys("tab tab tab tab tab");
     u.press("space");
     assert_eq!(u.main.read_with(u.cx, |m, _| m.set.look.tint.clone()), "bluegray");
 }
@@ -2141,11 +2154,11 @@ fn explanations(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["a.png"]);
     let open = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.help_state().0);
     let at = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.help_state().2);
-    // By keyboard: behind the five pages comes the first one. Enter opens and closes it, Esc closes only that.
+    // By keyboard: behind the six pages comes the first one. Enter opens and closes it, Esc closes only that.
     u.keys("ctrl-,");
     u.main.update(u.cx, |m, cx| m.turn_page(Page::Sections, cx));
     u.settle();
-    u.keys("tab tab tab tab tab tab");
+    u.keys("tab tab tab tab tab tab tab");
     u.press("enter");
     assert_eq!(open(&mut u), Some("columns-help"));
     u.press("enter");
@@ -2427,7 +2440,7 @@ fn files_open_with_their_programs(cx: &mut TestAppContext) {
         u.settle();
     };
     pick(&mut u, "open-with");
-    assert_eq!(u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).collect::<Vec<_>>()), ["=", "with:0", "with:1", "-", "with-ask"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).collect::<Vec<_>>()), ["with:0", "with:1", "-", "with-ask"]);
     pick(&mut u, "with:1");
     assert!(matches!(&took(&mut u)[..], [(p, How::With(a))] if p == "A/pic.png" && a.name == "B"));
     u.right_click(at);
@@ -2583,4 +2596,163 @@ fn columns_in_the_settings(cx: &mut TestAppContext) {
         u.settle();
         assert_eq!(u.main.read_with(u.cx, |m, _| m.tile_line()), id);
     }
+}
+
+impl Ui<'_> {
+    /// The names in the menu, without lines and what is always there.
+    fn shown(&mut self, on: context::On, rels: &[&str]) -> String {
+        self.menu_on(on, rels);
+        let v = self.menu().into_iter().map(|r| r.0).filter(|r| r != "-" && r != "edit").collect::<Vec<_>>().join(" ");
+        self.keys("escape");
+        v
+    }
+}
+
+#[gpui::test]
+fn a_menu_for_each_place(cx: &mut TestAppContext) {
+    use context::On;
+    let mut u = ui(cx, &["D/x.txt", "D/y.zip", "E/z.txt", "a.txt", "b.zip"]);
+    let icons = "cut copy rename delete ";
+    assert_eq!(u.shown(On::Items, &["a.txt"]), format!("{icons}open quick open-with tag favorite shelf collect copy-path copy-var into-new zip reveal more properties"));
+    assert_eq!(u.shown(On::Items, &["b.zip"]), format!("{icons}open quick open-with tag favorite shelf collect copy-path copy-var into-new zip unpack unpack-here reveal more properties"));
+    assert_eq!(u.shown(On::Items, &["D"]), format!("{icons}open open-tab open-split new-folder paste find-here favorite shelf color copy-path copy-var into-new zip reveal more properties"));
+    assert_eq!(u.shown(On::Items, &["a.txt", "D"]), format!("{icons}open tag shelf collect copy-path copy-var into-new zip reveal more properties"));
+    // The project itself has no star.
+    assert_eq!(u.shown(On::Blank, &[]), "new-folder paste undo redo view sort refresh select-all copy-path copy-var reveal more properties");
+    assert_eq!(u.shown(On::Tree, &["D"]), "open-tab open-split favorite shelf color new-folder paste rename copy-path copy-var reveal more properties");
+    assert_eq!(u.shown(On::Tag, &["rock"]), "tag-filter tag-name");
+    // Two panes.
+    u.main.update(u.cx, |m, cx| m.split(false, cx));
+    u.settle();
+    assert_eq!(u.shown(On::Items, &["a.txt"]), format!("{icons}open quick open-with tag favorite shelf collect copy-path copy-var to-copy to-move into-new zip reveal more properties"));
+    // Found: where it lies counts, and several things count more than that.
+    u.keys("ctrl-k");
+    u.cx.simulate_input("x.t");
+    u.listed(&["D/x.txt"]);
+    assert_eq!(u.shown(On::Items, &["D/x.txt"]), format!("{icons}open quick open-with goto goto-tab tag favorite shelf collect copy-path copy-var to-copy to-move reveal more properties"));
+    assert!(!u.shown(On::Items, &["D/x.txt", "D/y.zip"]).contains("goto"));
+}
+
+#[gpui::test]
+fn to_other_places(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/x.txt", "E/z.txt", "a.txt", "b.txt"]);
+    u.select(&["a.txt"]);
+    u.keys("alt-c");
+    assert!(u.note().contains("ペイン"));
+    // The other pane shows D.
+    u.main.update(u.cx, |m, cx| m.open_beside_pane("D".into(), cx));
+    u.settle();
+    u.main.update(u.cx, |m, cx| m.activate(0, cx));
+    u.settle();
+    u.select(&["a.txt"]);
+    u.keys("alt-c");
+    u.until("copied", |m| !m.busy() && m.entries.contains_key("D/a.txt"));
+    assert!(u.root.join("a.txt").exists());
+    u.keys("ctrl-z");
+    u.until("undone", |m| !m.busy() && !m.entries.contains_key("D/a.txt"));
+    // Tags go along.
+    u.main.update_in(u.cx, |m, w, cx| {
+        let e: Vec<Entry> = m.entries.values().filter(|e| e.rel == "b.txt").cloned().collect();
+        let r = m.marks.add_tag(&e, "rock");
+        m.marked(r, cx);
+        w.focus(&m.focus, cx);
+    });
+    u.select(&["b.txt"]);
+    u.keys("alt-m");
+    u.until("moved", |m| !m.busy() && m.entries.contains_key("D/b.txt"));
+    assert!(!u.root.join("b.txt").exists());
+    assert_eq!(u.tags("D/b.txt"), ["rock"]);
+    u.keys("ctrl-z");
+    u.until("back", |m| !m.busy() && m.entries.contains_key("b.txt"));
+    assert_eq!(u.tags("b.txt"), ["rock"]);
+    // Into a new folder: one step to undo, and its name can be typed at once.
+    u.menu_on(context::On::Items, &["a.txt", "b.txt"]);
+    u.pick("into-new");
+    u.until("box", |m| m.files.renaming.is_some());
+    assert!(u.root.join("新しいフォルダー/a.txt").exists() && u.root.join("新しいフォルダー/b.txt").exists());
+    u.keys("escape ctrl-z");
+    u.until("together", |m| !m.busy() && m.entries.contains_key("b.txt"));
+    assert!(u.root.join("a.txt").exists() && !u.root.join("新しいフォルダー").exists());
+    // From outside: only into the project.
+    let away = tempfile::tempdir().unwrap();
+    fs::write(away.path().join("o.txt"), "o").unwrap();
+    let (from, root) = (away.path().join("o.txt"), u.root.clone());
+    u.main.update(u.cx, |m, cx| m.copy_in(vec![from.clone()], away.path(), cx));
+    assert!(u.main.update(u.cx, |m, _| m.error.take()).is_some());
+    u.main.update(u.cx, |m, cx| m.copy_in(vec![from.clone()], &root.join("E"), cx));
+    u.until("copied in", |m| !m.busy() && m.entries.contains_key("E/o.txt"));
+    assert!(from.exists());
+}
+
+#[gpui::test]
+fn entries_of_windows(cx: &mut TestAppContext) {
+    use crate::menu::Scene;
+    let mut u = ui(cx, &["a.txt"]);
+    let ids = |u: &mut Ui| u.menu().into_iter().map(|r| r.0).collect::<Vec<_>>().join(" ");
+    u.menu_on(context::On::Items, &["a.txt"]);
+    // Nobody is asked before the list is opened.
+    assert!(u.main.read_with(u.cx, |m, _| m.context.as_ref().unwrap().win.is_none()));
+    u.pick("more");
+    let t = std::time::Instant::now();
+    while !ids(&mut u).contains("winrow") && t.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        u.settle();
+    }
+    assert_eq!(ids(&mut u), "winrow:2 winsub:3 - windows");
+    // Pinned with a key; then it is in the first list, and there from the beginning.
+    u.keys("down p");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.menu_set.set(Scene::File).has("win:git_shell|Git")), true);
+    assert!(!u.main.read_with(u.cx, |m, _| m.menu_set.set(Scene::Folder).has("win:git_shell|Git")));
+    u.keys("left");
+    assert!(ids(&mut u).contains("reveal win:git_shell|Git more"));
+    u.keys("escape");
+    u.menu_on(context::On::Items, &["a.txt"]);
+    u.pick("win:git_shell|Git");
+    let t = std::time::Instant::now();
+    while u.main.read_with(u.cx, |m, _| m.error.is_none()) && t.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        u.settle();
+    }
+    // What the stand-in was asked for.
+    assert!(u.main.update(u.cx, |m, _| m.error.take()).unwrap().contains(r#"Find("git_shell", ["Git"])"#));
+}
+
+#[gpui::test]
+fn menus_in_the_settings(cx: &mut TestAppContext) {
+    use crate::menu::{Item, Part, Scene};
+    let mut u = ui(cx, &["D/x.txt", "a.txt"]);
+    u.menu_on(context::On::Items, &["D"]);
+    u.pick("edit");
+    let set = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.menu_set.set(Scene::Folder).clone());
+    assert!(u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().menus.scene == Scene::Folder));
+    let first = set(&mut u);
+    // The keyboard: behind six pages, seven menus and the explanation come the icons, then the list.
+    u.keys(&"tab ".repeat(2 + 6 + 7 + 1).trim_end().to_string());
+    let n = u.main.read_with(u.cx, |m, _| m.menu_set.set(Scene::Folder).icons.clone());
+    u.press("alt-right");
+    let after = set(&mut u);
+    assert_ne!(after, first, "{n:?}");
+    u.main.update(u.cx, |m, cx| m.menu_changed(|s| s.reset(Scene::Folder), cx));
+    assert_eq!(set(&mut u), first);
+    // Out and in again, and into a group.
+    let has = |u: &mut Ui, i: &str| set(u).has(i);
+    u.main.update(u.cx, |m, cx| m.menu_changed(|s| { let x = s.set_mut(Scene::Folder); x.drop_all("zip"); }, cx));
+    assert!(!has(&mut u, "zip") && u.main.read_with(u.cx, |m, _| m.menu_set.hidden(Scene::Folder).contains(&"zip".to_string())));
+    u.main.update(u.cx, |m, cx| m.menu_changed(|s| {
+        s.show(Scene::Folder, "zip");
+        let x = s.set_mut(Scene::Folder);
+        x.put(Part::Items, 0, Item::Group { group: "まとめ".into(), items: vec![] });
+        let from = x.len(Part::Items) - 1;
+        x.shift((Part::Items, from), (Part::Group(0), usize::MAX));
+    }, cx));
+    assert!(has(&mut u, "zip"));
+    u.keys("escape escape");
+    u.main.update(u.cx, |m, cx| m.close_setup(cx));
+    u.settle();
+    u.menu_on(context::On::Items, &["D"]);
+    assert!(u.menu().iter().any(|r| r.0 == "group:0"));
+    u.pick("group:0");
+    assert_eq!(u.menu(), [("zip".to_string(), true)]);
+    u.keys("left escape");
+    assert!(u.main.read_with(u.cx, |m, _| m.context.is_none()));
 }
