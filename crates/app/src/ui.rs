@@ -26,6 +26,7 @@ mod splits;
 mod stores;
 mod tabs;
 mod widths;
+mod winmenu;
 mod work;
 #[cfg(test)]
 mod tests;
@@ -302,7 +303,7 @@ impl Main {
         cx.subscribe(&tag_input, |_, _, _: &input::Changed, cx| cx.notify()).detach();
         let name_input = cx.new(input::TextInput::new);
         let naming_focus = name_input.read(cx).focus.clone();
-        cx.on_blur(&naming_focus, window, |m, _, cx| m.finish_naming(cx)).detach();
+        cx.on_blur(&naming_focus, window, |m, w, cx| m.finish_naming(w, cx)).detach();
         let rename_input = cx.new(input::TextInput::new);
         let rename_focus = rename_input.read(cx).focus.clone();
         cx.on_blur(&rename_focus, window, |m, _, cx| {
@@ -966,6 +967,34 @@ impl Main {
                 cx.notify();
             }
             "collect" => self.open_context(context::On::Collect, sel, self.anchor_at.get().center(), window, cx),
+            "to-copy" | "to-move" => self.to_other(&sel, id == "to-copy", cx),
+            "into-new" => self.into_new(&sel, cx),
+            "properties" if !sel.is_empty() || places::coll_of(&self.tabs.cur().p.folder).is_none() => {
+                let at = self.anchor_at.get().center();
+                self.properties(&sel, &self.tabs.cur().p.folder.clone(), at, window, cx)
+            }
+            "terminal" => {
+                let folder = &self.tabs.cur().p.folder;
+                let dir = match &sel[..] {
+                    [one] if self.entry(one).is_some_and(|e| e.kind == Kind::Dir) => one,
+                    _ => folder,
+                };
+                if let Some(o) = self.open.as_ref().filter(|_| places::coll_of(dir).is_none()) {
+                    if let Err(e) = crate::launch::terminal(&o.project.abs(dir)) {
+                        self.error = Some(e);
+                    }
+                }
+                cx.notify();
+            }
+            "refresh" => {
+                if let Some(o) = &self.open {
+                    o.engine.look_again();
+                    self.outside.refresh(|r| o.project.abs(r));
+                    self.note = Some("ディスクの内容を読み直しています".into());
+                }
+                cx.notify();
+            }
+            "reveal" if sel.len() > 1 => self.reveal_all(&sel, cx),
             "reveal" => {
                 if let Some(o) = self.open.as_ref().filter(|_| sel.len() < 2 && places::coll_of(&self.tabs.cur().p.folder).is_none() || sel.len() == 1) {
                     cx.reveal_path(&o.project.abs(sel.first().unwrap_or(&self.tabs.cur().p.folder)));

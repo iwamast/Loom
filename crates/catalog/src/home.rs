@@ -9,7 +9,7 @@ use std::sync::RwLock;
 const LOCATION: &str = "location.json";
 /// Lies in every folder that data was moved to: an empty folder where a drive used to be is not taken for it.
 const MARK: &str = "cliotheca-data.json";
-const KNOWN: [&str; 5] = [MARK, "recent.json", "layout.json", "menu.json", "settings.json"];
+const KNOWN: [&str; 6] = [MARK, "recent.json", "layout.json", "menu.json", "menus.json", "settings.json"];
 const COPYING: &str = ".cliotheca-copy-";
 
 #[derive(Default, Serialize, Deserialize)]

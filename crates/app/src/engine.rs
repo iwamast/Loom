@@ -40,6 +40,8 @@ enum Msg {
     /// Names and folders to leave out, and whether hidden files are wanted.
     Exclude(Vec<String>, bool),
     Rebuild,
+    /// Compares everything with the disk once more.
+    Look,
     /// Makes all pictures again.
     Pictures,
     Quit,
@@ -84,6 +86,10 @@ impl Engine {
     /// Reads the whole project anew.
     pub fn rebuild(&self) {
         let _ = self.tx.send(Msg::Rebuild);
+    }
+
+    pub fn look_again(&self) {
+        let _ = self.tx.send(Msg::Look);
     }
 
     pub fn remake_pictures(&self) {
@@ -222,6 +228,10 @@ impl State {
                 self.changed.clear();
                 let r = self.cat.rebuild();
                 self.synced(r);
+            }
+            Msg::Look => {
+                self.send(Event::Indexed(false));
+                self.resync_at = Some(Instant::now());
             }
             Msg::Pictures => match self.cat.forget_thumbs() {
                 Ok(v) => {

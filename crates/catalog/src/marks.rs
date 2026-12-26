@@ -214,6 +214,11 @@ impl Marks {
         self.data.items.get(rel).into_iter().flat_map(|i| i.tags.iter().map(String::as_str))
     }
 
+    /// How many files have it.
+    pub fn count(&self, tag: &str) -> usize {
+        self.data.items.values().filter(|i| i.tags.contains(tag)).count()
+    }
+
     pub fn has_tag(&self, rel: &str, tag: &str) -> bool {
         self.data.items.get(rel).is_some_and(|i| i.tags.contains(tag))
     }

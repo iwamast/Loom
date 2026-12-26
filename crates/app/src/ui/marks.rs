@@ -92,8 +92,10 @@ impl Main {
         match e.keystroke.key.as_str() {
             "enter" if naming => {
                 let to = self.naming_focus();
-                self.finish_naming(cx);
-                window.focus(&to, cx);
+                self.finish_naming(window, cx);
+                if self.dialogs.is_empty() {
+                    window.focus(&to, cx);
+                }
             }
             "enter" => self.enter_tags(cx),
             "escape" if naming => {
@@ -180,7 +182,7 @@ impl Main {
         cx.notify();
     }
 
-    pub(super) fn finish_naming(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn finish_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.name_input.read(cx).text().to_string();
         match self.naming.take() {
             Some(SideRow::Favorite(p)) => {
@@ -191,7 +193,7 @@ impl Main {
                 self.error = Some("タグの名前に「,」「、」は使えません".into());
                 cx.notify();
             }
-            Some(SideRow::Tag(t)) => self.retag(&t, &name, false, cx),
+            Some(SideRow::Tag(t)) => self.ask_retag(&t, &name, window, cx),
             Some(SideRow::Coll(c)) => {
                 let r = self.colls.edit(|x| x.rename(c.parse().ok()?, &name));
                 self.kept(r, cx);

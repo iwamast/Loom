@@ -458,6 +458,19 @@ impl Main {
         self.colls_changed(cx);
     }
 
+    /// Asks before two tags become one: files that had both cannot be told apart afterwards, except by undoing it.
+    pub(super) fn ask_retag(&mut self, from: &str, to: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let low = to.trim().to_lowercase();
+        match self.marks.all_tags().iter().find(|t| *t != from && t.to_lowercase() == low).cloned() {
+            Some(to) => {
+                let n = |t: &str| self.marks.count(t);
+                let d = Dialog::Merge { from: from.into(), files: (n(from), n(&to)), to };
+                self.show_dialog(d, window, cx);
+            }
+            None => self.retag(from, to, false, cx),
+        }
+    }
+
     /// Renames a tag everywhere, or merges it into another one.
     pub(super) fn retag(&mut self, from: &str, to: &str, again: bool, cx: &mut Context<Self>) {
         let there = self.marks.all_tags().iter().any(|t| t != from && t.to_lowercase() == to.trim().to_lowercase());
@@ -682,38 +695,153 @@ impl Main {
 
     /// `at` in the window. Nothing it does can stop or crash the app: it is another process.
     pub(super) fn windows_menu(&mut self, rels: &[String], folder: &str, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        self.helper_window("menu", "Windows の右クリックメニュー", rels, folder, at, window, cx);
+    }
+
+    /// The window of Explorer about these, or about the folder.
+    pub(super) fn properties(&mut self, rels: &[String], folder: &str, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        self.helper_window("properties", "プロパティ", rels, folder, at, window, cx);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn helper_window(&mut self, what: &'static str, name: &'static str, rels: &[String], folder: &str, at: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
         let Some(o) = &self.open else { return };
         let k = window.scale_factor();
         let (x, y) = win::to_screen(self.hwnd, f32::from(at.x) * k, f32::from(at.y) * k);
         let ask = clio_files::MenuAsk { x, y, folder: o.project.abs(folder), paths: self.paths(rels), more: window.modifiers().shift };
-        let job = cx.background_executor().spawn(async move { ask_helper(&ask) });
+        // Tests must not open windows.
+        #[cfg(test)]
+        {
+            let _ = (name, cx);
+            self.note = Some(format!("{what}: {} {}", ask.paths.len(), ask.folder.display()));
+        }
+        #[cfg(not(test))]
+        {
+            let job = cx.background_executor().spawn(async move { ask_helper(what, &ask) });
+            cx.spawn(async move |this, cx| {
+                if let Err(e) = job.await {
+                    let _ = this.update(cx, |m, cx| {
+                        m.error = Some(format!("{name}を出せません: {e}"));
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+    }
+
+    // ---- to other places ----
+
+    /// The folder in the pane that is not being worked in.
+    pub(super) fn other_folder(&self) -> Option<&str> {
+        let t = self.tabs.tab();
+        let v = t.panes.get(1 - t.at).filter(|_| t.panes.len() > 1)?;
+        Some(v.p.folder.as_str()).filter(|f| places::coll_of(f).is_none())
+    }
+
+    pub(super) fn to_other(&mut self, rels: &[String], copy: bool, cx: &mut Context<Self>) {
+        let v = self.paths(rels);
+        match self.other_folder().map(str::to_string) {
+            _ if v.is_empty() => self.note = Some("ファイルやフォルダを選んでください".into()),
+            Some(to) => return self.transfer(v, &to, copy, cx),
+            None if self.tabs.tab().panes.len() < 2 => self.note = Some("ペインを 2 つに分けると使えます".into()),
+            None => self.note = Some("もう一方のペインはコレクションなので、ファイルは入れられません".into()),
+        }
+        cx.notify();
+    }
+
+    /// Into a new folder beside them, which gets its name right away where it can be seen.
+    pub(super) fn into_new(&mut self, rels: &[String], cx: &mut Context<Self>) {
+        let v = self.paths(rels);
+        let Some(first) = rels.first().filter(|_| !v.is_empty()) else {
+            self.note = Some("ファイルやフォルダを選んでください".into());
+            return cx.notify();
+        };
+        // Those from several folders meet in the nearest one that holds them all.
+        let mut up: Vec<&str> = first.split('/').collect();
+        up.pop();
+        for r in rels {
+            let n = r.split('/').zip(&up).take_while(|(a, b)| a == *b).count();
+            up.truncate(n.min(r.split('/').count() - 1));
+        }
+        let parent = up.join("/");
+        let Some(to) = self.paths(std::slice::from_ref(&parent)).pop() else { return };
+        let here = self.tabs.cur().p.folder == parent && !self.tabs.cur().flat();
+        self.start(&format!("{} 件を新しいフォルダに移動", v.len()), What::New, cx, move |h, root| clio_files::gather(&v, &to, Some(root), h)).name_it = here;
+    }
+
+    /// Copies from outside into a folder of the project that the user chooses.
+    pub(super) fn into_project(&mut self, rels: &[String], cx: &mut Context<Self>) {
+        let (v, hwnd) = (self.paths(rels), self.hwnd);
+        let Some(root) = self.open.as_ref().map(|o| o.project.root.clone()) else { return };
+        let job = cx.background_executor().spawn(async move { win::pick_folder(hwnd, "プロジェクトの中のコピー先を選ぶ", &root) });
         cx.spawn(async move |this, cx| {
-            if let Err(e) = job.await {
-                let _ = this.update(cx, |m, cx| {
-                    m.error = Some(format!("Windows の右クリックメニューを出せません: {e}"));
-                    cx.notify();
-                });
+            if let Some(p) = job.await {
+                let _ = this.update(cx, |m, cx| m.copy_in(v, &p, cx));
             }
         })
         .detach();
+    }
+
+    pub(super) fn copy_in(&mut self, v: Vec<PathBuf>, to: &Path, cx: &mut Context<Self>) {
+        let Some(root) = self.open.as_ref().map(|o| &o.project.root) else { return };
+        match if to == root { Some(String::new()) } else { relative(root, to) } {
+            Some(to) => self.transfer(v, &to, true, cx),
+            None => {
+                self.error = Some("コピー先に選べるのは、開いているプロジェクトの中のフォルダだけです".into());
+                cx.notify();
+            }
+        }
+    }
+
+    pub(super) fn reveal_all(&mut self, rels: &[String], cx: &mut Context<Self>) {
+        let mut v = self.paths(rels);
+        let Some(dir) = v.first().and_then(|p| p.parent()).map(Path::to_path_buf) else { return };
+        let n = v.len();
+        v.retain(|p| p.parent() == Some(&dir));
+        if v.len() < n {
+            self.note = Some(format!("別々のフォルダにあるため、最初のフォルダの {} 件だけを表示します", v.len()));
+        }
+        #[cfg(not(test))]
+        {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            crate::launch::reveal(v, move |r| drop(tx.send(r)));
+            cx.spawn(async move |this, cx| {
+                if let Ok(Err(e)) = rx.await {
+                    let _ = this.update(cx, |m, cx| {
+                        m.error = Some(format!("エクスプローラーで表示できません: {e}"));
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    /// Beside what is open now: in the other pane, which is made if there is none.
+    pub(super) fn open_beside_pane(&mut self, folder: String, cx: &mut Context<Self>) {
+        if self.tabs.tab().panes.len() > 1 { self.activate(1 - self.tabs.tab().at, cx) } else { self.split(false, cx) }
+        self.open_place(folder, cx);
     }
 }
 
 pub(super) const SHOW_AFTER: Duration = Duration::from_millis(400);
 
-fn helper() -> PathBuf {
+pub(super) fn helper() -> PathBuf {
     let me = std::env::current_exe().unwrap_or_default();
     // Tests run one or more folders further down.
     me.ancestors().skip(1).take(6).map(|d| d.join("clio-helper.exe")).find(|p| p.exists()).unwrap_or_else(|| me.with_file_name("clio-helper.exe"))
 }
 
 /// Returns once the menu is on screen, or when it is clear that it will not be.
-fn ask_helper(ask: &clio_files::MenuAsk) -> Result<(), String> {
+#[cfg(not(test))]
+fn ask_helper(what: &str, ask: &clio_files::MenuAsk) -> Result<(), String> {
     use std::io::{BufRead, Write};
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
     use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
-    let mut c = std::process::Command::new(helper()).arg("menu").creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+    let mut c = std::process::Command::new(helper()).arg(what).creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
         .map_err(|_| "補助プログラム（clio-helper.exe）を起動できません")?;
     let _ = unsafe { AllowSetForegroundWindow(c.id()) };
     let mut i = c.stdin.take().unwrap();

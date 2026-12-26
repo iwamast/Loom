@@ -99,6 +99,40 @@ fn start(path: &Path, how: &How, hwnd: isize) -> windows::core::Result<()> {
     }
 }
 
+/// A window for commands in this folder: Windows Terminal, or else PowerShell.
+pub fn terminal(at: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    if !at.is_dir() {
+        return Err(format!("フォルダが見つかりません: {}", at.display()));
+    }
+    // The folder is handed over as the one to start in, not in the command line, where parts of its name could be read as commands.
+    let start = |c: &mut std::process::Command| c.current_dir(native(at).to_string()).spawn().map(drop);
+    let wt = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join(r"Microsoft\WindowsApps\wt.exe"));
+    let first = wt.map_or(Err(std::io::ErrorKind::NotFound.into()), |w| start(std::process::Command::new(w).args(["-d", "."])));
+    first.or_else(|_| start(std::process::Command::new("powershell.exe").arg("-NoLogo").creation_flags(0x10 /* a console of its own */)))
+        .map_err(|e| format!("ターミナルを起動できません: {e}"))
+}
+
+/// Shows these in the Explorer, selected. They lie in one folder.
+#[cfg_attr(test, allow(dead_code))]
+pub fn reveal(paths: Vec<PathBuf>, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    std::thread::spawn(move || com(|| unsafe {
+        let id = |p: &Path| {
+            let mut id: *mut ITEMIDLIST = std::ptr::null_mut();
+            SHParseDisplayName(&native(p), None, &mut id, 0, None).map(|()| id as *const ITEMIDLIST)
+        };
+        let all: Vec<_> = paths.iter().filter_map(|p| id(p).ok()).collect();
+        let r = paths[0].parent().map_or(Err(windows::core::Error::from(E_FAIL)), id).and_then(|dir| {
+            let r = SHOpenFolderAndSelectItems(dir, Some(&all), 0);
+            CoTaskMemFree(Some(dir as *const _));
+            r
+        });
+        all.iter().for_each(|i| CoTaskMemFree(Some(*i as *const _)));
+        done(r.map_err(|e| e.message()));
+    }));
+}
+
 /// Opens the file; `done` gets what went wrong, if it did.
 pub fn launch(path: PathBuf, how: How, hwnd: isize, done: impl FnOnce(Result<(), String>) + Send + 'static) {
     std::thread::spawn(move || {

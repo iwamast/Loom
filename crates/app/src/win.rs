@@ -73,6 +73,32 @@ pub fn pick_files(hwnd: isize, title: &str, programs: bool) -> Vec<std::path::Pa
     }).join().unwrap_or_default())
 }
 
+/// Asks for a folder, beginning at this one.
+pub fn pick_folder(hwnd: isize, title: &str, at: &Path) -> Option<std::path::PathBuf> {
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
+    use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH};
+    use windows::core::HSTRING;
+    let ask = || -> windows::core::Result<std::path::PathBuf> {
+        unsafe {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+            d.SetOptions(d.GetOptions()? | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)?;
+            d.SetTitle(&HSTRING::from(title))?;
+            if let Ok(i) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(at.to_string_lossy().replace('/', "\\")), None) {
+                d.SetFolder(&i)?;
+            }
+            d.Show(Some(HWND(hwnd as *mut _)))?;
+            let p = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let r = p.to_string().unwrap_or_default().into();
+            CoTaskMemFree(Some(p.0 as *const _));
+            Ok(r)
+        }
+    };
+    std::thread::scope(|t| t.spawn(|| {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        ask().ok()
+    }).join().unwrap_or_default())
+}
+
 pub fn same_drive(a: &Path, b: &Path) -> bool {
     let d = |p: &Path| match p.components().next() {
         Some(Component::Prefix(p)) => p.as_os_str().to_string_lossy().trim_start_matches(r"\\?\").to_lowercase(),

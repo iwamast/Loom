@@ -1,8 +1,8 @@
-//! Editing the context menu and the external tools in it. Every change is saved at once.
+//! The page of the settings for the context menus, and the external tools in them. Every change is saved at once.
 use super::dialog::{Dialog, done_button, tick_box};
 use super::frame::{button, icon_button, text, tip};
 use super::*;
-use crate::menu::{self, For, LINE, Tool};
+use crate::menu::{self, For, Item, LINE, Part, Scene, Set, Tool};
 
 const FIELDS: [(&str, &str); 7] = [
     ("表示名", "例: Photoshop で開く"),
@@ -28,7 +28,7 @@ pub(super) struct ToolForm {
 }
 
 impl Main {
-    fn menu_changed(&mut self, f: impl FnOnce(&mut menu::Menu), cx: &mut Context<Self>) {
+    pub(super) fn menu_changed(&mut self, f: impl FnOnce(&mut menu::Menu), cx: &mut Context<Self>) {
         f(&mut self.menu_set);
         if let Err(e) = self.menu_set.save() {
             self.error = Some(format!("メニューの設定を保存できません: {e:#}"));
@@ -36,58 +36,9 @@ impl Main {
         cx.notify();
     }
 
-    pub(super) fn menu_editor(&self, blank: bool, cx: &mut Context<Self>) -> Div {
-        let t = th();
-        let list = if blank { &self.menu_set.blank } else { &self.menu_set.items };
-        let tab = |id: &'static str, label: &'static str, on: bool, cx: &mut Context<Self>| {
-            button(id, label).when(on, |b| b.bg(rgb(t.selected)).border_color(rgb(t.accent)).text_color(rgb(t.strong))).on_click(cx.listener(move |m, _, _, cx| {
-                if let Some(Dialog::Menu { blank }) = m.dialogs.front_mut() {
-                    *blank = id == "for-blank";
-                }
-                cx.notify();
-            }))
-        };
-        let last = list.len().saturating_sub(1);
-        let step = |i: usize, id: &'static str, sign: &'static str, help: &'static str, by: isize, can: bool, cx: &mut Context<Self>| {
-            div().id((id, i)).size(s(22.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).quiet(t.dim).child(sign).when(!can, |d| d.opacity(0.25))
-                .when(can, |d| d.cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover)).text_color(rgb(t.dim_on))).tooltip(tip(help)).on_click(cx.listener(move |m, _, _, cx| m.menu_changed(|s| s.list(blank).swap(i, i.saturating_add_signed(by)), cx))))
-        };
-        let edit = |id: (&'static str, usize), tool: Tool, cx: &mut Context<Self>| button(id, "設定").h(s(20.0)).on_click(cx.listener(move |m, _, w, cx| m.open_tool(tool.clone(), w, cx)));
-        let name = |e: &str| {
-            let lost = self.menu_set.tool(e).is_some_and(|t| !t.path().is_file());
-            let d = div().flex_1().min_w_0().flex().items_center().gap(s(6.0));
-            if e == LINE { d.child(div().h(px(1.0)).w_full().bg(rgb(t.dim))) } else { d.child(text(self.menu_set.label(e)).min_w_0()).when(lost, |d| d.child(div().flex_none().text_color(rgb(t.warn)).child("⚠ プログラムなし"))) }
-        };
-        let row = || div().flex().items_center().gap(s(4.0)).h(s(26.0)).px(s(8.0)).rounded(s(t.r_button)).group(LIT).hover(|x| x.bg(rgb(t.band)));
-        let rows: Vec<_> = list.iter().enumerate().map(|(i, e)| {
-            row().child(name(e))
-                .children(self.menu_set.tool(e).map(|x| edit(("edit", i), x.clone(), cx)))
-                .child(step(i, "up", "↑", "上へ", -1, i > 0, cx))
-                .child(step(i, "down", "↓", "下へ", 1, i < last, cx))
-                .child(div().id(("out", i)).size(s(22.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover))).tooltip(tip("メニューから外す")).child(icon("close", 9.0, t.dim))
-                    .on_click(cx.listener(move |m, _, _, cx| m.menu_changed(|s| drop(s.list(blank).remove(i)), cx))))
-        }).collect();
-        let add: Vec<_> = [LINE.to_string()].into_iter().chain(self.menu_set.missing(blank)).enumerate().map(|(i, e)| {
-            let label = if e == LINE { "区切り線".to_string() } else { self.menu_set.label(&e) };
-            let tool = self.menu_set.tool(&e).cloned();
-            row().child(div().id(("add", i)).flex_1().min_w_0().h_full().flex().items_center().gap(s(6.0)).cursor_pointer().child(icon("plus", 11.0, t.dim)).child(text(label).min_w_0())
-                .on_click(cx.listener(move |m, _, _, cx| m.menu_changed(|s| s.list(blank).push(e.clone()), cx))))
-                .children(tool.map(|x| edit(("edit2", i), x, cx)))
-        }).collect();
-        let column = |id: &'static str, title: &'static str, rows: Vec<Div>| {
-            div().flex_1().min_w_0().flex().flex_col().gap(s(4.0)).child(div().flex_none().text_color(rgb(t.heading)).text_size(s(t.size_small)).child(title))
-                .child(div().id(id).h(s(380.0)).overflow_y_scroll().p(s(4.0)).rounded(s(t.r_button)).bg(rgb(t.field)).children(rows))
-        };
-        div().flex().flex_col()
-            .child(div().flex().gap(s(6.0)).child(tab("for-items", "ファイル・フォルダの上", !blank, cx)).child(tab("for-blank", "空いているところ", blank, cx)))
-            .child(div().flex().gap(s(12.0)).child(column("now", "いまのメニュー（上から順）", rows)).child(column("more", "追加できるもの（クリックで末尾に追加）", add)))
-            .child(
-                div().flex().gap(s(6.0))
-                    .child(button("new-tool", "外部ツールを追加…").h(s(28.0)).on_click(cx.listener(|m, _, w, cx| m.open_tool(Tool { args: "{files}".into(), min: 1, ..Default::default() }, w, cx))))
-                    .child(button("reset", "並びを初期状態に戻す").h(s(28.0)).tooltip(tip("登録した外部ツールは消えません")).on_click(cx.listener(move |m, _, _, cx| m.menu_changed(|s| s.reset(blank), cx))))
-                    .child(div().flex_1())
-                    .child(done_button("done", "閉じる").on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx)))),
-            )
+    pub(super) fn edit_menus(&mut self, _: Scene, _: &mut Window, cx: &mut Context<Self>) {
+        self.note = Some("メニューの編集は、設定のページで行います".into());
+        cx.notify();
     }
 
     fn open_tool(&mut self, t: Tool, window: &mut Window, cx: &mut Context<Self>) {
@@ -156,7 +107,9 @@ impl Main {
             id: f.id.clone(), on: f.on, pipe: f.pipe,
             name: v[0].clone(), exe: v[1].clone(), args: v[2].clone(), folder: v[3].clone(), exts: v[4].clone(), min: number(&v[5]).unwrap(), max: number(&v[6]).unwrap(),
         };
-        self.menu_changed(|s| s.put_tool(t), cx);
+        // From a menu that is always the same it goes to the one of files.
+        let scene = Scene::File;
+        self.menu_changed(|m| m.put_tool(t, scene), cx);
         self.close_dialog(window, cx);
     }
 

@@ -40,7 +40,12 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
         c("tag", "タグを追加", "T", false),
         c("shelf", "シェルフに追加", "", false),
         c("collect", "コレクションに追加", "", false),
+        c("to-copy", "もう一方のペインにコピー", "Alt+C", false),
+        c("to-move", "もう一方のペインに移動", "Alt+M", false),
+        c("into-new", "新しいフォルダに移動", "", false),
         c("reveal", "エクスプローラーで表示", "", false),
+        c("properties", "プロパティ", "Alt+Enter", false),
+        c("terminal", "ターミナルで開く", "", false),
     ]),
     ("表示", &[
         c("tiles", "タイル表示", "Ctrl+1", true),
@@ -49,6 +54,7 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
         c("smaller", "サムネイルを小さく", "Ctrl+↓", true),
         c("sort", "並び順を選ぶ", "Ctrl+Shift+O", true),
         c("filters", "フィルタを出す／隠す", "Ctrl+Shift+L", true),
+        c("refresh", "最新の状態に更新", "F5", true),
         c("star", "開いているフォルダをお気に入りに追加／外す", "Ctrl+Shift+D", true),
     ]),
     ("ペイン", &[

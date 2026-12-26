@@ -12,8 +12,8 @@ pub(super) enum Dialog {
     Failed { title: String, list: Vec<Failure> },
     /// Closing the window while something runs.
     Quit,
-    /// Editing the menu for the empty area, or the one for files and folders.
-    Menu { blank: bool },
+    /// One tag would become another that is there already; how many files have the two.
+    Merge { from: String, to: String, files: (usize, usize) },
     Tool(editor::ToolForm),
     /// A favourite, or something on the shelf, whose file or folder is gone.
     Lost { link: Link, path: String },
@@ -90,6 +90,7 @@ impl Main {
         match (e.keystroke.key.as_str(), self.dialogs.front()) {
             ("enter", Some(Dialog::Lost { link, path })) => self.relocate(*link, path.clone(), window, cx),
             ("enter", Some(Dialog::Many { .. })) if !e.is_held => self.open_many(window, cx),
+            ("enter", Some(Dialog::Merge { from, to, .. })) => self.merge_now(from.clone(), to.clone(), window, cx),
             ("enter", Some(Dialog::DropShelf { id })) => self.drop_shelf_now(*id, window, cx),
             ("enter" | "escape", Some(Dialog::Variable { input, .. })) if input.read(cx).composing() => {}
             ("enter", Some(Dialog::Variable { .. })) => self.save_variable(window, cx),
@@ -160,12 +161,11 @@ impl Main {
             Dialog::Home { to, used, error } => ("個人データの保存先を変える", 600.0, self.home_body(to, *used, error.as_deref(), cx)),
             Dialog::Moved { text, new, old, aside } => ("個人データの保存先", 600.0, self.moved_body(text, new, old, aside.as_deref(), cx)),
             Dialog::Quit => ("処理中です", 460.0, self.quit_body(cx)),
-            Dialog::Menu { blank } => ("メニューを編集", 760.0, self.menu_editor(*blank, cx)),
+            Dialog::Merge { from, to, files } => ("タグの統合", 460.0, self.merge_body(from, to, *files, cx)),
             Dialog::Tool(f) => (if f.id.is_empty() { "外部ツールを追加" } else { "外部ツールを編集" }, 640.0, self.tool_form(f, cx)),
         };
         let help: Option<(&'static str, &[&str])> = match self.dialogs.front()? {
             Dialog::Variable { .. } => Some(("variable-help", &["変数名は、Maya や Houdini でプロジェクトのルートを表す環境変数の名前です。", "半角の英数字と _ が使えます（先頭は数字以外）。", "保存先の cliotheca.project.json は、プロジェクトを共有する全員が使うファイルです。書き換えるのは、プロジェクト名と変数名の行だけです。"])),
-            Dialog::Menu { .. } => Some(("menu-help", &["使えない場面の項目は、自動で隠れます。", "変更はすぐに保存され、すべてのプロジェクトで共通です。"])),
             Dialog::Tool(_) => Some(("tool-help", &super::editor::HELP)),
             _ => None,
         };
@@ -266,6 +266,23 @@ impl Main {
                 })))
                 .child(button("lost-close", "閉じる").h(s(28.0)).px(s(12.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
                 .child(main_button("lost-find", "場所を指定し直す…").on_click(cx.listener(move |m, _, w, cx| m.relocate(link, find.clone(), w, cx)))))
+    }
+
+    fn merge_now(&mut self, from: String, to: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialog(window, cx);
+        self.retag(&from, &to, false, cx);
+    }
+
+    fn merge_body(&self, from: &str, to: &str, files: (usize, usize), cx: &mut Context<Self>) -> Div {
+        let n = |n: usize| listing::thousands(n as u64);
+        let names = (from.to_string(), to.to_string());
+        div().flex().flex_col().child(format!("タグ「{from}」（{} 件）を、すでにある「{to}」（{} 件）にまとめます。", n(files.0), n(files.1)))
+            .child(format!("「{from}」は一覧からなくなります。Ctrl+Z で元に戻せます。"))
+            .child(
+                div().flex().justify_end().gap(s(6.0))
+                    .child(button("keep-tags", "キャンセル").h(s(28.0)).px(s(12.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
+                    .child(main_button("merge-tags", format!("{} 件をまとめる", n(files.0))).on_click(cx.listener(move |m, _, w, cx| m.merge_now(names.0.clone(), names.1.clone(), w, cx)))),
+            )
     }
 
     fn quit_body(&self, cx: &mut Context<Self>) -> Div {
