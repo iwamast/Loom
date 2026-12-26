@@ -2,8 +2,9 @@
 use crate::listing::{self, Entries, natural};
 use clio_catalog::{Cond, Entry, Kind, Look, Marks, MyFilter, Scope, SortKey};
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
 use unicode_normalization::UnicodeNormalization;
 
@@ -21,17 +22,116 @@ const MB: u64 = 1 << 20;
 /// File times count in steps of 100 ns.
 pub const DAY: i64 = 86_400 * 10_000_000;
 
+/// Extensions of `KINDS`, until the user changes them. The last one is whatever is left.
+///
+/// This only sorts files. What there can be pictures of is another matter: see `Kind::of`.
+const EXTS: [&[&str]; 4] = [&["fbx", "obj"], &["jpg", "jpeg", "png", "tga", "tif", "tiff", "exr", "hdr"], &["hda", "hdanc", "hdalc", "otl"], &["sbsar", "sbs"]];
+
+/// Lists of extensions that the user changed, by the ids of `KIND_IDS`.
+pub type Exts = BTreeMap<String, Vec<String>>;
+
+/// Extensions of up to two parts, and which of `KINDS` they mean.
+#[derive(Default)]
+struct Table {
+    of: HashMap<String, u8>,
+    /// Some have two parts.
+    double: bool,
+}
+
+thread_local! {
+    static TABLE: RefCell<Table> = RefCell::new(table(&Exts::new()));
+}
+
+/// An extension as it is kept: `*.GLB` and `ｇｌｂ` are `glb`. Nothing if it cannot be one.
+pub fn clean_ext(s: &str) -> Option<String> {
+    let v = fold(s.trim()).trim_start_matches('*').trim_start_matches('.').to_string();
+    let ok = !v.is_empty() && v.len() <= 40 && v.split('.').count() <= 2 && v.split('.').all(|p| !p.is_empty()) && !v.contains(|c: char| c.is_whitespace() || c.is_control() || r#"\/:*?"<>|"#.contains(c));
+    ok.then_some(v)
+}
+
+/// The extensions of each filter. One belongs to one filter only: to a list that was changed rather than to a first one.
+pub fn exts_of(own: &Exts) -> [Vec<String>; 4] {
+    let mut seen = BTreeSet::new();
+    let mut out: [Vec<String>; 4] = Default::default();
+    for changed in [true, false] {
+        for (i, first) in EXTS.iter().enumerate() {
+            let v: Vec<String> = match own.get(KIND_IDS[i]) {
+                Some(v) if changed => v.iter().filter_map(|x| clean_ext(x)).collect(),
+                None if !changed => first.iter().map(|x| x.to_string()).collect(),
+                _ => continue,
+            };
+            out[i] = v.into_iter().filter(|x| seen.insert(x.clone())).collect();
+        }
+    }
+    out
+}
+
+/// Gives an extension to a filter, and takes it from the one that had it, whose number comes back.
+pub fn give_ext(own: &mut Exts, kind: usize, ext: &str) -> Option<usize> {
+    let mut v = exts_of(own);
+    let old = v.iter().position(|l| l.iter().any(|x| x == ext));
+    if old != Some(kind) {
+        v.iter_mut().for_each(|l| l.retain(|x| x != ext));
+        v[kind].push(ext.into());
+    }
+    keep(own, v);
+    old
+}
+
+pub fn take_ext(own: &mut Exts, kind: usize, ext: &str) {
+    let mut v = exts_of(own);
+    v[kind].retain(|x| x != ext);
+    keep(own, v);
+}
+
+/// The first extensions of a filter again, also those that others have got since.
+pub fn first_exts(own: &mut Exts, kind: usize) {
+    let mut v = exts_of(own);
+    v.iter_mut().for_each(|l| l.retain(|x| !EXTS[kind].contains(&x.as_str())));
+    v[kind] = EXTS[kind].iter().map(|x| x.to_string()).collect();
+    keep(own, v);
+}
+
+/// Only what differs, so that filters nobody changed can learn new extensions later.
+fn keep(own: &mut Exts, v: [Vec<String>; 4]) {
+    own.retain(|k, _| !KIND_IDS[..4].contains(&k.as_str()));
+    for (i, l) in v.into_iter().enumerate().filter(|(i, l)| l != EXTS[*i]) {
+        own.insert(KIND_IDS[i].into(), l);
+    }
+}
+
+fn table(own: &Exts) -> Table {
+    let of: HashMap<_, _> = exts_of(own).into_iter().enumerate().flat_map(|(i, v)| v.into_iter().map(move |x| (x, i as u8))).collect();
+    Table { double: of.keys().any(|x| x.contains('.')), of }
+}
+
+/// From now on files are sorted by these.
+pub fn use_exts(own: &Exts) {
+    TABLE.set(table(own));
+}
+
 /// Which of `KINDS` a file is; none for folders.
 pub fn kind_of(e: &Entry) -> Option<usize> {
-    Some(match e.kind {
-        Kind::Dir => return None,
-        Kind::Mesh => 0,
-        Kind::Image => 1,
-        Kind::Other => {
-            let is = |v: &[&str]| v.iter().any(|x| e.ext().eq_ignore_ascii_case(x));
-            if is(&["hda", "hdanc", "hdalc", "otl"]) { 2 } else if is(&["sbsar", "sbs"]) { 3 } else { 4 }
+    if e.kind == Kind::Dir {
+        return None;
+    }
+    Some(TABLE.with_borrow(|t| kind_in(t, e.name())))
+}
+
+fn kind_in(t: &Table, name: &str) -> usize {
+    let find = |x: &str| {
+        // Asked for every file at once: nothing is put on the heap for the usual ones.
+        let mut b = [0u8; 40];
+        if let (true, Some(b)) = (x.is_ascii(), b.get_mut(..x.len())) {
+            b.copy_from_slice(x.as_bytes());
+            b.make_ascii_lowercase();
+            return t.of.get(std::str::from_utf8(b).unwrap()).copied();
         }
-    })
+        t.of.get(&fold(x)).copied()
+    };
+    let Some((rest, last)) = name.rsplit_once('.') else { return 4 };
+    let two = rest.rsplit_once('.').filter(|_| t.double).and_then(|(r, _)| find(&name[r.len() + 1..]));
+    two.or_else(|| find(last)).map_or(4, usize::from)
 }
 
 /// Now, and how much of today is over.
@@ -317,6 +417,29 @@ mod tests {
 
     fn text(t: &str) -> Filter {
         Filter { text: t.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn extensions_of_the_filters() {
+        assert_eq!(["*.GLB", " .bgeo.SC ", "ＧＬＢ", "a b", "", "..", "a.b.c", "x/y"].map(clean_ext), [Some("glb".into()), Some("bgeo.sc".into()), Some("glb".into()), None, None, None, None, None]);
+        let mut own = Exts::new();
+        let kind = |own: &Exts, n: &str| kind_in(&table(own), n);
+        assert_eq!(["a.FBX", "a.png", "b.hdalc", "c.sbs", "d.glb", "fbx", "x.y.obj", "岩.岩"].map(|n| kind(&own, n)), [0, 1, 2, 3, 4, 4, 0, 4]);
+        assert_eq!((give_ext(&mut own, 0, "glb"), give_ext(&mut own, 0, "glb"), give_ext(&mut own, 0, "bgeo.sc")), (None, Some(0), None));
+        assert_eq!(["a.GLB", "a.bgeo.sc", "a.sc", "a.fbx"].map(|n| kind(&own, n)), [0, 0, 4, 0]);
+        // It moves, and only what was changed is kept.
+        assert_eq!(give_ext(&mut own, 2, "exr"), Some(1));
+        assert_eq!((kind(&own, "a.exr"), own.keys().cloned().collect::<Vec<_>>()), (2, vec!["hda".to_string(), "mesh".into(), "texture".into()]));
+        first_exts(&mut own, 1);
+        assert_eq!((kind(&own, "a.exr"), own.keys().cloned().collect::<Vec<_>>()), (1, vec!["mesh".to_string()]));
+        take_ext(&mut own, 1, "png");
+        assert_eq!(kind(&own, "a.png"), 4);
+        first_exts(&mut own, 0);
+        first_exts(&mut own, 1);
+        assert!(own.is_empty());
+        // Written by hand: a changed list goes before a first one.
+        own.insert("sbsar".into(), vec![".FBX".into(), "a b".into()]);
+        assert_eq!((kind(&own, "a.fbx"), kind(&own, "a.sbs"), exts_of(&own)[0].clone()), (3, 4, vec!["obj".to_string()]));
     }
 
     #[test]

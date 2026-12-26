@@ -1697,6 +1697,45 @@ fn quick_look_always_answers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn extensions_of_filters(cx: &mut TestAppContext) {
+    use super::setup::Page;
+    let mut u = ui(cx, &["A/a.glb", "A/b.fbx", "A/c.png", "A/d.txt"]);
+    u.go("A");
+    u.main.update(u.cx, |m, cx| {
+        m.tabs.cur_mut().filter.kinds = 1;
+        m.tabs.cur_mut().filters_open = true;
+        m.refilter(cx);
+    });
+    u.listed(&["A/b.fbx"]);
+    // Typed in the settings: the open list, its counts and nothing else change at once.
+    u.keys("ctrl-,");
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.turn_page(Page::General, cx);
+        let x = m.setup.as_mut().unwrap();
+        x.ext_for = Some(0);
+        let f = x.ext.read(cx).focus.clone();
+        w.focus(&f, cx);
+    });
+    u.settle();
+    u.cx.simulate_input("*.GLB, c d?");
+    u.keys("enter");
+    assert!(u.main.read_with(u.cx, |m, _| m.set.kinds.is_empty()));
+    u.keys("ctrl-a backspace");
+    u.cx.simulate_input("*.GLB .txt png");
+    u.keys("enter");
+    u.listed(&["A/a.glb", "A/b.fbx", "A/c.png", "A/d.txt"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [4, 0, 0, 0, 0]);
+    // Only what there was a picture of before is tried now.
+    assert!(u.main.read_with(u.cx, |m, _| m.entries["A/a.glb"].thumb == ThumbState::None && m.entries["A/a.glb"].kind == Kind::Other && m.entries["A/c.png"].kind == Kind::Image));
+    // What is kept: the whole list of the filter that changed.
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.set.kinds["mesh"].clone()), ["fbx", "obj", "glb", "txt", "png"]);
+    u.main.update(u.cx, |m, cx| m.change_exts(|own| crate::filter::first_exts(own, 1), cx));
+    u.listed(&["A/a.glb", "A/b.fbx", "A/d.txt"]);
+    u.main.update(u.cx, |m, cx| m.change_exts(|own| crate::filter::first_exts(own, 0), cx));
+    u.listed(&["A/b.fbx"]);
+}
+
+#[gpui::test]
 fn columns_in_the_settings(cx: &mut TestAppContext) {
     use clio_catalog::Seen;
     let mut u = ui(cx, &["A/a.png", "B/b.fbx"]);

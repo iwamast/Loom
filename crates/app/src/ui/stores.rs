@@ -257,8 +257,73 @@ impl Main {
 
     /// The parts in the order in which they stand. Each is on its own, so that it can go to another page.
     pub(super) fn page_general(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let parts = [self.part_memory(cx), self.part_exclude(window, cx), self.part_again(cx), self.part_home(cx), self.part_caches(cx)];
+        let parts = [self.part_exts(window, cx), self.part_memory(cx), self.part_exclude(window, cx), self.part_again(cx), self.part_home(cx), self.part_caches(cx)];
         div().children(parts.map(|p| p.flex().flex_col().gap(s(8.0)))).text_color(rgb(th().item))
+    }
+
+    /// Every pane, count and collection follows at once; no file is looked at again.
+    pub(super) fn change_exts<R>(&mut self, f: impl FnOnce(&mut filter::Exts) -> R, cx: &mut Context<Self>) -> R {
+        let r = f(&mut self.set.kinds);
+        filter::use_exts(&self.set.kinds);
+        self.save_set(cx);
+        self.relist();
+        (0..self.tabs.tab().panes.len()).for_each(|i| self.count_kinds(i));
+        self.count_soon(cx);
+        cx.notify();
+        r
+    }
+
+    /// What was typed, one or several, for the filter it was asked for.
+    pub(super) fn add_ext(&mut self, cx: &mut Context<Self>) {
+        let Some((kind, input)) = self.setup.as_ref().and_then(|x| Some((x.ext_for?, x.ext.clone()))) else { return };
+        let text = input.read(cx).text().to_string();
+        let words: Vec<_> = text.split([',', ';', '、', ' ', '　']).filter(|w| !w.trim().is_empty()).collect();
+        let new: Vec<_> = words.iter().filter_map(|w| filter::clean_ext(w)).collect();
+        if new.len() < words.len() || new.is_empty() {
+            self.note = Some("拡張子を「glb」や「bgeo.sc」のように入れてください".into());
+            return cx.notify();
+        }
+        let moved = self.change_exts(|own| new.iter().filter_map(|x| filter::give_ext(own, kind, x).filter(|o| *o != kind).map(|o| format!("{x} は「{}」から移しました", filter::KINDS[o]))).collect::<Vec<_>>(), cx);
+        input.update(cx, |i, cx| i.set_text("", cx));
+        self.note = Some(format!("「{}」に {} を追加しました{}", filter::KINDS[kind], new.join("、"), if moved.is_empty() { String::new() } else { format!("（{}）", moved.join("、")) }));
+    }
+
+    fn part_exts(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let Some(x) = &self.setup else { return div() };
+        let rows = filter::exts_of(&self.set.kinds).into_iter().enumerate().map(|(k, exts)| {
+            let color = [t.mesh, t.texture, t.hda, t.sbsar][k];
+            let chips: Vec<_> = exts.into_iter().map(|e| {
+                let none = Kind::of(&format!("x.{e}")) == Kind::Other;
+                let (name, id) = (e.clone(), SharedString::from(format!("ext-{e}")));
+                div().h(s(26.0)).flex_none().pl(s(9.0)).pr(s(1.0)).flex().items_center().gap(s(5.0)).rounded(s(13.0)).bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge)).child(e)
+                    .when(none, |d| d.child(div().text_size(s(t.size_tiny)).text_color(rgb(t.dim)).child("プレビューなし")))
+                    .child(setup::way(icon_button(id, "close", "このフィルタから外す", false).size(s(22.0)).rounded(s(11.0)).border_1().border_color(rgba(0))).on_click(cx.listener(move |m, _, _, cx| m.change_exts(|own| filter::take_ext(own, k, &name), cx))))
+            }).collect();
+            let add = if x.ext_for == Some(k) {
+                div().flex().items_center().gap(s(4.0)).child(field(&x.ext, window, cx).h(s(26.0)).w(s(130.0)).flex_none()).child(plain(("ext-ok", k), "追加").h(s(26.0)).on_click(cx.listener(|m, _, _, cx| m.add_ext(cx)))).into_any_element()
+            } else {
+                plain(("ext-add", k), "＋ 追加").h(s(26.0)).rounded(s(13.0)).on_click(cx.listener(move |m, _, w, cx| {
+                    if let Some(x) = &mut m.setup {
+                        x.ext_for = Some(k);
+                        x.ext.update(cx, |i, cx| i.set_text("", cx));
+                        let f = x.ext.read(cx).focus.clone();
+                        w.focus(&f, cx);
+                    }
+                    cx.notify();
+                })).into_any_element()
+            };
+            let changed = self.set.kinds.contains_key(filter::KIND_IDS[k]);
+            div().px(s(8.0)).flex().items_start().gap(s(8.0))
+                .child(div().w(s(100.0)).h(s(26.0)).flex_none().flex().items_center().gap(s(8.0)).child(div().size(s(10.0)).rounded(px(2.0)).bg(rgb(color))).child(filter::KINDS[k]))
+                .child(div().flex_1().min_w_0().flex().flex_wrap().gap(s(6.0)).children(chips).child(add))
+                .child(setup::way(icon_button(("ext-first", k), "undo", "初期の拡張子に戻す", false).border_1().border_color(rgba(0))).when(!changed, |d| d.opacity(0.35)).on_click(cx.listener(move |m, _, _, cx| m.change_exts(|own| filter::first_exts(own, k), cx))))
+        }).collect::<Vec<_>>();
+        div().child(self.head_help("フィルタの拡張子", "exts-help", &[
+            "「メッシュ」などのフィルタに、どの拡張子のファイルを入れるかを決めます。どれにも入らないものは「その他」です。すべてのプロジェクトで共通です。",
+            "1 つの拡張子は 1 つのフィルタにだけ入ります。ほかのフィルタにあるものを追加すると、そちらから移ります。",
+            "「プレビューなし」の拡張子は、フィルタでの分類だけに使います。サムネイルとプレビューは作りません。",
+        ], cx)).children(rows)
     }
 
     fn part_home(&self, cx: &mut Context<Self>) -> Div {

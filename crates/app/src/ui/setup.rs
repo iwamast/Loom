@@ -47,6 +47,9 @@ pub(super) struct Setup {
     pub name: Entity<input::TextInput>,
     pub variable: Entity<input::TextInput>,
     pub skip: Entity<input::TextInput>,
+    /// An extension for the filter with this number.
+    pub ext: Entity<input::TextInput>,
+    pub ext_for: Option<usize>,
     pub excluded: Store<Excluded>,
     pub caches: Option<Vec<Cache>>,
     /// The cache that is about to be deleted.
@@ -58,8 +61,8 @@ pub(super) struct Setup {
 }
 
 impl Setup {
-    pub fn inputs(&self) -> [&Entity<input::TextInput>; 3] {
-        [&self.name, &self.variable, &self.skip]
+    pub fn inputs(&self) -> [&Entity<input::TextInput>; 4] {
+        [&self.name, &self.variable, &self.skip, &self.ext]
     }
 
     pub fn recording(&self) -> bool {
@@ -148,8 +151,9 @@ impl Main {
                 cx.subscribe(&i, |_, _, _: &input::Changed, cx| cx.notify()).detach();
                 i
             };
+            let ext = new("例: glb", cx);
             let (name, variable, skip) = (new("フォルダの名前", cx), new("例: TEST_PROJ", cx), new("例: backup（同じ名前のファイルとフォルダすべて）", cx));
-            self.setup = Some(Setup { front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, excluded: Store::default(), caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default() });
+            self.setup = Some(Setup { front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default() });
             self.fill_setup(cx);
         }
         let x = self.setup.as_mut().unwrap();
@@ -179,7 +183,7 @@ impl Main {
         if x.page != page {
             x.scroll.set_offset(Point::default());
         }
-        (x.page, x.record, x.clash, x.doomed) = (page, None, None, None);
+        (x.page, x.record, x.clash, x.doomed, x.ext_for) = (page, None, None, None, None);
         if page == Page::General {
             self.weigh_caches(cx);
         }
@@ -211,10 +215,11 @@ impl Main {
             "escape" => {
                 window.focus(&self.focus, cx);
                 if let Some(x) = &mut self.setup {
-                    (x.clash, x.doomed) = (None, None);
+                    (x.clash, x.doomed, x.ext_for) = (None, None, None);
                 }
             }
             "enter" if self.setup.as_ref().is_some_and(|x| x.skip.read(cx).focus.is_focused(window)) => self.exclude_typed(cx),
+            "enter" if self.setup.as_ref().is_some_and(|x| x.ext.read(cx).focus.is_focused(window)) => self.add_ext(cx),
             "enter" if typing => self.save_shared(cx),
             _ => return,
         }
@@ -630,6 +635,7 @@ impl Main {
         self.layout = Layout { window: self.layout.window, ..Layout::load() };
         self.saved_layout = self.layout.clone();
         self.look_changed(window, cx);
+        filter::use_exts(&self.set.kinds);
         self.name_keys(cx);
         if let Some(r) = root.or_else(|| self.recent.roots.first().cloned()) {
             self.open_project(r, window, cx);

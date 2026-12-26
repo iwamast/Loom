@@ -305,6 +305,7 @@ impl Main {
             pending: 0, quick: Default::default(), ready_logged: false,
             files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, arranging: false, part: None, homeless, moving: false, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, sideways: Default::default(), help: Default::default(),
         };
+        filter::use_exts(&m.set.kinds);
         m.listen_to_jobs(window, cx);
         Self::listen_outside(outside_rx, window, cx);
         m.name_keys(cx);

@@ -150,6 +150,8 @@ pub struct Settings {
     pub tree_order: bool,
     pub keys: Keys,
     pub list: ListLook,
+    /// Extensions of the filters that the user changed.
+    pub kinds: crate::filter::Exts,
 }
 
 /// What files show about themselves where nothing else is said. Empty until the user changes it.

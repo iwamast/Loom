@@ -31,12 +31,7 @@ fn size_of(side: Pixels) -> Size<Pixels> {
 
 fn kind_color(e: &Entry) -> u32 {
     let t = th();
-    match e.kind {
-        Kind::Dir => t.pane,
-        Kind::Image => t.texture,
-        Kind::Mesh => t.mesh,
-        Kind::Other => [t.hda, t.sbsar, t.other][filter::kind_of(e).map_or(2, |k| k - 2)],
-    }
+    filter::kind_of(e).map_or(t.pane, |k| [t.mesh, t.texture, t.hda, t.sbsar, t.other][k])
 }
 
 fn resolution(e: &Entry) -> String {
