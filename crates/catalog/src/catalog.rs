@@ -242,7 +242,8 @@ impl Catalog {
 
     fn ignored(&self, name: &str) -> bool {
         let n = name.to_lowercase();
-        self.ignore.iter().any(|i| *i == n)
+        // Files being unpacked wait in folders of this name (crates/files/src/archive.rs).
+        n.starts_with(".cliotheca-tmp-") || self.ignore.iter().any(|i| *i == n)
     }
 
     fn abs(&self, rel: &str) -> PathBuf {
