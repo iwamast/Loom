@@ -1,10 +1,13 @@
-"""コンテンツブラウザで選んだマテリアルの名前と BaseColor を JSON に書き出す（UE 5.7）。
+"""マテリアルの名前と BaseColor を JSON に書き出す（UE 5.7）。使い方は README.md を参照。
 
-UE の「ファイル > Python スクリプトを実行」から実行する。使い方は README.md を参照。
+- UE の「ファイル > Python スクリプトを実行」：コンテンツブラウザで選んだものを materials.json に書き出す
+- 環境変数 CLIOTHECA_EXPORT_ALL=1（ue_export_all.ps1 が設定する）：/Game 以下のすべてを
+  all_materials.json に書き出す。UE の画面なしで動く
 """
 import json
 import os
 import re
+import time
 
 import unreal
 
@@ -76,24 +79,50 @@ def describe(material):
     return entry
 
 
-def output_path():
+def output_path(filename):
     saved = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir())
-    return os.path.join(saved, "Cliotheca", "materials.json").replace("\\", "/")
+    return os.path.join(saved, "Cliotheca", filename).replace("\\", "/")
 
 
-def main():
-    materials = [a for a in unreal.EditorUtilityLibrary.get_selected_assets()
-                 if isinstance(a, unreal.MaterialInterface)]
-    if not materials:
-        unreal.log_error("マテリアルかマテリアルインスタンスを、コンテンツブラウザで選んでから実行してください")
-        return None
-    data = {"version": FORMAT_VERSION, "materials": [describe(m) for m in materials]}
-    path = output_path()
+def selected_materials():
+    return [a for a in unreal.EditorUtilityLibrary.get_selected_assets()
+            if isinstance(a, unreal.MaterialInterface)]
+
+
+def all_materials():
+    """/Game 以下のマテリアルとマテリアルインスタンスを 1 つずつ読み込んで返す。"""
+    registry = unreal.AssetRegistryHelpers.get_asset_registry()
+    registry.search_all_assets(True)  # 画面なしの起動では、一覧がまだできていないことがある
+    assets = registry.get_assets(unreal.ARFilter(
+        package_paths=["/Game"], recursive_paths=True,
+        class_paths=[unreal.TopLevelAssetPath("/Script/Engine", name)
+                     for name in ("Material", "MaterialInstanceConstant")]))
+    for asset in sorted(assets, key=lambda a: str(a.package_name)):
+        material = asset.get_asset()
+        if material:
+            yield material
+        else:
+            unreal.log_warning("読み込めませんでした: {}".format(asset.package_name))
+
+
+def write_json(path, materials, started):
+    data = {"version": FORMAT_VERSION, "seconds": round(time.time() - started, 1), "materials": materials}
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
     unreal.log("{} 個のマテリアルを書き出しました: {}".format(len(materials), path))
     return path
+
+
+def main():
+    started = time.time()
+    if os.environ.get("CLIOTHECA_EXPORT_ALL") == "1":
+        return write_json(output_path("all_materials.json"), [describe(m) for m in all_materials()], started)
+    materials = selected_materials()
+    if not materials:
+        unreal.log_error("マテリアルかマテリアルインスタンスを、コンテンツブラウザで選んでから実行してください")
+        return None
+    return write_json(output_path("materials.json"), [describe(m) for m in materials], started)
 
 
 if __name__ == "__main__":

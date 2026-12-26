@@ -16,6 +16,18 @@ Maya 側では見た目の確認用に BaseColor だけをつなぐ。
    - よく使うなら、全体を選んでシェルフへドラッグするとボタンになる
 2. 1 でできた `materials.json` を選ぶ
 
+## UE を開かずに全マテリアルを書き出す（試作）
+UE を画面なしで裏で動かし、`/Game` 以下のマテリアルをすべて書き出す。Cliotheca に組み込む前に、かかる時間を測るためのもの。
+
+1. Python Editor Script Plugin を有効にしたプロジェクトで使う。`ue_export_all.bat`、`ue_export_all.ps1`、`ue_export_materials.py` を、パスに空白を含まない同じフォルダに置く
+2. `.uproject` を `ue_export_all.bat` にドラッグする
+3. 終わると、マテリアルの数とかかった時間が表示される
+
+出力は `<UE プロジェクト>/Saved/Cliotheca/all_materials.json`、ログは同じ場所の `export_all.log`。
+プロジェクトのアセットは変更しない。UE が見つからないときは、PowerShell から `-Engine` で UE のフォルダを指定する。
+
+`all_materials.json` を Maya で選ぶと、全マテリアル分のシェーダーができるので注意。
+
 ## 動作
 - シェーダー（`standardSurface`）を UE のマテリアルと同名にする。シェーディンググループは `<シェーダー名>SG`
 - BaseColor は、テクスチャのパラメータ名、テクスチャ名の末尾の順に探す。候補は `ue_export_materials.py` の先頭で変えられる

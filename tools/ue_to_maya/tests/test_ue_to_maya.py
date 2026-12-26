@@ -82,12 +82,18 @@ class MaterialEditingLibrary:
         return m.used
 
 
-def fake_unreal(selected, saved):
+def fake_unreal(selected, saved, everything=()):
     u = types.ModuleType("unreal")
     u.MaterialInterface, u.MaterialInstanceConstant = MaterialInterface, MaterialInstanceConstant
     u.MaterialEditingLibrary = MaterialEditingLibrary
     u.EditorUtilityLibrary = types.SimpleNamespace(get_selected_assets=lambda: selected)
     u.Paths = types.SimpleNamespace(project_saved_dir=lambda: saved, convert_relative_path_to_full=lambda p: p)
+    assets = [types.SimpleNamespace(package_name="/Game/" + str(i), get_asset=lambda a=a: a)
+              for i, a in enumerate(everything)]
+    registry = types.SimpleNamespace(search_all_assets=lambda sync: None, get_assets=lambda f: assets)
+    u.AssetRegistryHelpers = types.SimpleNamespace(get_asset_registry=lambda: registry)
+    u.ARFilter = lambda **k: k
+    u.TopLevelAssetPath = lambda *a: a
     u.log = u.log_warning = u.log_error = lambda *_: None
     return u
 
@@ -199,6 +205,15 @@ class ExportTest(Base):
         out = self.export(Material("M_A"), Material("M_B", {"BaseColor": Texture("T_B", "Z:/none.png")}))
         self.assertEqual(out[0]["textures"], {})
         self.assertIsNone(out[1]["textures"]["base_color"]["file"])
+
+    def test_export_all_ignores_selection_and_uses_other_file(self):
+        fake = fake_unreal([], self.dir, [Material("M_A"), None, Material("M_B")])
+        module = load("ue_export_materials.py", {"unreal": fake})
+        with mock.patch.dict(os.environ, CLIOTHECA_EXPORT_ALL="1"):
+            path = module.main()
+        self.assertTrue(path.endswith("Cliotheca/all_materials.json"))
+        with open(path, encoding="utf-8") as f:
+            self.assertEqual([m["name"] for m in json.load(f)["materials"]], ["M_A", "M_B"])
 
     def test_nothing_selected(self):
         self.assertIsNone(self.export(Texture("T_A")))
