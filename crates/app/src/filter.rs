@@ -57,6 +57,11 @@ pub struct Filter {
     pub my: Vec<MyFilter>,
 }
 
+/// Whether an own filter needs what the thumbnail worker finds out.
+pub fn by_meta(f: &MyFilter) -> bool {
+    f.conds.iter().any(|c| matches!(c.look, Look::Res | Look::Tris))
+}
+
 impl Filter {
     pub fn active(&self) -> bool {
         !self.text.trim().is_empty() || !self.tags.is_empty() || !self.my.is_empty() || self.by_type()
@@ -84,7 +89,7 @@ impl Filter {
 
     /// The same, with own filters.
     pub fn waits(&self) -> bool {
-        self.by_meta() || self.my.iter().flat_map(|f| &f.conds).any(|c| matches!(c.look, Look::Res | Look::Tris))
+        self.by_meta() || self.my.iter().any(by_meta)
     }
 
     pub fn has(&self, id: u64) -> bool {

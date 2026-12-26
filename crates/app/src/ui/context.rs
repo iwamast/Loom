@@ -120,7 +120,7 @@ impl Main {
                 "label" => ("お気に入りの表示名を変更".into(), "F2"),
                 "favorite" if on == On::Favorite => ("お気に入りから外す".into(), "Delete"),
                 "unshelve" => ("シェルフから外す".into(), "Delete"),
-                "drop-root" => ("外部フォルダの登録を外す".into(), "Delete"),
+                "drop-root" => ("外部フォルダの登録を外す".into(), ""),
                 "uncollect" => ("コレクションから外す".into(), "Delete"),
                 "delete" if coll_of(&folder).is_some() && on == On::Items => (format!("ファイルを{}", self.menu_set.label(&id).0), ""),
                 _ => self.menu_set.label(&id),
@@ -201,7 +201,7 @@ impl Main {
                 let from = match set {
                     Some(_) if own => "このフォルダの設定です。下のフォルダにも引き継がれます".to_string(),
                     Some((d, _)) => format!("「{}」の設定を引き継いでいます", self.place_name(d)),
-                    None => "設定なし（すべて表示）。変えると、ここから下の設定になります".into(),
+                    None => "まだ設定なし。変えると下のフォルダにも効きます".into(),
                 };
                 let is = |id: &String| set.is_none_or(|x| x.1.contains(id));
                 let all = self.all_filters().into_iter().map(|(id, name, c, my)| Row { color: Some(c), tick: Some(is(&id)), ..row(format!("offer:{id}"), name, if my { "マイフィルタ" } else { "標準" }, None) });

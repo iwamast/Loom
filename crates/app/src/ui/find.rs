@@ -20,14 +20,17 @@ impl Main {
     }
 
     pub(super) fn clear_filter(&mut self, cx: &mut Context<Self>) {
-        self.tabs.cur_mut().filter = Default::default();
+        let on = std::mem::take(&mut self.tabs.cur_mut().filter).active();
         self.sync_search(cx);
-        self.refilter(cx);
+        // Listing many files twice on the way to another folder would be felt.
+        if on {
+            self.refilter(cx);
+        }
     }
 
     /// Lists again when files got properties that the filter or the order depends on.
     pub(super) fn relist_soon(&mut self, cx: &mut Context<Self>) {
-        let needed = self.tabs.tab().panes.iter().any(|v| v.filter.waits() || places::coll_of(&v.p.folder).is_some_and(|c| c.parse::<u64>().is_ok() && self.is_auto(c)) || matches!(v.p.sort, SortKey::Resolution | SortKey::Triangles));
+        let needed = self.tabs.tab().panes.iter().any(|v| v.filter.waits() || places::coll_of(&v.p.folder).is_some_and(|c| c.parse::<u64>().is_ok() && self.is_auto(c)) || v.filters_open && self.mine.list.iter().any(filter::by_meta) || matches!(v.p.sort, SortKey::Resolution | SortKey::Triangles));
         if !std::mem::take(&mut self.meta_changed) || !needed || self.relisting {
             return;
         }

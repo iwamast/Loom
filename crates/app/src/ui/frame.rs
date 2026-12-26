@@ -32,11 +32,19 @@ pub(super) enum Drag {
     SideRow,
 }
 
+thread_local! {
+    /// A menu is open: help texts would lie on top of it.
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 struct Tip(SharedString);
 
 impl Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let t = th();
+        if QUIET.get() {
+            return div();
+        }
         div().pt(s(14.0)).pl(s(6.0)).child(
             div().px(s(8.0)).py(s(4.0)).max_w(s(520.0)).rounded(s(t.r_button)).bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge))
                 .shadow_md().font(t.font.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(self.0.clone()),
@@ -357,6 +365,7 @@ impl Render for Main {
         if let Some(t) = self.typed.take() {
             window.on_next_frame(move |_, _| log(|| format!("result shown after {:.0} ms", t.elapsed().as_secs_f64() * 1e3)));
         }
+        QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some());
         self.zones.clear();
         self.check_cut();
         if self.carry.as_ref().is_some_and(|c| c.outside) && !cx.has_active_drag() {

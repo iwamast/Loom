@@ -370,7 +370,7 @@ impl Main {
             .child(name)
             // Of long paths the end is shown, where they differ most.
             .when_some(full.clone(), |d, f| d.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().text_size(s(t.size_tiny)).text_color(rgb(t.faint)).child(f)))
-            .when_some(full, |d, f| d.tooltip(tip(format!("{f}　Delete で登録を外す（フォルダは消えません）"))))
+            .when_some(full, |d, f| d.tooltip(tip(format!("{f}　右クリックで登録を外せます"))))
             .children(self.zone(rel, cx))
             .when(self.is_cut(rel), |d| d.opacity(0.5))
             .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| m.go(go.clone(), cx)))
