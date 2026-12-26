@@ -1,6 +1,7 @@
 //! The recycle bin.
 use crate::win::{move_file, same, wide, why};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use windows::Win32::Foundation::E_ABORT;
@@ -189,12 +190,17 @@ pub fn put(paths: &[PathBuf], go: Rc<dyn Fn(&Path) -> bool>) -> Vec<(PathBuf, st
     let r = run();
     let mut v = log.take();
     // The shell may spell a path differently; the caller knows it by its own.
+    let key = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    let known: HashMap<String, &PathBuf> = paths.iter().map(|p| (key(p), p)).collect();
     for x in &mut v {
-        if let Some(p) = paths.iter().find(|p| same(p, &x.0)) {
+        if let Some(p) = known.get(&key(&x.0)).copied().or_else(|| paths.iter().find(|p| same(p, &x.0))) {
             x.0 = p.clone();
         }
     }
-    let left: Vec<_> = paths.iter().filter(|p| !v.iter().any(|x| x.0 == **p)).cloned().collect();
+    let left: Vec<_> = {
+        let done: HashSet<&PathBuf> = v.iter().map(|x| &x.0).collect();
+        paths.iter().filter(|p| !done.contains(p)).cloned().collect()
+    };
     let stopped = left.first().is_some_and(|p| !ok(p));
     if !stopped {
         let e = r.err().filter(|e| e.code() != E_ABORT).map_or("ごみ箱に入れられませんでした".into(), |e| e.message());
