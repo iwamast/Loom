@@ -23,7 +23,47 @@ fn parents(dirs: &[&str], root: &str) -> Vec<String> {
     }).collect()
 }
 
+/// What a click with the middle button is about.
+#[derive(Clone)]
+pub(super) enum Middle {
+    /// Opens it in a tab of its own.
+    Folder(String),
+    /// Closes it.
+    Tab(usize),
+}
+
 impl Main {
+    /// For everything that stands for a folder.
+    pub(super) fn middle(&self, what: Middle, cx: &mut Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
+        cx.listener(move |m, e: &MouseDownEvent, _, _| m.middle = Some((e.position, what.clone())))
+    }
+
+    /// Only a click counts, so that nothing happens when the mouse was moved in between.
+    pub(super) fn middle_up(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some((from, what)) = self.middle.take() else { return };
+        if (at.x - from.x).abs().max((at.y - from.y).abs()) >= px(5.0) {
+            return;
+        }
+        match what {
+            Middle::Folder(f) => self.open_behind(f, cx),
+            Middle::Tab(id) => self.close_one(id, cx),
+        }
+    }
+
+    /// A folder in a new tab right of the current one, which stays in front.
+    fn open_behind(&mut self, folder: String, cx: &mut Context<Self>) {
+        if !self.loaded || places::coll_of(&folder).is_some() || !self.is_dir(&folder) {
+            return;
+        }
+        let at = self.tabs.at;
+        self.tabs.add();
+        self.tabs.cur_mut().go(folder.clone());
+        self.recall();
+        self.tabs.at = at;
+        self.note = Some(format!("新しいタブで開きました: {}", self.place_name(&folder)));
+        cx.notify();
+    }
+
     fn is_dir(&self, rel: &str) -> bool {
         places::there(rel, &self.entries, &self.colls, &self.external)
     }
@@ -224,6 +264,7 @@ impl Main {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |m, _, _, cx| m.close_one(id, cx))),
                 )
+                .on_mouse_down(MouseButton::Middle, self.middle(Middle::Tab(id), cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
                     m.drag = Some(Drag::Tab);
                     if let Some(i) = m.tabs.list.iter().position(|t| t.id == id).filter(|i| *i != m.tabs.at || m.setup_front()) {

@@ -1,4 +1,5 @@
 //! Left side: sections that fold, in one scrolling list.
+use super::tabs::Middle;
 use super::context::On;
 use super::frame::{band, icon_button, text, tip};
 use super::places::{AUTO, COLL, TO_COLL, TO_OUTSIDE, coll_of};
@@ -442,6 +443,7 @@ impl Main {
             .when_some(full, |d, f| d.tooltip(tip(format!("{f}　右クリックで登録を外せます"))))
             .children(self.zone(rel, cx))
             .when(self.is_cut(rel), |d| d.opacity(0.5))
+            .on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(rel.into()), cx))
             .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, cx| {
                 m.go(go.clone(), cx);
                 if m.set.tree_order && !out && !go.is_empty() {
@@ -572,6 +574,7 @@ impl Main {
         let (this, remove, ask) = (path.to_string(), path.to_string(), path.to_string());
         let zone = e.filter(|e| e.kind == Kind::Dir).and_then(|_| self.zone(path, cx));
         row.group("fav")
+            .on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(path.into()), cx))
             .children(zone)
             .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                 cx.stop_propagation();

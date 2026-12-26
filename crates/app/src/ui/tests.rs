@@ -912,6 +912,46 @@ fn the_shelf_in_parts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_middle_button(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/B/a.txt", "C/c.txt", "d.txt"]);
+    let click = |u: &mut Ui, at: Point<Pixels>, by: f32| {
+        u.cx.simulate_mouse_down(at, MouseButton::Middle, Modifiers::default());
+        u.cx.simulate_mouse_move(at + point(px(by), px(0.0)), MouseButton::Middle, Modifiers::default());
+        u.cx.simulate_mouse_up(at + point(px(by), px(0.0)), MouseButton::Middle, Modifiers::default());
+        u.settle();
+    };
+    let tabs = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.tabs.list.iter().map(|t| t.panes[0].p.folder.clone()).collect::<Vec<_>>(), m.tabs.at));
+    // Behind the current tab, which stays; nothing for a file, or when the mouse was moved.
+    let at = u.row(0, "A");
+    click(&mut u, at, 0.0);
+    assert_eq!(tabs(&mut u), (vec!["".into(), "A".into()], 0));
+    click(&mut u, at, 30.0);
+    let at = u.row(0, "d.txt");
+    click(&mut u, at, 0.0);
+    assert_eq!(tabs(&mut u).0.len(), 2);
+    // The tree, a favourite, the shelf and the path.
+    let at = u.side(SideRow::Folder("C".into()));
+    click(&mut u, at, 0.0);
+    assert_eq!(tabs(&mut u), (vec!["".into(), "C".into(), "A".into()], 0));
+    u.main.update(u.cx, |m, cx| {
+        let e = m.entries["A/B"].clone();
+        let r = m.marks.set_favorite(&[e], true);
+        m.marked(r, cx);
+        m.add_to_shelf(&["C".into()], None, usize::MAX, cx);
+    });
+    u.settle();
+    let at = u.side(SideRow::Favorite("A/B".into()));
+    click(&mut u, at, 0.0);
+    let at = u.main.read_with(u.cx, |m, _| point(m.shelf_left() + px(40.0), px(98.0)));
+    click(&mut u, at, 0.0);
+    assert_eq!(tabs(&mut u), (vec!["".into(), "C".into(), "A/B".into(), "C".into(), "A".into()], 0));
+    // On a tab it closes that one.
+    let at = u.main.read_with(u.cx, |m, _| m.tab_scroll.bounds_for_item(1).unwrap().center());
+    click(&mut u, at, 0.0);
+    assert_eq!(tabs(&mut u), (vec!["".into(), "A/B".into(), "C".into(), "A".into()], 0));
+}
+
+#[gpui::test]
 fn collections(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["A/a.txt", "B/b.txt", "c.txt", "d.txt"]);
     u.menu_on(context::On::Items, &["c.txt", "A/a.txt", "A"]);

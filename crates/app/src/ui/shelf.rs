@@ -1,4 +1,5 @@
 //! The shelf below the title bar: tabs with short cuts to folders and files of the project.
+use super::tabs::Middle;
 use super::context::On;
 use super::dialog::Link;
 use super::drop::Carry;
@@ -657,8 +658,8 @@ impl Main {
             }
             let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(real(&path), self.prefs.full_paths || root));
             let zone = e.filter(|e| e.kind == Kind::Dir && self.carry.as_ref().is_some_and(|c| c.shelf.is_none())).and_then(|_| self.zone(&path, cx));
-            let (p1, p2) = (path.clone(), path);
-            d.child(text(label).max_w(s(62.0)))
+            let (p1, p2, p3) = (path.clone(), path.clone(), real(&path).to_string());
+            d.on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(p3), cx)).child(text(label).max_w(s(62.0)))
                 // Beside the middle it is put next to the folder, not into it.
                 .children(zone.map(|z| div().absolute().top_0().bottom_0().left(s(15.0)).right(s(15.0)).child(z)))
                 .when(lost, |d| d.child(div().absolute().top_0().right(s(3.0)).text_color(rgb(t.warn)).text_size(s(t.size_small)).child("⚠")))

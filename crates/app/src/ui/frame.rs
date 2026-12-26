@@ -446,6 +446,7 @@ impl Render for Main {
             .capture_any_mouse_down(cx.listener(|m, _, _, cx| if m.edge.take().is_some() { cx.notify() }))
             .on_mouse_move(cx.listener(|m, e, w, cx| m.mouse_move(e, w, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|m, _, w, cx| m.mouse_up(w, cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|m, e: &MouseUpEvent, _, cx| m.middle_up(e.position, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|m, _, w, cx| m.mouse_up(w, cx)))
             // Elements hear nothing of a pressed mouse that has left the window.
             .child(canvas(|_, _, _| {}, {

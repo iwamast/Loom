@@ -1,4 +1,5 @@
 //! The file pane: toolbar, filters, tiles or list, and the bar below.
+use super::tabs::Middle;
 use super::context::On;
 use super::places::{coll_of, shades};
 use super::frame::{button, text, tip};
@@ -162,6 +163,7 @@ impl Main {
             cx.stop_propagation();
             m.context_on_item(&r2, e.position, w, cx)
         }))
+        .when(e.kind == Kind::Dir, |d| d.on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(rel.clone()), cx)))
         .relative()
         .when(self.is_cut(rel), |d| d.opacity(0.5))
         .children(mark)
@@ -557,6 +559,7 @@ impl Main {
             let part = div().id(("crumb", i)).relative().children(self.zone(&rel, cx)).min_w(s(12.0)).child(text(name)).text_color(rgb(if i == last { t.strong } else { t.dim })).cursor_pointer()
                 .hover(|x| x.text_color(rgb(t.strong)))
                 .when(i == last, |d| d.flex_none().max_w_full().font_weight(FontWeight::SEMIBOLD))
+                .on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(rel.clone()), cx))
                 .when_some(link, |d, rel| d.on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.link_press = Some((e.position, rel.clone())))))
                 .on_click(cx.listener(move |m, _, _, cx| m.go(rel.clone(), cx)));
             slash.into_iter().chain([part.into_any_element()])
