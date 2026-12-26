@@ -264,13 +264,13 @@ impl Main {
         self.open_link(Link::Favorite, path, window, cx);
     }
 
-    /// A folder is opened, a file is shown where it lies.
+    /// The thing itself is opened, as if it was in the list.
     pub(super) fn open_link(&mut self, link: Link, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = Menu::None;
         window.focus(&self.focus, cx);
         match self.entries.get(&path).map(|e| e.kind) {
             Some(Kind::Dir) => self.open_place(path, cx),
-            Some(_) => self.show_in_folder(path, window, cx),
+            Some(_) => self.open_files(&[path], false, window, cx),
             None if self.loaded => self.show_dialog(Dialog::Lost { link, path }, window, cx),
             None => {}
         }

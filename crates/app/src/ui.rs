@@ -14,6 +14,7 @@ mod help;
 mod input;
 mod marks;
 mod memory;
+mod opening;
 mod pane;
 mod places;
 mod quick;
@@ -139,6 +140,10 @@ pub struct Main {
     press: Option<(Point<Pixels>, String, bool)>,
     images: Images,
     shell: Icons,
+    /// Programs for the file that the menu is about; nothing while Windows is asked.
+    apps: Option<Vec<crate::launch::App>>,
+    #[cfg(test)]
+    launched: Vec<(PathBuf, crate::launch::How)>,
     /// Rows on screen in each pane and the size of their pictures, gathered while drawing.
     asks: [Option<(Range<usize>, f32)>; 2],
     drag: Option<Drag>,
@@ -301,6 +306,9 @@ impl Main {
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
             shell: Icons::new(move |i| drop(made.unbounded_send(i))),
+            apps: None,
+            #[cfg(test)]
+            launched: vec![],
             asks: [None, None], drag: None, sent_visible: Default::default(),
             pending: 0, quick: Default::default(), ready_logged: false,
             files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, arranging: false, part: None, homeless, moving: false, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, sideways: Default::default(), help: Default::default(),
@@ -563,13 +571,20 @@ impl Main {
         !folder.is_empty() && places::coll_of(folder).is_none() && !self.external.dirs.iter().any(|d| d == folder)
     }
 
-    fn press_item(&mut self, rel: &str, e: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn press_item(&mut self, rel: &str, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = Menu::None;
         self.note = None;
         let is_dir = self.entry(rel).is_some_and(|e| e.kind == Kind::Dir);
         if e.click_count == 2 && is_dir {
             self.clear_filter(cx);
             return self.go(rel.to_string(), cx);
+        }
+        if e.click_count == 2 && !e.modifiers.modified() {
+            // Not the start of dragging it.
+            self.press = None;
+            let v = self.tabs.cur_mut();
+            (v.selected, v.anchor) = ([rel.to_string()].into(), Some(rel.to_string()));
+            return self.open_files(&[rel.to_string()], false, window, cx);
         }
         let mut narrow = false;
         if e.modifiers.control {
@@ -854,6 +869,9 @@ impl Main {
                 if let Some(a) = self.tabs.cur().anchor.clone().filter(|a| self.entry(a).is_some_and(|e| e.kind == Kind::Dir)) {
                     self.clear_filter(cx);
                     self.go(a, cx);
+                } else if !e.is_held {
+                    // Held down, it would start one program after another.
+                    self.open_files(&self.selection(), false, window, cx);
                 }
             }
             "escape" => {

@@ -1697,6 +1697,93 @@ fn quick_look_always_answers(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn files_open_with_their_programs(cx: &mut TestAppContext) {
+    use crate::launch::How;
+    let names: Vec<String> = (0..7).map(|i| format!("A/n{i}.hip")).collect();
+    let mut all = vec!["A/pic.png", "A/m.fbx", "A/g.glb", "A/Sub/x.txt"];
+    all.extend(names.iter().map(String::as_str));
+    let mut u = ui(cx, &all);
+    let root = u.root.clone();
+    let took = |u: &mut Ui| u.main.update(u.cx, |m, _| std::mem::take(&mut m.launched)).into_iter().map(|(p, h)| (p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/"), h)).collect::<Vec<_>>();
+    let looking = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.quick.is_open());
+    u.go("A");
+    u.until("listed", |m| m.items().len() == 11);
+    let twice = |u: &mut Ui, rel: &str| {
+        let at = u.row(0, rel);
+        for n in 1..=3 {
+            u.cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: n, first_mouse: false });
+            u.cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: n });
+            u.settle();
+        }
+    };
+    // A third click too many starts nothing more, and does not close what has just opened.
+    twice(&mut u, "A/g.glb");
+    assert_eq!((took(&mut u), looking(&mut u)), (vec![("A/g.glb".into(), How::Default)], false));
+    twice(&mut u, "A/pic.png");
+    assert!(looking(&mut u) && took(&mut u).is_empty());
+    u.keys("enter");
+    assert!(looking(&mut u) && took(&mut u).is_empty());
+    u.keys("escape");
+    assert!(!looking(&mut u));
+    // Filters have no say in it.
+    u.main.update(u.cx, |m, cx| m.change_exts(|own| crate::filter::give_ext(own, 1, "glb"), cx));
+    u.select(&["A/g.glb"]);
+    u.keys("enter");
+    assert_eq!((took(&mut u).len(), looking(&mut u)), (1, false));
+    u.cx.simulate_event(KeyDownEvent { keystroke: Keystroke::parse("enter").unwrap(), is_held: true, prefer_character_input: false });
+    u.settle();
+    assert!(took(&mut u).is_empty());
+    // Several.
+    u.select(&["A/m.fbx", "A/pic.png"]);
+    u.keys("enter");
+    assert!(took(&mut u).is_empty() && u.main.read_with(u.cx, |m, _| m.quick.is_open()));
+    u.keys("space");
+    let five: Vec<&str> = names[..5].iter().map(String::as_str).collect();
+    u.select(&five);
+    u.keys("enter");
+    assert_eq!(took(&mut u).len(), 5);
+    let seven: Vec<&str> = names.iter().map(String::as_str).collect();
+    u.select(&seven);
+    u.keys("enter");
+    assert!(took(&mut u).is_empty() && u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Many { .. }))));
+    u.keys("escape");
+    assert!(took(&mut u).is_empty());
+    u.keys("enter enter");
+    assert_eq!(took(&mut u).len(), 7);
+    // From the right button: Windows is asked, and the menu waits.
+    let at = u.row(0, "A/pic.png");
+    let ids = u.right_click(at);
+    assert!(ids.contains(&"open-with".to_string()));
+    let pick = |u: &mut Ui, id: &str| {
+        let i = u.main.read_with(u.cx, |m, _| m.context_ids().iter().position(|r| r.0 == id).unwrap());
+        u.main.update_in(u.cx, |m, w, cx| m.choose(i, w, cx));
+        u.settle();
+    };
+    pick(&mut u, "open-with");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).collect::<Vec<_>>()), ["=", "with:0", "with:1", "-", "with-ask"]);
+    pick(&mut u, "with:1");
+    assert!(matches!(&took(&mut u)[..], [(p, How::With(a))] if p == "A/pic.png" && a.name == "B"));
+    u.right_click(at);
+    pick(&mut u, "open-with");
+    pick(&mut u, "with-ask");
+    assert_eq!(took(&mut u), [("A/pic.png".into(), How::Ask)]);
+    // The same from the shelf, without touching the list; and where it lies.
+    u.main.update(u.cx, |m, cx| m.add_to_shelf(&["A/g.glb".into(), "A/pic.png".into()], None, usize::MAX, cx));
+    u.go("");
+    let tab = u.main.read_with(u.cx, |m, _| m.shelf_tab().unwrap());
+    u.main.update_in(u.cx, |m, w, cx| m.open_shelved(tab, "A/g.glb".into(), w, cx));
+    assert_eq!(took(&mut u).len(), 1);
+    u.main.update_in(u.cx, |m, w, cx| m.open_shelved(tab, "A/pic.png".into(), w, cx));
+    u.settle();
+    assert!(looking(&mut u));
+    u.keys("right escape");
+    assert!(u.main.read_with(u.cx, |m, _| !m.quick.is_open() && m.tabs.cur().p.folder.is_empty() && m.tabs.cur().selected.is_empty()));
+    u.main.update_in(u.cx, |m, w, cx| m.open_context(super::context::On::Shelf(tab), vec!["A/pic.png".into()], point(px(100.0), px(100.0)), w, cx));
+    pick(&mut u, "goto");
+    assert_eq!(u.main.read_with(u.cx, |m, _| (m.tabs.cur().p.folder.clone(), m.tabs.cur().anchor.clone())), ("A".into(), Some("A/pic.png".into())));
+}
+
+#[gpui::test]
 fn extensions_of_filters(cx: &mut TestAppContext) {
     use super::setup::Page;
     let mut u = ui(cx, &["A/a.glb", "A/b.fbx", "A/c.png", "A/d.txt"]);

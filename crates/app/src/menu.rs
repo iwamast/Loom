@@ -8,11 +8,12 @@ const FILE: &str = "menu.json";
 pub const LINE: &str = "-";
 
 /// Version of the file that brought them, what they come after, and the new commands.
-const NEW: [(u32, &str, &[&str]); 2] = [(2, "favorite", &["shelf", "collect", "color"]), (3, "copy-path", &["copy-var"])];
+const NEW: [(u32, &str, &[&str]); 3] = [(2, "favorite", &["shelf", "collect", "color"]), (3, "copy-path", &["copy-var"]), (4, "open", &["open-with"])];
 
 /// Id, name, and the key unless it can be changed (`keys::GROUPS`).
 pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("open", "開く", "Enter"),
+    ("open-with", "プログラムから開く", ""),
     ("open-tab", "新しいタブで開く", ""),
     ("quick", "クイックルック", ""),
     ("cut", "切り取り", "Ctrl+X"),
@@ -97,8 +98,8 @@ impl Default for Menu {
     fn default() -> Self {
         let v = |s: &str| s.split(' ').map(str::to_string).collect();
         Self {
-            version: 3,
-            items: v("open open-tab quick - cut copy paste copy-path copy-var - rename tool:bru tool:powerrename delete - zip unpack unpack-here - favorite shelf collect color - reveal windows"),
+            version: 4,
+            items: v("open open-with open-tab quick - cut copy paste copy-path copy-var - rename tool:bru tool:powerrename delete - zip unpack unpack-here - favorite shelf collect color - reveal windows"),
             blank: v("new-folder paste - undo redo - select-all copy-path copy-var - reveal windows"),
             tools: known_tools(),
         }
@@ -389,11 +390,11 @@ mod tests {
     fn older_menus_get_the_new_commands_once() {
         let old: Menu = serde_json::from_str(r#"{"version":1,"items":["open","copy-path","favorite","-","zip"],"blank":["paste"],"tools":[]}"#).unwrap();
         let m = Menu::renewed(old);
-        assert_eq!((m.items.join(" ").as_str(), m.version), ("open copy-path copy-var favorite shelf collect color - zip", 3));
+        assert_eq!((m.items.join(" ").as_str(), m.version), ("open open-with copy-path copy-var favorite shelf collect color - zip", 4));
         assert_eq!(m.blank, ["paste"]);
         let two: Menu = serde_json::from_str(r#"{"version":2,"items":["open","favorite"],"blank":["copy-path","-"],"tools":[]}"#).unwrap();
         let two = Menu::renewed(two);
-        assert_eq!((two.items.join(" "), two.blank.join(" ")), ("open favorite copy-var".into(), "copy-path copy-var -".into()));
+        assert_eq!((two.items.join(" "), two.blank.join(" ")), ("open open-with favorite copy-var".into(), "copy-path copy-var -".into()));
         let mut less = m.clone();
         less.items.retain(|i| i != "color");
         assert_eq!(Menu::renewed(less.clone()), less);

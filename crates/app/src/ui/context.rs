@@ -5,6 +5,7 @@ use super::frame::text;
 use super::places::{COLORS, coll_of};
 use super::sidebar::{Section, SideRow};
 use super::*;
+use crate::launch::How;
 use crate::menu::{LINE, shown};
 use clio_catalog::{BAR, GAP, is_bar};
 use clio_files::archive::is_archive;
@@ -40,6 +41,8 @@ pub(super) enum On {
     /// Lists that follow from a command: collections to choose from, and colours.
     Collect,
     Color,
+    /// Programs for a file.
+    OpenWith,
     /// The heads of the list.
     Columns,
     Sort,
@@ -106,7 +109,9 @@ impl Main {
         let mut ids = shown(list, |id| self.offered(id, on, &rels, &kinds));
         let own = self.own_coll().is_some() && on == On::Items;
         let first: &[&str] = match on {
+            On::Favorite if !kinds.is_empty() && kinds[0].0 != Kind::Dir => &["goto", "label", "favorite"],
             On::Favorite => &["label", "favorite"],
+            On::Shelf(_) if !kinds.is_empty() && kinds[0].0 != Kind::Dir => &["goto", "label", "bar-here", "gap-here", "unshelve"],
             On::Shelf(_) => &["label", "bar-here", "gap-here", "unshelve"],
             On::Tree if self.is_root(&rels[0]) => &["drop-root"],
             On::Items if own => &["uncollect"],
@@ -124,6 +129,7 @@ impl Main {
         let rows = ids.into_iter().map(|id| {
             let mut name: String = match id.as_str() {
                 "edit" => "メニューを編集…".into(),
+                "goto" => "置いてあるフォルダを開く".into(),
                 "label" if matches!(on, On::Shelf(_)) => "シェルフの表示名を変更".into(),
                 "label" => "お気に入りの表示名を変更".into(),
                 "bar-here" => BAR_HERE.into(),
@@ -244,6 +250,12 @@ impl Main {
                 let gap = (!own.is_empty()).then(line);
                 [say("コレクションに追加")].into_iter().chain(own).chain(gap).chain([row("coll-with", "新しいコレクション…", "", None)]).collect()
             }
+            On::OpenWith => {
+                let apps = self.apps.iter().flatten().enumerate().map(|(i, a)| row(format!("with:{i}"), a.name.clone(), "", None));
+                let wait = self.apps.is_none().then(|| off(false, row("wait", "調べています…", "", None)));
+                let gap = self.apps.as_ref().is_none_or(|a| !a.is_empty()).then(line);
+                [say("プログラムから開く")].into_iter().chain(apps).chain(wait).chain(gap).chain([row("with-ask", "別のプログラムを選択…", "", None)]).collect()
+            }
             On::Color => {
                 let now = rels.iter().map(|r| self.folders.color(r)).collect::<HashSet<_>>();
                 let is = |c: Option<u32>| Some(now.len() == 1 && now.contains(&c));
@@ -298,6 +310,7 @@ impl Main {
         match id {
             "open" => one && (dir || movable),
             "open-tab" => dir,
+            "open-with" => one && !dir && movable,
             "quick" => on == On::Items && one && !dir,
             "cut" | "delete" => movable && !link && !root,
             "copy" | "zip" => movable,
@@ -385,6 +398,21 @@ impl Main {
         }
     }
 
+    pub(super) fn context_is(&self, on: On, rel: &str) -> bool {
+        self.context.as_ref().is_some_and(|c| c.on == on && c.rels.first().is_some_and(|r| r == rel))
+    }
+
+    /// What the rows are made of has changed.
+    pub(super) fn refresh_context(&mut self) {
+        let Some(mut c) = self.context.take() else { return };
+        if let Some(rows) = self.fixed_rows(c.on, &c.rels) {
+            // The keyboard stays at the row it was at.
+            c.hot = c.hot.and_then(|h| rows.iter().position(|r| r.id == c.rows[h].id));
+            c.rows = rows;
+        }
+        self.context = Some(c);
+    }
+
     fn command(&mut self, id: &str, c: &ContextMenu, window: &mut Window, cx: &mut Context<Self>) {
         let one = c.rels.first().cloned().unwrap_or_default();
         let dir = one.is_empty() || self.entry(&one).is_some_and(|e| e.kind == Kind::Dir);
@@ -395,6 +423,11 @@ impl Main {
                 "sort" => {
                     if let Some(k) = x.parse::<usize>().ok().and_then(|i| find::SORTS.get(i)).filter(|k| self.tabs.cur().p.sort != k.0) {
                         self.sort_by(k.0, cx);
+                    }
+                }
+                "with" => {
+                    if let Some(a) = x.parse::<usize>().ok().and_then(|i| self.apps.as_ref()?.get(i)).cloned() {
+                        self.launch(&one, if a.id.is_none() { How::Default } else { How::With(a) }, cx);
                     }
                 }
                 "into" => self.collect(x.parse().unwrap_or(0), &c.rels, cx),
@@ -410,11 +443,13 @@ impl Main {
         }
         match id {
             "open" if dir => self.open_place(one, cx),
-            "open" => {
-                if let Some(o) = &self.open {
-                    cx.open_with_system(&o.project.abs(&one));
-                }
+            "open" => self.open_files(&[one], false, window, cx),
+            "open-with" => {
+                self.find_apps(&one, cx);
+                self.open_context(On::OpenWith, vec![one], c.at, window, cx);
             }
+            "with-ask" => self.launch(&one, How::Ask, cx),
+            "goto" => self.show_in_folder(one, window, cx),
             "open-tab" => self.open_tab(one, cx),
             "quick" => self.open_quick(false, cx),
             "cut" | "copy" => self.copy_files(&c.rels, id == "cut", cx),

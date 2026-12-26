@@ -140,6 +140,12 @@ impl Main {
             return cx.notify();
         };
         self.tabs.cur_mut().anchor = Some(e.rel.clone());
+        self.look_at(&e.rel, keep, cx);
+    }
+
+    /// Also at what is not in the list, as from the shelf.
+    pub(super) fn look_at(&mut self, rel: &str, keep: bool, cx: &mut Context<Self>) {
+        let Some(e) = self.entry(rel).cloned() else { return };
         let Some(path) = self.open.as_ref().map(|o| o.project.abs(&e.rel)) else { return };
         self.menu = Menu::None;
         self.quick.seq += 1;
@@ -201,8 +207,8 @@ impl Main {
         match self.entry(&i.rel) {
             None => self.close_quick(cx),
             Some(e) if e.key != i.key => {
-                self.tabs.cur_mut().anchor = Some(i.rel.clone());
-                self.open_quick(true, cx);
+                let rel = i.rel.clone();
+                self.look_at(&rel, true, cx);
             }
             _ => {}
         }
@@ -218,6 +224,9 @@ impl Main {
 
     fn quick_step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
         let before = self.tabs.cur().anchor.clone();
+        if self.quick.item.as_ref().map(|i| &i.rel) != before.as_ref() {
+            return; // from elsewhere: it has no neighbours
+        }
         self.step(by, true, window, cx);
         if self.tabs.cur().anchor != before {
             self.open_quick(false, cx);
@@ -227,7 +236,9 @@ impl Main {
     pub(super) fn quick_key(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         if e.keystroke.modifiers.control {
             if e.keystroke.key == "c" {
-                self.copy_paths(&self.selection(), cx);
+                let rel = self.quick.item.as_ref().map(|i| i.rel.clone());
+                let rels = if rel == self.tabs.cur().anchor { self.selection() } else { rel.into_iter().collect() };
+                self.copy_paths(&rels, cx);
             }
             return;
         }
@@ -304,7 +315,13 @@ impl Main {
                     let rel = rel.clone();
                     d.child(button("fetch", "ダウンロードして表示").on_click(cx.listener(move |m, _, _, cx| {
                         m.outside.fetch(&rel);
-                        m.open_quick(false, cx);
+                        m.look_at(&rel, false, cx);
+                    })))
+                }).when(failed, |d| {
+                    let rel = rel.clone();
+                    d.child(button("open-with", "プログラムから開く").on_click(cx.listener(move |m, e: &ClickEvent, w, cx| {
+                        m.find_apps(&rel, cx);
+                        m.open_context(super::context::On::OpenWith, vec![rel.clone()], e.position(), w, cx);
                     })))
                 })
             }))
@@ -338,7 +355,12 @@ impl Main {
                 .justify_center()
                 .bg(rgba(0x00000099))
                 .occlude()
-                .on_mouse_down(MouseButton::Left, cx.listener(|m, _, _, cx| m.close_quick(cx)))
+                // The end of a hasty double click that has just opened it is not meant to close it.
+                .on_mouse_down(MouseButton::Left, cx.listener(|m, e: &MouseDownEvent, _, cx| {
+                    if e.click_count == 1 {
+                        m.close_quick(cx)
+                    }
+                }))
                 .child(panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())),
         )
         .into_any_element()

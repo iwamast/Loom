@@ -149,7 +149,7 @@ impl Main {
         div().id(id).flex_none().on_mouse_down(MouseButton::Left, cx.listener(move |m, e, w, cx| {
             cx.stop_propagation();
             w.focus(&m.focus, cx);
-            m.press_item(&r, e, cx)
+            m.press_item(&r, e, w, cx)
         }))
         .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
             cx.stop_propagation();

@@ -5,6 +5,7 @@ mod filter;
 mod icons;
 mod images;
 mod keys;
+mod launch;
 mod listing;
 mod menu;
 mod outside;

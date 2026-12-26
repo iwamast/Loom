@@ -17,6 +17,8 @@ pub(super) enum Dialog {
     Tool(editor::ToolForm),
     /// A favourite, or something on the shelf, whose file or folder is gone.
     Lost { link: Link, path: String },
+    /// Many files that would each start a program.
+    Many { rels: Vec<String> },
     /// Deleting a tab of the shelf with something on it.
     DropShelf { id: u64 },
     /// No name yet for what stands for the root in copied paths.
@@ -35,7 +37,7 @@ pub(super) enum Link {
 }
 
 /// The way out of every dialog that has only one.
-fn main_button(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn main_button(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
     let t = th();
     button(id, label).h(s(28.0)).px(s(14.0)).bg(rgb(t.selected)).border_color(rgb(t.accent)).text_color(rgb(t.strong))
 }
@@ -87,6 +89,7 @@ impl Main {
         }
         match (e.keystroke.key.as_str(), self.dialogs.front()) {
             ("enter", Some(Dialog::Lost { link, path })) => self.relocate(*link, path.clone(), window, cx),
+            ("enter", Some(Dialog::Many { .. })) if !e.is_held => self.open_many(window, cx),
             ("enter", Some(Dialog::DropShelf { id })) => self.drop_shelf_now(*id, window, cx),
             ("enter" | "escape", Some(Dialog::Variable { input, .. })) if input.read(cx).composing() => {}
             ("enter", Some(Dialog::Variable { .. })) => self.save_variable(window, cx),
@@ -151,6 +154,7 @@ impl Main {
             Dialog::Clash { clash, all, .. } => ("同じ名前のものがあります", 520.0, self.clash_body(clash, *all, cx)),
             Dialog::Failed { title, list } => ("できなかったものがあります", 620.0, self.failed_body(title, list, cx)),
             Dialog::Lost { link, path } => (if *link == Link::Favorite { "お気に入りの場所が見つかりません" } else { "シェルフの項目が見つかりません" }, 440.0, self.lost_body(*link, path, cx)),
+            Dialog::Many { rels } => ("まとめて開く", 440.0, self.many_body(rels, cx)),
             Dialog::DropShelf { id } => ("シェルフのタブを削除", 440.0, self.drop_shelf_body(*id, cx)),
             Dialog::Variable { input, error, .. } => ("変数つきパスの変数名", 560.0, self.variable_body(input, error.as_deref(), window, cx)),
             Dialog::Home { to, used, error } => ("個人データの保存先を変える", 600.0, self.home_body(to, *used, error.as_deref(), cx)),
