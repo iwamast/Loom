@@ -979,6 +979,7 @@ impl Main {
             "star" => self.toggle_folder_favorite(cx),
             "split-h" => self.split(false, cx),
             "split-v" => self.split(true, cx),
+            "apart" => self.apart(self.tabs.tab().id, cx),
             "close-pane" if self.tabs.tab().panes.len() > 1 => self.close_pane(cx),
             "other-pane" if self.tabs.tab().panes.len() > 1 => self.activate(1 - self.tabs.tab().at, cx),
             _ => {}

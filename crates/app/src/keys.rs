@@ -54,6 +54,7 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
     ("ペイン", &[
         c("split-h", "左右に分割", "Ctrl+Shift+H", true),
         c("split-v", "上下に分割", "Ctrl+Shift+J", true),
+        c("apart", "別々のタブに分ける", "", true),
         c("close-pane", "ペインを閉じる", "Ctrl+Shift+W", true),
         c("other-pane", "もう一方のペインへ", "F6", true),
     ]),

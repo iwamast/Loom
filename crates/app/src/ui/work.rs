@@ -196,6 +196,19 @@ impl Tabs {
         true
     }
 
+    /// The second pane goes into a tab of its own, right of this one. In front stays what was being worked in.
+    pub fn apart(&mut self, id: usize) -> bool {
+        let Some(i) = self.list.iter().position(|t| t.id == id && t.panes.len() > 1) else { return false };
+        let (t, front) = (&mut self.list[i], self.at);
+        let (v, second) = (t.panes.remove(1), t.at == 1);
+        (t.at, t.vertical, t.ratio) = (0, false, 0.5);
+        self.list.insert(i + 1, Tab { id: next_id(), panes: vec![v], at: 0, vertical: false, ratio: 0.5 });
+        if front > i || front == i && second {
+            self.at += 1;
+        }
+        true
+    }
+
     /// Another tab, and both of one pane.
     pub fn can_join(&self, id: usize) -> bool {
         id != self.tab().id && self.tab().panes.len() == 1 && self.list.iter().any(|t| t.id == id && t.panes.len() == 1)
@@ -285,6 +298,18 @@ mod tests {
 
     fn view(folder: &str) -> View {
         View::new(PanePref { folder: folder.into(), ..Default::default() })
+    }
+
+    #[test]
+    fn two_panes_become_two_tabs() {
+        let make = |at: usize, front: usize| {
+            let two = Tab { id: next_id(), panes: vec![view("a"), view("b")], at, vertical: true, ratio: 0.3 };
+            let mut t = Tabs { list: vec![Tab::new(PanePref::default()), two, Tab::new(PanePref::default())], at: front };
+            let id = t.list[1].id;
+            assert!(t.apart(id) && !t.apart(id));
+            (t.list.iter().map(|t| t.panes.iter().map(|v| v.p.folder.clone()).collect::<String>()).collect::<Vec<_>>().join(","), t.at)
+        };
+        assert_eq!([make(0, 1), make(1, 1), make(1, 0), make(0, 2)], [(",a,b,".into(), 1), (",a,b,".into(), 2), (",a,b,".into(), 0), (",a,b,".into(), 3)]);
     }
 
     #[test]

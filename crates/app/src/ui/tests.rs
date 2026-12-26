@@ -1019,6 +1019,37 @@ fn tabs_become_panes(cx: &mut TestAppContext) {
     u.drag(from, to, plain());
     u.drop(to);
     assert_eq!(state(&mut u), is(&["A|B", "A|"], 0, 1, true));
+    // And back: the first stays, the second is right of it, and what was worked in stays in front, with all it had.
+    u.main.update(u.cx, |m, cx| {
+        m.tabs.cur_mut().selected = ["B/c.txt".to_string()].into();
+        m.apart(m.tabs.tab().id, cx);
+    });
+    u.settle();
+    assert_eq!(state(&mut u), is(&["A", "B", "A|"], 1, 0, false));
+    assert_eq!(u.main.read_with(u.cx, |m, _| (m.tabs.cur().selected.len(), m.tabs.cur().items.len())), (1, 1));
+    // By a right click, on a tab behind; a tab of one pane has no such menu.
+    let at = tab(&mut u, 2);
+    let ids = u.right_click(at);
+    assert_eq!(ids, ["apart"]);
+    u.pick("apart");
+    u.settle();
+    assert_eq!(state(&mut u), is(&["A", "B", "A", ""], 1, 0, false));
+    // The empty part of the path, dragged to the tabs. Elsewhere, or with Esc, nothing happens.
+    u.keys("ctrl-shift-h");
+    let path = u.main.read_with(u.cx, |m, _| { let b = m.pane_at[1].get(); point(b.left() + px(200.0), b.top() - px(18.0)) });
+    let strip = tab(&mut u, 0);
+    for (to, esc) in [(path + point(px(0.0), px(200.0)), false), (strip, true)] {
+        u.drag(path, to, plain());
+        if esc {
+            u.keys("escape");
+        }
+        u.drop(to);
+        assert_eq!(state(&mut u).0, ["A", "B|B", "A", ""]);
+    }
+    u.drag(path, strip, plain());
+    assert!(u.main.read_with(u.cx, |m, _| m.tab_held.is_some()));
+    u.drop(strip);
+    assert_eq!(state(&mut u), is(&["A", "B", "B", "A", ""], 2, 0, false));
 }
 
 #[gpui::test]

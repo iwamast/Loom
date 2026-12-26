@@ -582,6 +582,7 @@ impl Main {
         }).collect();
         let path = div().flex_1().min_w_0().h(s(24.0)).flex().items_center().gap(s(3.0)).px(s(8.0)).rounded(s(t.r_button)).bg(rgb(t.field)).text_size(s(t.size_list))
             .child(div().flex_1().min_w_0().flex().items_center().gap(s(3.0)).overflow_hidden().children(crumbs))
+            .on_mouse_down(MouseButton::Left, cx.listener(|m, e: &MouseDownEvent, _, _| m.hold_pane(e.position)))
             .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| {
                 cx.stop_propagation();
                 m.open_context(On::Path, vec![], e.position, w, cx)

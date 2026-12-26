@@ -70,7 +70,7 @@ impl Remember {
 }
 
 /// Id, name, and whether it is in the bar below the files.
-pub const PARTS: [(&str, &str, bool); 12] = [
+pub const PARTS: [(&str, &str, bool); 13] = [
     ("back", "戻る", false),
     ("forward", "進む", false),
     ("up", "上へ", false),
@@ -80,6 +80,7 @@ pub const PARTS: [(&str, &str, bool); 12] = [
     ("sort", "並び順", false),
     ("split-h", "左右に分割", false),
     ("split-v", "上下に分割", false),
+    ("apart", "別々のタブに分ける", false),
     ("close", "ペインを閉じる", false),
     ("view", "表示の切り替え", true),
     ("size", "サムネイルのサイズ", true),
@@ -201,7 +202,7 @@ mod tests {
     fn bars_stay_whole() {
         let mut b: Bars = serde_json::from_str(r#"{"top":["filter","path","filter","view","new thing","back"],"bottom":[],"off":["path","size","up"]}"#).unwrap();
         b.tidy();
-        assert_eq!(b.top.join(" "), "filter path back forward star sort split-h split-v close");
+        assert_eq!(b.top.join(" "), "filter path back forward star sort split-h split-v apart close");
         assert_eq!((b.bottom.join(" "), b.off.join(" ")), ("view".into(), "size up".into()));
         let mut b = Bars::default();
         b.tidy();
@@ -213,7 +214,7 @@ mod tests {
         b.take("path");
         b.take("sort");
         b.take("sort");
-        assert_eq!((b.off.join(" "), b.top.len()), ("sort".into(), 9));
+        assert_eq!((b.off.join(" "), b.top.len()), ("sort".into(), 10));
         b.put("sort", 6);
         assert_eq!(b, Bars::default());
     }

@@ -45,6 +45,8 @@ pub(super) struct Held {
     moved: bool,
     /// Its place among the tabs before.
     place: usize,
+    /// Not the tab, but this pane of it.
+    pane: bool,
     /// It is over the pane, and would become a second one on this side.
     side: Option<Side>,
 }
@@ -251,10 +253,35 @@ impl Main {
         })
     }
 
+    fn pane_face(&self, v: &work::View) -> (String, Option<(&'static str, u32)>) {
+        (self.place_name(&v.p.folder), Some(("folder", self.tint(&v.p.folder))))
+    }
+
     fn hold_tab(&mut self, id: usize, from: Point<Pixels>) {
         let Some(place) = self.tabs.list.iter().position(|t| t.id == id) else { return };
         self.drag = Some(Drag::Tab);
-        self.tab_held = Some(Held { id, from, moved: false, place, side: None });
+        self.tab_held = Some(Held { id, from, moved: false, place, pane: false, side: None });
+    }
+
+    /// By the empty part of its path: over the tabs it can be let go to become one of them.
+    pub(super) fn hold_pane(&mut self, from: Point<Pixels>) {
+        // What is a folder there is dragged as such.
+        if self.tabs.tab().panes.len() > 1 && self.link_press.is_none() {
+            self.drag = Some(Drag::Tab);
+            self.tab_held = Some(Held { id: self.tabs.tab().id, from, moved: false, place: 0, pane: true, side: None });
+        }
+    }
+
+    pub(super) fn apart(&mut self, id: usize, cx: &mut Context<Self>) {
+        if !self.setup_front() && self.tabs.list.iter().any(|t| t.id == id && t.panes.len() > 1) {
+            self.change_tabs(|m| _ = m.tabs.apart(id), cx);
+        }
+    }
+
+    /// The whole row of the tabs, also where there are none.
+    fn strip_at(&self) -> Bounds<Pixels> {
+        let (b, p) = (self.tab_scroll.bounds(), self.panes_at.get());
+        Bounds::from_corners(point(p.left(), b.top() - s(4.0)), point(p.right(), b.bottom()))
     }
 
     /// Moves the held tab along with the mouse. Over the panes it can be let go to become one of them.
@@ -265,6 +292,9 @@ impl Main {
         }
         let (id, first, press) = (h.id, !h.moved, h.from);
         (h.moved, h.from) = (true, at);
+        if h.pane {
+            return cx.notify();
+        }
         let front = self.setup.as_ref().is_some_and(|x| x.front);
         let panes = self.panes_at.get();
         h.side = Side::of(panes, at).filter(|_| !front && self.tabs.can_join(id));
@@ -296,6 +326,12 @@ impl Main {
     pub(super) fn drop_tab(&mut self, cx: &mut Context<Self>) {
         let Some(h) = self.tab_held.take() else { return };
         cx.notify();
+        if h.pane {
+            if h.moved && self.strip_at().contains(&h.from) {
+                self.apart(h.id, cx);
+            }
+            return;
+        }
         if let Some(side) = h.side {
             let (vertical, first) = side.ways();
             return self.change_tabs(|m| _ = m.tabs.join(h.id, vertical, first), cx);
@@ -308,7 +344,7 @@ impl Main {
 
     /// Back to where it was.
     pub(super) fn give_up_tab(&mut self) {
-        let Some(h) = self.tab_held.take() else { return };
+        let Some(h) = self.tab_held.take().filter(|h| !h.pane) else { return };
         if let Some(i) = self.tabs.list.iter().position(|t| t.id == h.id) {
             self.tabs.order(i, h.place.min(self.tabs.list.len() - 1));
             self.slides.turn();
@@ -319,14 +355,14 @@ impl Main {
     pub(super) fn tab_signs(&self) -> Vec<AnyElement> {
         let Some(h) = self.tab_held.as_ref().filter(|h| h.moved) else { return vec![] };
         let (t, b) = (th(), self.panes_at.get());
-        let area = h.side.map(|x| {
-            let b = x.half(b);
+        let into = Some(self.strip_at()).filter(|b| h.pane && b.contains(&h.from));
+        let area = h.side.map(|x| x.half(b)).or(into).map(|b| {
             div().absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height).rounded(s(t.r_pane)).border_2().border_color(rgb(t.accent)).bg(rgba(t.accent << 8 | 0x47)).into_any_element()
         });
-        let below = h.from.y > self.tab_scroll.bounds().bottom() + s(8.0);
+        let below = h.pane || h.from.y > self.tab_scroll.bounds().bottom() + s(8.0);
         let name = below.then(|| {
-            let (name, pic) = self.tab_face(h.id);
-            let tag = div().flex().items_center().gap(s(5.0)).px(s(8.0)).py(s(4.0)).max_w(s(300.0)).rounded(s(t.r_button)).bg(rgb(t.tab)).border_1().border_color(rgb(if h.side.is_some() { t.accent } else { t.raised_edge })).shadow_md()
+            let (name, pic) = if h.pane { self.pane_face(self.tabs.cur()) } else { self.tab_face(h.id) };
+            let tag = div().flex().items_center().gap(s(5.0)).px(s(8.0)).py(s(4.0)).max_w(s(300.0)).rounded(s(t.r_button)).bg(rgb(t.tab)).border_1().border_color(rgb(if h.side.is_some() || into.is_some() { t.accent } else { t.raised_edge })).shadow_md()
                 .text_size(s(t.size_list)).text_color(rgb(t.strong)).children(pic.map(|p| icon(p.0, 14.0, p.1))).child(div().min_w_0().truncate().child(name));
             deferred(anchored().position(h.from + point(s(12.0), s(12.0))).snap_to_window_with_margin(px(4.0)).child(tag)).with_priority(3).into_any_element()
         });
@@ -395,6 +431,10 @@ impl Main {
                         .on_click(cx.listener(move |m, _, _, cx| m.close_one(id, cx))),
                 )
                 .on_mouse_down(MouseButton::Middle, self.middle(Middle::Tab(id), cx))
+                .when(tab.panes.len() > 1, |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    m.open_context(super::context::On::Tab, vec![id.to_string()], e.position, w, cx)
+                })))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.hold_tab(id, e.position)));
             self.slides.wrap(tab_key(id), Point::default(), tab)
         }).collect();

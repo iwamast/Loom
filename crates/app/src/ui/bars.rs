@@ -45,6 +45,7 @@ impl Main {
             "sort" => self.sort_menu(p, short, cx).into_any_element(),
             "split-h" => split(false, cx).into_any_element(),
             "split-v" => split(true, cx).into_any_element(),
+            "apart" if two => icon_button("apart", "apart", keys.hint("別々のタブに分ける", "apart"), false).on_click(cx.listener(|m, _, _, cx| m.apart(m.tabs.tab().id, cx))).into_any_element(),
             "close" if two => icon_button("close-pane", "close", keys.hint("このペインを閉じる", "close-pane"), false).on_click(cx.listener(|m, _, _, cx| m.close_pane(cx))).into_any_element(),
             _ => return None,
         })

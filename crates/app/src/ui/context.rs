@@ -50,6 +50,8 @@ pub(super) enum On {
     OpenWith,
     /// The heads of the list.
     Columns,
+    /// A browser tab of two panes.
+    Tab,
     Sort,
 }
 
@@ -229,6 +231,7 @@ impl Main {
             On::Tag => vec![row("tag-filter", "このタグで絞り込む", "", Some(v.filter.tags.contains(one))), row("tag-name", "名前を変更・統合…", rename.clone(), Some(false))],
             On::ShelfTab => [row("name", "名前を変更", rename.clone(), None), row("shelf-close", "閉じる（保存は残ります）", "中クリック", None), line()].into_iter()
                 .chain(self.part_rows()).chain([line(), row("shelf-new", "新しいシェルフを作る", "", None), line(), row("drop", "削除…", "", None)]).collect(),
+            On::Tab => vec![row("apart", "別々のタブに分ける", self.set.keys.of("apart").to_string(), None)],
             On::ShelfPart => self.part_rows(),
             On::Saved => {
                 let p = self.part();
@@ -537,6 +540,7 @@ impl Main {
             "drop" if c.on == On::Coll => self.delete_coll(&one, cx),
             "drop" => self.ask_drop_shelf(number, window, cx),
             "shelf-close" => self.close_shelf(self.part(), number, cx),
+            "apart" => self.apart(number as usize, cx),
             "shelf-split" => self.split_shelf(cx),
             "shelf-unsplit" => self.unsplit_shelf(cx),
             "shelf-left" | "shelf-right" => {
@@ -624,7 +628,7 @@ impl Main {
         let wide = match c.on {
             On::ShelfTab | On::ShelfPart | On::Saved => 270.0,
             On::Tag | On::Side | On::Color | On::Chip | On::Sort => 210.0,
-            On::Path => 240.0,
+            On::Path | On::Tab => 240.0,
             On::Offers => 330.0,
             _ => 310.0,
         };
