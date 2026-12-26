@@ -261,7 +261,8 @@ impl Main {
                 }
                 let (name, ask) = (tag.clone(), tag.clone());
                 row
-                    .when(here && self.side_at.as_ref() == Some(&self.side[i]), |d| d.border_1().border_color(rgb(t.focus)))
+                    .border_1()
+                    .border_color(if here && self.side_at.as_ref() == Some(&self.side[i]) { rgb(t.focus) } else { rgba(0) })
                     .cursor_pointer()
                     .tooltip(tip("クリックでこのタグの付いたものに絞り込み　F2 で名前を変更・統合"))
                     .child(icon("tag", 14.0, t.dim))
@@ -300,7 +301,7 @@ impl Main {
             // The favourites come right after their heading, the first row.
             if n == i - 1 { Some(mark.top_0()) } else if n == usize::MAX && last { Some(mark.bottom_0()) } else { None }
         });
-        let row = row.children(gap).when(on && here, |d| d.border_1().border_color(rgb(t.focus))).when(on && !here, |d| d.bg(rgb(t.raised)));
+        let row = row.children(gap).border_1().border_color(if on && here { rgb(t.focus) } else { rgba(0) }).when(on && !here, |d| d.bg(rgb(t.raised)));
         let label = self.marks.favorites().iter().find(|f| f.path == path).map_or(String::new(), |f| f.label().to_string());
         let e = self.entries.get(path);
         let lost = self.loaded && e.is_none();

@@ -193,7 +193,7 @@ impl Main {
         let (gone, find) = (path.to_string(), path.to_string());
         div().flex().flex_col()
             .child(div().flex().gap(s(8.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(div().flex_none().text_color(rgb(t.warn)).child("⚠")).child(div().min_w_0().child(format!("「{label}」が見つかりません"))))
-            .child("移動または削除された可能性があります。お気に入りの登録は残っています。")
+            .child("移動か削除された可能性があります。登録は残っています。")
             .child(div().px(s(10.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(t.field)).text_color(rgb(t.dim)).font(t.mono.clone()).text_size(s(t.size_small)).child(full))
             .child(div().flex().flex_wrap().justify_end().gap(s(6.0))
                 .child(button("lost-remove", "お気に入りから外す").h(s(28.0)).px(s(12.0)).on_click(cx.listener(move |m, _, w, cx| {

@@ -16,52 +16,48 @@ pub struct TreeRow {
 /// Direct children of `dir`, skipping over the contents of sub-folders.
 pub fn children<'a>(all: &'a Entries, dir: &str) -> Vec<&'a Entry> {
     let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
-    let mut from = Bound::Included(prefix.clone());
-    let mut out = vec![];
-    while let Some((rel, e)) = all.range::<String, _>((from.clone(), Bound::Unbounded)).next() {
+    let from = |b: String| all.range::<String, _>((Bound::Included(b), Bound::Unbounded));
+    let (mut rest, mut out) = (from(prefix.clone()), vec![]);
+    while let Some((rel, e)) = rest.next() {
         let Some(tail) = rel.strip_prefix(&prefix) else { break };
-        from = match tail.find('/') {
+        match tail.find('/') {
             // '0' is the character after '/': jumps past everything inside this sub-folder.
-            Some(i) => Bound::Included(format!("{prefix}{}0", &tail[..i])),
-            None => {
-                out.push(e);
-                Bound::Excluded(rel.clone())
-            }
-        };
+            Some(i) => rest = from(format!("{prefix}{}0", &tail[..i])),
+            None => out.push(e),
+        }
     }
     out
 }
 
 /// Case-insensitive, with numbers compared by value: `a2` before `a10`.
 pub fn natural(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    /// The number at the start without leading zeros, and what comes after it.
+    fn number(s: &str) -> (&str, &str) {
+        let (n, rest) = s.split_at(s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len()));
+        (n.trim_start_matches('0'), rest)
+    }
+    // Called hundreds of thousands of times to sort a large project: nothing is allocated.
+    let (mut x, mut y) = (a, b);
     loop {
-        match (x.peek().copied(), y.peek().copied()) {
-            (None, None) => return a.cmp(b),
-            (None, _) => return Ordering::Less,
-            (_, None) => return Ordering::Greater,
-            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let num = |it: &mut std::iter::Peekable<std::str::Chars>| {
-                    let mut s = String::new();
-                    while let Some(c) = it.next_if(char::is_ascii_digit) {
-                        s.push(c);
-                    }
-                    s.trim_start_matches('0').to_string()
-                };
-                let (m, n) = (num(&mut x), num(&mut y));
-                let o = m.len().cmp(&n.len()).then(m.cmp(&n));
-                if o != Ordering::Equal {
-                    return o;
-                }
+        let (Some(c), Some(d)) = (x.chars().next(), y.chars().next()) else {
+            return x.len().min(1).cmp(&y.len().min(1)).then(a.cmp(b));
+        };
+        let o = if c.is_ascii_digit() && d.is_ascii_digit() {
+            let ((m, after_m), (n, after_n)) = (number(x), number(y));
+            (x, y) = (after_m, after_n);
+            m.len().cmp(&n.len()).then_with(|| m.cmp(n))
+        } else {
+            (x, y) = (&x[c.len_utf8()..], &y[d.len_utf8()..]);
+            if c == d {
+                Ordering::Equal
+            } else if c.is_ascii() && d.is_ascii() {
+                c.to_ascii_lowercase().cmp(&d.to_ascii_lowercase())
+            } else {
+                c.to_lowercase().cmp(d.to_lowercase())
             }
-            (Some(c), Some(d)) => {
-                let o = c.to_lowercase().cmp(d.to_lowercase());
-                if o != Ordering::Equal {
-                    return o;
-                }
-                x.next();
-                y.next();
-            }
+        };
+        if o != Ordering::Equal {
+            return o;
         }
     }
 }
@@ -139,5 +135,8 @@ mod tests {
         assert_eq!(thousands(1234567), "1,234,567");
         assert_eq!(file_size(1536), "1.5 KB");
         assert_eq!(natural("T_07_a", "T_7_b"), Ordering::Less);
+        for (a, b, want) in [("a", "a1", Ordering::Less), ("a7", "a07", Ordering::Greater), ("A7", "a07", Ordering::Less), ("a", "a", Ordering::Equal), ("岩10", "岩9x", Ordering::Greater), ("Éa", "éb", Ordering::Less), ("a_", "a1", Ordering::Greater), ("0", "00", Ordering::Less)] {
+            assert_eq!((natural(a, b), natural(b, a)), (want, want.reverse()), "{a} {b}");
+        }
     }
 }
