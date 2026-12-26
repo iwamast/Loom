@@ -27,7 +27,7 @@ impl Main {
 
     /// Lists again when files got properties that the filter or the order depends on.
     pub(super) fn relist_soon(&mut self, cx: &mut Context<Self>) {
-        let needed = self.tabs.tab().panes.iter().any(|v| v.filter.by_meta() || matches!(v.p.sort, SortKey::Resolution | SortKey::Triangles));
+        let needed = self.tabs.tab().panes.iter().any(|v| v.filter.waits() || places::coll_of(&v.p.folder).is_some_and(|c| c.parse::<u64>().is_ok() && self.is_auto(c)) || matches!(v.p.sort, SortKey::Resolution | SortKey::Triangles));
         if !std::mem::take(&mut self.meta_changed) || !needed || self.relisting {
             return;
         }
@@ -92,10 +92,7 @@ impl Main {
 
     pub(super) fn search_box(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = th();
-        let folder = match self.tabs.cur().p.folder.rsplit('/').next() {
-            Some("") | None => self.open.as_ref().map_or("", |o| &o.project.name),
-            Some(f) => f,
-        };
+        let folder = self.place_name(&self.tabs.cur().p.folder);
         let hint = match self.tabs.cur().p.scope() {
             Scope::Folder => format!("{folder} を検索 (Ctrl+F)"),
             Scope::Below => format!("{folder} とサブフォルダを検索 (Ctrl+Shift+F)"),

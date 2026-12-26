@@ -1,6 +1,6 @@
 //! Tags and favourites: what can be done with them, and the tag part of the details panel.
 use super::frame::{band, button, icon_button, text, tip};
-use super::dialog::Dialog;
+use super::dialog::{Dialog, Link};
 use super::sidebar::SideRow;
 use super::*;
 
@@ -17,9 +17,13 @@ impl Main {
             Ok(true) => {
                 log(|| "marks saved".into());
                 self.build_side();
-                if self.tabs.tab().panes.iter().any(|v| !v.filter.tags.is_empty()) {
+                if self.tabs.tab().panes.iter().any(|v| !v.filter.tags.is_empty() || !v.filter.my.is_empty() || places::coll_of(&v.p.folder).is_some()) {
                     self.relist();
+                } else if !self.mine.list.is_empty() {
+                    self.tabs.views().for_each(|v| v.counted = None);
+                    (0..self.tabs.tab().panes.len()).for_each(|i| self.count_kinds(i));
                 }
+                self.count_soon(cx);
             }
             Ok(false) => {}
             Err(e) => self.error = Some(format!("{e:#}")),
@@ -52,8 +56,10 @@ impl Main {
     }
 
     pub(super) fn focus_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.cur().selected.is_empty() {
-            return;
+        let Some(first) = self.tabs.cur().selected.first() else { return };
+        if outside(first) {
+            self.note = Some("外部フォルダのファイルにはタグを付けられません".into());
+            return cx.notify();
         }
         self.layout.details_open = true;
         self.tag_input.update(cx, |s, cx| window.focus(&s.focus, cx));
@@ -85,13 +91,15 @@ impl Main {
         }
         match e.keystroke.key.as_str() {
             "enter" if naming => {
+                let to = self.naming_focus();
                 self.finish_naming(cx);
-                window.focus(&self.side_focus, cx);
+                window.focus(&to, cx);
             }
             "enter" => self.enter_tags(cx),
             "escape" if naming => {
+                let to = self.naming_focus();
                 self.naming = None;
-                window.focus(&self.side_focus, cx);
+                window.focus(&to, cx);
             }
             "escape" if !input.read(cx).text().is_empty() => input.update(cx, |s, cx| s.set_text("", cx)),
             "escape" => window.focus(&self.focus, cx),
@@ -111,9 +119,31 @@ impl Main {
         if of.is_empty() {
             of.extend(self.entries.get(&self.tabs.cur().p.folder).cloned());
         }
+        if of.is_empty() {
+            self.note = Some("お気に入りにできるのは、プロジェクトの中のファイルとフォルダだけです".into());
+            return cx.notify();
+        }
         let on = !of.iter().all(|e| self.marks.is_favorite(&e.rel));
         let r = self.marks.set_favorite(&of, on);
         self.marked(r, cx);
+    }
+
+    pub(super) fn add_favorite(&mut self, cx: &mut Context<Self>) {
+        let mut of = self.chosen();
+        if of.is_empty() {
+            of.extend(self.entries.get(&self.tabs.cur().p.folder).cloned());
+        }
+        if of.is_empty() {
+            self.note = Some("お気に入りに入れるファイルかフォルダを選んでください".into());
+            return cx.notify();
+        }
+        let r = self.marks.set_favorite(&of, true);
+        self.marked(r, cx);
+    }
+
+    /// Where the keyboard goes after a name was typed.
+    fn naming_focus(&self) -> FocusHandle {
+        if matches!(self.naming, Some(SideRow::ShelfTab(_) | SideRow::ShelfItem(..))) { &self.shelf.focus } else { &self.side_focus }.clone()
     }
 
     pub(super) fn toggle_folder_favorite(&mut self, cx: &mut Context<Self>) {
@@ -128,10 +158,19 @@ impl Main {
         let label = match &row {
             SideRow::Favorite(path) => self.marks.favorites().iter().find(|f| f.path == *path).map(|f| f.label().to_string()),
             SideRow::Tag(t) => Some(t.clone()),
+            SideRow::Coll(c) if c.parse::<u64>().is_ok() => Some(self.coll_name(c)).filter(|n| !n.is_empty()),
+            SideRow::ShelfTab(i) => self.shelves.tab(*i).map(|t| t.name.clone()),
+            SideRow::ShelfItem(i, p) => self.shelves.tab(*i).and_then(|t| t.items.iter().find(|x| x.place.path == *p)).map(|x| x.label().to_string()),
             _ => None,
         };
-        let Some(label) = label else { return };
-        self.side_at = Some(row.clone());
+        let Some(label) = label else {
+            if let SideRow::Coll(_) = row {
+                self.note = Some("最初からあるコレクションの名前は変えられません".into());
+                cx.notify();
+            }
+            return;
+        };
+        if matches!(row, SideRow::ShelfTab(_) | SideRow::ShelfItem(..)) { self.shelf.at = Some(row.clone()) } else { self.side_at = Some(row.clone()) }
         self.naming = Some(row);
         self.name_input.update(cx, |s, cx| {
             s.set_text(&label, cx);
@@ -153,6 +192,18 @@ impl Main {
                 cx.notify();
             }
             Some(SideRow::Tag(t)) => self.retag(&t, &name, false, cx),
+            Some(SideRow::Coll(c)) => {
+                let r = self.colls.edit(|x| x.rename(c.parse().ok()?, &name));
+                self.kept(r, cx);
+            }
+            Some(SideRow::ShelfTab(i)) => {
+                let r = self.shelves.edit(|x| x.rename_tab(i, &name));
+                self.kept(r, cx);
+            }
+            Some(SideRow::ShelfItem(i, p)) => {
+                let r = self.shelves.edit(|x| x.rename(i, &p, &name));
+                self.kept(r, cx);
+            }
             _ => cx.notify(),
         }
     }
@@ -165,52 +216,74 @@ impl Main {
         self.marked(r, cx);
     }
 
-    /// Lets the user show where a favourite is now.
-    pub(super) fn find_favorite(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        let file = self.marks.favorites().iter().any(|f| f.path == path && f.is_file());
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: file, directories: !file, multiple: false, prompt: Some("お気に入りの新しい場所を選ぶ".into()) });
+    /// Lets the user show where a favourite or something on the shelf is now.
+    pub(super) fn find_lost(&mut self, link: Link, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        let file = match link {
+            Link::Favorite => self.marks.favorites().iter().any(|f| f.path == path && f.is_file()),
+            Link::Shelf(t) => self.shelves.tab(t).is_some_and(|t| t.items.iter().any(|i| i.place.path == path && i.place.is_file())),
+        };
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: file, directories: !file, multiple: false, prompt: Some("新しい場所を選ぶ".into()) });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(p))) = rx.await {
                 if let Some(p) = p.into_iter().next() {
-                    let _ = this.update_in(cx, |m, _, cx| m.repoint(&path, &p, cx));
+                    let _ = this.update_in(cx, |m, _, cx| m.repoint(link, &path, &p, cx));
                 }
             }
         })
         .detach();
     }
 
-    pub(super) fn repoint(&mut self, path: &str, to: &std::path::Path, cx: &mut Context<Self>) {
+    pub(super) fn repoint(&mut self, link: Link, path: &str, to: &std::path::Path, cx: &mut Context<Self>) {
         let rel = self.open.as_ref().and_then(|o| files::relative(&o.project.root, to));
         let entry = rel.and_then(|r| self.entries.get(&r).or_else(|| self.entries.values().find(|e| e.rel.to_lowercase() == r.to_lowercase())).cloned());
         let Some(e) = entry else {
-            self.error = Some("お気に入りにできるのは、開いているプロジェクトの中のものだけです".into());
+            self.error = Some("指定できるのは、開いているプロジェクトの中のものだけです".into());
             return cx.notify();
         };
-        let r = self.marks.repoint_favorite(path, &e);
-        if r.is_ok() {
-            self.side_at = Some(SideRow::Favorite(e.rel));
+        match link {
+            Link::Favorite => {
+                let r = self.marks.repoint_favorite(path, &e);
+                if r.is_ok() {
+                    self.side_at = Some(SideRow::Favorite(e.rel));
+                }
+                self.marked(r, cx);
+            }
+            Link::Shelf(t) => {
+                let r = self.shelves.edit(|x| x.repoint(t, path, &e));
+                if self.kept(r, cx).is_some() {
+                    self.shelf.at = Some(SideRow::ShelfItem(t, e.rel));
+                } else if self.error.is_none() {
+                    self.note = Some("このシェルフにもうあります".into());
+                }
+            }
         }
-        self.marked(r, cx);
     }
 
     pub(super) fn open_favorite(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.side_at = Some(SideRow::Favorite(path.clone()));
+        self.open_link(Link::Favorite, path, window, cx);
+    }
+
+    /// A folder is opened, a file is shown where it lies.
+    pub(super) fn open_link(&mut self, link: Link, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = Menu::None;
         window.focus(&self.focus, cx);
         match self.entries.get(&path).map(|e| e.kind) {
-            Some(Kind::Dir) => {
-                self.clear_filter(cx);
-                self.go(path.clone(), cx);
-            }
-            Some(_) => self.show_in_folder(path.clone(), window, cx),
-            None if self.loaded => self.show_dialog(Dialog::Lost { path: path.clone() }, window, cx),
+            Some(Kind::Dir) => self.open_place(path, cx),
+            Some(_) => self.show_in_folder(path, window, cx),
+            None if self.loaded => self.show_dialog(Dialog::Lost { link, path }, window, cx),
             None => {}
         }
-        self.side_at = Some(SideRow::Favorite(path));
         cx.notify();
     }
 
     /// Favourite button, tags of the selection, and a box to add more.
     pub(super) fn tag_panel(&mut self, cx: &mut Context<Self>) -> Div {
+        if self.tabs.cur().selected.iter().any(|r| outside(r)) {
+            return div().flex_none().child(band("タグ").mx(s(6.0)).px(s(12.0))).child(
+                div().px(s(12.0)).pt(s(8.0)).text_color(rgb(th().dim)).text_size(s(th().size_small)).child("外部フォルダのファイルには、タグ・お気に入り・シェルフ・コレクションは使えません（プロジェクトに入れると使えます）"),
+            );
+        }
         let sel: Vec<String> = self.tabs.cur().selected.iter().filter(|r| self.entries.contains_key(*r)).cloned().collect();
         let mut have: std::collections::BTreeMap<String, usize> = Default::default();
         for t in sel.iter().flat_map(|r| self.marks.tags(r)) {
@@ -253,10 +326,11 @@ impl Main {
     }
 
     /// Small signs in the corner of a tile.
-    pub(super) fn badges(&self, rel: &str) -> Option<Div> {
-        let (star, tag) = (self.marks.is_favorite(rel), self.marks.tags(rel).next().is_some());
-        (star || tag).then(|| {
+    pub(super) fn badges(&self, e: &Entry) -> Option<Div> {
+        let (star, tag) = (self.marks.is_favorite(&e.rel), self.marks.tags(&e.rel).next().is_some());
+        (star || tag || e.online).then(|| {
             div().absolute().top(s(4.0)).right(s(4.0)).flex().items_center().gap(s(3.0)).px(s(3.0)).h(s(16.0)).rounded(s(3.0)).bg(rgba(0x000000a0))
+                .when(e.online, |d| d.child(icon("cloud", 11.0, th().item)))
                 .when(tag, |d| d.child(icon("tag", 10.0, th().item)))
                 .when(star, |d| d.child(icon("star-on", 10.0, th().warn)))
         })
@@ -270,21 +344,27 @@ impl Main {
         }
     }
 
-    /// Keeps tags, favourites and the open folder on things that were moved or renamed.
+    /// Keeps tags, favourites, lists and the open folder on things that were moved or renamed.
     pub(super) fn follow(&mut self, moved: &[(String, String)], fresh: &[Entry]) {
         let t = std::time::Instant::now();
-        match self.marks.follow(moved, fresh, &self.entries) {
-            Ok(true) => log(|| format!("marks followed in {:.0} ms", t.elapsed().as_secs_f64() * 1e3)),
-            Ok(false) => {}
-            Err(e) => self.error = Some(format!("{e:#}")),
+        let trail = Trail::new(moved, fresh, &self.entries);
+        for r in [self.marks.follow(&trail), self.shelves.follow(&trail), self.colls.follow(&trail), self.folders.follow(&trail)] {
+            match r {
+                Ok(true) => log(|| format!("marks followed in {:.0} ms", t.elapsed().as_secs_f64() * 1e3)),
+                Ok(false) => {}
+                Err(e) => self.error = Some(format!("{e:#}")),
+            }
         }
         let all = &self.entries;
-        self.tabs.follow(moved, |r| r.is_empty() || all.contains_key(r));
+        self.tabs.follow(moved, |r| r.is_empty() || all.contains_key(r) || outside(r) || places::coll_of(r).is_some());
         for (a, b) in moved {
             if self.expanded.remove(a) {
                 self.expanded.insert(b.clone());
             }
             if let Some(SideRow::Favorite(p)) = self.side_at.as_mut().filter(|r| **r == SideRow::Favorite(a.clone())) {
+                *p = b.clone();
+            }
+            if let Some(SideRow::ShelfItem(_, p)) = self.shelf.at.as_mut().filter(|r| matches!(r, SideRow::ShelfItem(_, p) if p == a)) {
                 *p = b.clone();
             }
         }

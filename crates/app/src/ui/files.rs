@@ -2,7 +2,7 @@
 use super::dialog::Dialog;
 use super::sidebar::SideRow;
 use super::*;
-use clio_catalog::Done;
+use clio_catalog::{Collection, Done, MyFilter, Place, ShelfItem, ShelfTab};
 use clio_files::{Answer, Choice, Clash, Host, Outcome, Step, archive};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -126,9 +126,19 @@ pub(super) struct Job {
     cut: Option<u32>,
 }
 
-enum Act {
+pub(super) enum Act {
     Files(Vec<Step>),
     Tag(clio_catalog::Retag),
+    Kept(Back),
+}
+
+/// Taken out of a list, with what is needed to put it back.
+pub(super) enum Back {
+    Coll { id: u64, items: Vec<(usize, Place)> },
+    Whole { at: usize, coll: Collection },
+    Shelf { tab: u64, at: usize, item: ShelfItem },
+    ShelfTab { at: usize, tab: ShelfTab },
+    Filter { at: usize, filter: MyFilter },
 }
 
 struct Undo {
@@ -233,8 +243,10 @@ impl Main {
     pub(super) fn take_notes(&mut self) {
         let v = std::mem::take(&mut *self.files.notes.lock().unwrap());
         if !v.is_empty() {
-            if let Err(e) = self.marks.apply(&v) {
-                self.error = Some(format!("{e:#}"));
+            for r in [self.marks.apply(&v), self.shelves.apply(&v), self.colls.apply(&v), self.folders.apply(&v)] {
+                if let Err(e) = r {
+                    self.error = Some(format!("{e:#}"));
+                }
             }
         }
     }
@@ -245,6 +257,10 @@ impl Main {
         log(|| format!("{} ended in {:.0} ms: {} steps, {} failed", j.title, j.since.elapsed().as_secs_f64() * 1e3, o.steps.len(), o.failed.len()));
         self.take_notes();
         self.build_side();
+        self.count_soon(cx);
+        if let Some(o) = &self.open {
+            self.outside.refresh(|r| o.project.abs(r));
+        }
         let verb = match j.what {
             What::New => String::new(),
             What::Undo => "元に戻す: ".into(),
@@ -279,7 +295,7 @@ impl Main {
             _ => None,
         };
         if let Some(op) = &self.open {
-            let rels: HashSet<String> = o.made.iter().filter_map(|p| relative(&op.project.root, p)).collect();
+            let rels: HashSet<String> = o.made.iter().map(|p| op.project.rel(p)).filter(|r| !r.is_empty()).collect();
             if !rels.is_empty() {
                 self.files.pick = Some(Pick { view: j.view, rels, until: Instant::now() + Duration::from_secs(5), name_it: j.name_it });
                 self.settle(window, cx);
@@ -363,7 +379,77 @@ impl Main {
             Act::Files(steps) => self.start(&u.title, if redo { What::Redo } else { What::Undo }, cx, move |h, _| clio_files::undo(&steps, h)).tried = u.tried,
             Act::Tag(r) if redo => self.retag(&r.from, &r.to, true, cx),
             Act::Tag(r) => self.untag(u.title, r, cx),
+            Act::Kept(b) => self.give_back(u.title, b, redo, cx),
         }
+    }
+
+    pub(super) fn push_undo(&mut self, title: String, act: Act) {
+        self.files.undo.push(Undo { title, act, tried: false });
+        if self.files.undo.len() > UNDOS {
+            self.files.undo.remove(0);
+        }
+        self.files.redo.clear();
+    }
+
+    /// Puts back what was taken out of a list, or with `redo` takes it out again.
+    fn give_back(&mut self, title: String, mut b: Back, redo: bool, cx: &mut Context<Self>) {
+        let r = match &mut b {
+            Back::Coll { id, items } if redo => {
+                let gone: HashSet<&str> = items.iter().map(|x| x.1.path.as_str()).collect();
+                self.colls.edit(|c| c.remove(*id, |p| gone.contains(p)).map(drop))
+            }
+            Back::Coll { id, items } => self.colls.edit(|c| c.put_back(*id, items)),
+            Back::Whole { coll, .. } if redo => self.colls.edit(|c| c.delete(coll.id).map(drop)),
+            Back::Whole { at, coll } => self.colls.edit(|c| {
+                // Its number may have been given to a newer one.
+                if c.get(coll.id).is_some() {
+                    coll.id = c.list.iter().map(|x| x.id).max()? + 1;
+                }
+                c.list.insert((*at).min(c.list.len()), coll.clone());
+                Some(())
+            }),
+            Back::Shelf { tab, item, .. } if redo => self.shelves.edit(|x| x.remove(*tab, &item.place.path).map(drop)),
+            Back::Shelf { tab, at, item } => self.shelves.edit(|x| x.put_back(*tab, *at, item.clone())),
+            Back::ShelfTab { tab, .. } if redo => self.shelves.edit(|x| {
+                let i = x.tabs.iter().position(|t| t.id == tab.id)?;
+                x.tabs.remove(i);
+                Some(())
+            }),
+            Back::ShelfTab { at, tab } => self.shelves.edit(|x| {
+                if x.tab(tab.id).is_some() {
+                    tab.id = x.tabs.iter().map(|t| t.id).max()? + 1;
+                }
+                x.tabs.insert((*at).min(x.tabs.len()), tab.clone());
+                Some(())
+            }),
+            Back::Filter { filter, .. } if redo => self.mine.edit(|m| {
+                let i = m.list.iter().position(|f| f.id == filter.id)?;
+                m.list.remove(i);
+                Some(())
+            }),
+            Back::Filter { at, filter } => self.mine.edit(|m| {
+                m.list.insert((*at).min(m.list.len()), filter.clone());
+                Some(())
+            }),
+        };
+        if let (Back::Filter { filter, .. }, true) = (&b, redo) {
+            let id = filter.id;
+            self.tabs.views().for_each(|v| v.filter.my.retain(|f| f.id != id));
+        }
+        let failed = r.is_err();
+        let done = self.kept(r, cx).is_some();
+        if done {
+            self.note = Some(format!("{}: {title}が終わりました", if redo { "やり直し" } else { "元に戻す" }));
+            let u = Undo { title, act: Act::Kept(b), tried: false };
+            if redo { self.files.undo.push(u) } else { self.files.redo.push(u) }
+        } else if failed {
+            let u = Undo { title, act: Act::Kept(b), tried: false };
+            if redo { self.files.redo.push(u) } else { self.files.undo.push(u) }
+        } else {
+            self.note = Some(format!("{title}は、いまの状態ではもう変わりません"));
+        }
+        self.relist();
+        self.colls_changed(cx);
     }
 
     /// Renames a tag everywhere, or merges it into another one.
@@ -466,7 +552,20 @@ impl Main {
         }
     }
 
+    /// In a collection there is no folder that new files could go into.
+    fn no_folder(&mut self, to: &str, cx: &mut Context<Self>) -> bool {
+        let no = places::coll_of(to).is_some();
+        if no {
+            self.note = Some("コレクションの中には、貼り付けやフォルダの作成はできません（追加はドラッグか右クリックから）".into());
+            cx.notify();
+        }
+        no
+    }
+
     pub(super) fn paste(&mut self, to: &str, cx: &mut Context<Self>) {
+        if self.no_folder(to, cx) {
+            return;
+        }
         match clip::get(self.hwnd) {
             Ok(Some((v, cut))) => {
                 let n = clip::number();
@@ -489,6 +588,9 @@ impl Main {
     }
 
     pub(super) fn new_folder(&mut self, parent: &str, cx: &mut Context<Self>) {
+        if self.no_folder(parent, cx) {
+            return;
+        }
         let Some(p) = self.paths(&[parent.to_string()]).pop() else { return };
         let here = self.tabs.cur().p.folder == parent;
         self.start("フォルダの作成", What::New, cx, move |h, _| clio_files::new_folder(&p, h)).name_it = here;
@@ -508,7 +610,7 @@ impl Main {
     // ---- renaming in place ----
 
     pub(super) fn start_rename(&mut self, view: usize, rel: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = self.entries.get(&rel) else { return };
+        let Some(e) = self.entry(&rel) else { return };
         let name = e.name().to_string();
         let stem = if e.kind == Kind::Dir { name.len() } else { name.rfind('.').filter(|i| *i > 0).unwrap_or(name.len()) };
         self.files.renaming = Some((view, rel));

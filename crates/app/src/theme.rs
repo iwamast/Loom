@@ -17,6 +17,9 @@ pub struct Theme {
     pub field: u32,
     pub raised: u32,
     pub raised_edge: u32,
+    /// The shelf, and the strip of its tabs.
+    pub shelf: u32,
+    pub shelf_tabs: u32,
     pub hover: u32,
     pub thumb: u32,
     pub preview: u32,
@@ -76,7 +79,7 @@ impl Theme {
         Self {
             window: 0x0f0f0f, title: 0x151515, edge: 0x0a0a0a, side: 0x1a1a1a, center: 0x141414,
             pane: 0x1e1e1e, pane_edge: 0x2a2a2a, band: 0x242424, field: 0x161616,
-            raised: 0x2a2a2a, raised_edge: 0x383838, hover: 0x383838, thumb: 0x2e2e2e, preview: 0x232323,
+            raised: 0x2a2a2a, raised_edge: 0x383838, shelf: 0x1f1f1f, shelf_tabs: 0x171717, hover: 0x383838, thumb: 0x2e2e2e, preview: 0x232323,
             popup: 0x262626, popup_edge: 0x4a4a4a, picked: 0x3f3f3f, key: 0x333333, pill: 0x303030, pill_edge: 0x484848,
             text: 0xd0d0d0, item: 0xe0e0e0, strong: 0xececec, dim: 0x9a9a9a, faint: 0x909090, heading: 0xc2b291,
             accent: 0x5f7ea3, on_accent: 0x0b0b0b, selected: 0x2d3f55, focus: 0x8ab4f0, warn: 0xe0b050,

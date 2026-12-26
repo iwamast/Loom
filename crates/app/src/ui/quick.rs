@@ -19,6 +19,8 @@ enum Load {
     Waiting,
     Done(Info),
     Failed(String),
+    /// Looking at it would download it: that is for the user to say.
+    Online,
 }
 
 struct Item {
@@ -127,7 +129,7 @@ impl Main {
 
     /// Shows the current item. `keep` leaves the camera as it is.
     pub(super) fn open_quick(&mut self, keep: bool, cx: &mut Context<Self>) {
-        let Some(e) = self.tabs.cur().anchor.as_ref().and_then(|a| self.entries.get(a)).filter(|e| e.kind != Kind::Dir).cloned() else { return };
+        let Some(e) = self.tabs.cur().anchor.as_ref().and_then(|a| self.entry(a)).filter(|e| e.kind != Kind::Dir).cloned() else { return };
         let Some(path) = self.open.as_ref().map(|o| o.project.abs(&e.rel)) else { return };
         self.menu = Menu::None;
         self.quick.seq += 1;
@@ -137,6 +139,10 @@ impl Main {
         let mut load = Load::Waiting;
         if !matches!(e.kind, Kind::Image | Kind::Mesh) {
             load = Load::Failed(format!("{} の中身の表示にはまだ対応していません", e.ext().to_uppercase()));
+            self.quick.show(false);
+            self.quick.send(&Cmd::Close);
+        } else if e.online {
+            load = Load::Online;
             self.quick.show(false);
             self.quick.send(&Cmd::Close);
         } else if let Err(e) = self.start_viewer(cx) {
@@ -182,7 +188,7 @@ impl Main {
     /// Follows changes on disk: reloads the file when it was saved, closes when it is gone.
     pub(super) fn sync_quick(&mut self, cx: &mut Context<Self>) {
         let Some(i) = &self.quick.item else { return };
-        match self.entries.get(&i.rel) {
+        match self.entry(&i.rel) {
             None => self.close_quick(cx),
             Some(e) if e.key != i.key => {
                 self.tabs.cur_mut().anchor = Some(i.rel.clone());
@@ -241,10 +247,12 @@ impl Main {
             Load::Waiting => (i.rel.clone(), Some(("読み込み中…".to_string(), false)), None),
             Load::Done(info) => (i.rel.clone(), None, Some(info.clone())),
             Load::Failed(e) => (i.rel.clone(), Some((e.clone(), true)), None),
+            Load::Online => (i.rel.clone(), Some(("オンラインのみのファイルかもしれません。表示するとダウンロードします".to_string(), false)), None),
         }) else {
             return div().into_any_element();
         };
-        let Some(entry) = self.entries.get(&rel).cloned() else { return div().into_any_element() };
+        let online = matches!(self.quick.item.as_ref().map(|i| &i.load), Some(Load::Online));
+        let Some(entry) = self.entry(&rel).cloned() else { return div().into_any_element() };
         let failed = matches!(&message, Some((_, true)));
         // Stand-in until the viewer has drawn the real thing on top.
         let t = th();
@@ -277,7 +285,13 @@ impl Main {
             }))
             .children(message.map(|(m, bad)| {
                 let label = div().px(s(12.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(th().band)).text_color(rgb(if bad { th().warn } else { th().dim })).child(m);
-                div().absolute().size_full().flex().items_end().justify_center().pb(s(24.0)).child(label)
+                div().absolute().size_full().flex().items_end().justify_center().pb(s(24.0)).flex_col().items_center().justify_end().gap(s(8.0)).child(label).when(online, |d| {
+                    let rel = rel.clone();
+                    d.child(button("fetch", "ダウンロードして表示").on_click(cx.listener(move |m, _, _, cx| {
+                        m.outside.fetch(&rel);
+                        m.open_quick(false, cx);
+                    })))
+                })
             }))
             .child(place.absolute().size_full());
         // Inset, so that the square viewer window leaves the panel's round corners alone.

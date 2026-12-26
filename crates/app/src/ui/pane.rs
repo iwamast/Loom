@@ -1,6 +1,7 @@
 //! The file pane: toolbar, filters, tiles or list, and the bar below.
 use super::details::kind_name;
 use super::context::On;
+use super::places::{coll_of, shades};
 use super::frame::{Drag, button, icon_button, text, tip};
 use super::*;
 use clio_catalog::SortKey;
@@ -35,7 +36,8 @@ fn summary(e: &Entry) -> String {
 
 /// The folder a file is in. Of long paths the end is shown, where they differ most.
 fn place(rel: &str) -> Div {
-    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(format!("/{}", rel.rsplit_once('/').map_or("", |(d, _)| d)))
+    let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
+    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(if outside(rel) { dir.replace('/', "\\") } else { format!("/{dir}") })
 }
 
 /// Columns of the list that there is room for.
@@ -48,9 +50,8 @@ struct Fit {
 }
 
 /// The picture of a folder, `w` pixels wide.
-fn folder(w: f32) -> Div {
-    let t = th();
-    let [a, b, c, d] = t.folder;
+fn folder(w: f32, colors: [u32; 4]) -> Div {
+    let [a, b, c, d] = colors;
     let r = px(w * 0.05);
     div().w(px(w)).h(px(w * 0.74)).relative()
         .child(div().absolute().top_0().left(px(w * 0.02)).w(px(w * 0.42)).h(px(w * 0.2)).rounded_t(r).bg(shade(c, d)))
@@ -85,7 +86,7 @@ impl Main {
         let small = size < 40.0;
         let center = div().size_full().flex().items_center().justify_center();
         if e.kind == Kind::Dir {
-            return if small { center.child(icon("folder", 15.0, t.folder[0])) } else { center.child(folder((size * 0.78).min(220.0))) }.into_any_element();
+            return if small { center.child(icon("folder", 15.0, self.tint(&e.rel))) } else { center.child(folder((size * 0.78).min(220.0), self.folders.color(&e.rel).map_or(t.folder, shades))) }.into_any_element();
         }
         let (label, color) = match e.thumb {
             ThumbState::Failed => ("!".to_string(), t.warn),
@@ -128,9 +129,11 @@ impl Main {
         let asks = std::mem::take(&mut self.asks);
         let Some(o) = &self.open else { return };
         let (mut near, mut far, mut seen, mut missing) = (vec![], vec![], vec![], 0);
-        let want = |e: &Entry, big| Want { id: (e.key, big), path: o.project.thumb_path(e.key), rel: e.rel.clone() };
+        // Pictures of folders outside are made for what is on screen only.
+        let mut away: Vec<&Entry> = vec![];
+        let want = |e: &Entry, big| Want { id: (e.key, big), path: o.project.thumb_of(e), rel: e.rel.clone() };
         // The details panel shows its own, larger picture.
-        if let Some(e) = self.tabs.cur().anchor.as_ref().filter(|_| self.layout.details_open).and_then(|a| self.entries.get(a)) {
+        if let Some(e) = self.tabs.cur().anchor.as_ref().filter(|_| self.layout.details_open).and_then(|a| self.entry(a)) {
             if e.thumb == ThumbState::Ready {
                 near.push(want(e, true));
             }
@@ -140,30 +143,41 @@ impl Main {
             let (n, len) = (v.items.len(), vis.len());
             let vis = vis.start.min(n)..vis.end.min(n);
             seen.extend_from_slice(&v.items[vis.clone()]);
-            for e in v.items[vis.clone()].iter().filter_map(|r| self.entries.get(r)) {
+            for e in v.items[vis.clone()].iter().filter_map(|r| self.entry(r)) {
                 if e.thumb == ThumbState::Pending {
                     missing += 1;
+                    if outside(&e.rel) {
+                        away.push(e);
+                    }
                 } else if e.thumb == ThumbState::Ready && !self.images.has((e.key, big)) {
                     missing += 1;
                     near.push(want(e, big));
                 }
             }
             for i in (vis.end..(vis.end + len).min(n)).chain(vis.start.saturating_sub(len)..vis.start) {
-                if let Some(e) = self.entries.get(&v.items[i]).filter(|e| e.thumb == ThumbState::Ready) {
+                if let Some(e) = self.entry(&v.items[i]).filter(|e| e.thumb == ThumbState::Ready) {
                     far.push(want(e, big));
                 }
             }
+        }
+        for e in self.shelf_files() {
+            if e.thumb == ThumbState::Pending {
+                seen.push(e.rel.clone());
+            } else if e.thumb == ThumbState::Ready && !self.images.has((e.key, false)) {
+                near.push(want(e, false));
+            }
+        }
+        let sent = (seen, away.iter().map(|e| (e.rel.clone(), e.key)).collect::<Vec<_>>());
+        let n = sent.0.len();
+        if self.sent_visible != sent {
+            o.engine.set_visible(sent.0.clone(), away.into_iter().cloned().collect());
+            self.sent_visible = sent;
         }
         near.append(&mut far);
         self.images.frame(near, window);
         if missing == 0 && self.loaded && !self.ready_logged {
             self.ready_logged = true;
-            let n = seen.len();
             window.on_next_frame(move |_, _| log(|| format!("ready: {n} items on screen")));
-        }
-        if self.sent_visible != seen {
-            o.engine.set_visible(seen.clone());
-            self.sent_visible = seen;
         }
     }
 
@@ -179,7 +193,7 @@ impl Main {
         rows.map(|r| {
             let mut row = div().flex().h(s(w + label_h + GAP)).pl(s(PAD)).pt(s(GAP)).gap(s(GAP));
             for i in r * cols..((r + 1) * cols).min(n) {
-                let Some(e) = self.entries.get(&self.tabs.pane(p).items[i]).cloned() else { continue };
+                let Some(e) = self.entry(&self.tabs.pane(p).items[i]).cloned() else { continue };
                 let (dir, on) = (e.kind == Kind::Dir, self.tabs.pane(p).selected.contains(&e.rel));
                 let pic = self.picture(&e, px_side, scale);
                 let more = if dir { String::new() } else { [e.ext().to_uppercase(), summary(&e)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ") };
@@ -203,7 +217,7 @@ impl Main {
                         .child(div().size(s(side)).when(!dir, |d| d.bg(rgb(t.thumb))).child(pic))
                         .when(!dir, |d| d.child(div().h(s(3.0)).w_full().bg(rgb(kind_color(&e)))))
                         .child(label)
-                        .children(self.badges(&e.rel)),
+                        .children(self.badges(&e)),
                 );
             }
             row
@@ -259,7 +273,7 @@ impl Main {
         self.asks[p] = Some((rows.clone(), f32::from(s(icon_size))));
         let (scale, fit, flat) = (window.scale_factor(), self.columns_that_fit(p, window), self.tabs.pane(p).flat());
         rows.filter_map(|i| {
-            let e = self.entries.get(&self.tabs.pane(p).items[i]).cloned()?;
+            let e = self.entry(&self.tabs.pane(p).items[i]).cloned()?;
             let (dir, on) = (e.kind == Kind::Dir, self.tabs.pane(p).selected.contains(&e.rel));
             let pic = self.picture(&e, f32::from(s(icon_size)), scale);
             let (size, time) = if dir { Default::default() } else { (listing::file_size(e.size), local_time(e.mtime)) };
@@ -282,7 +296,8 @@ impl Main {
                         div().flex_1().min_w_0().flex().items_center().gap(s(8.0)).child(div().flex_none().size(s(icon_size)).child(pic))
                             .child(self.rename_box(self.tabs.pane(p).id, &e.rel).unwrap_or_else(|| text(e.name().to_string()).min_w_0()))
                             .when(flat && !fit.place, |d| d.child(place(&e.rel).flex_1().text_size(s(t.size_small)).text_color(rgb(t.faint))))
-                            .when(self.marks.is_favorite(&e.rel), |d| d.child(icon("star-on", 11.0, t.warn))),
+                            .when(self.marks.is_favorite(&e.rel), |d| d.child(icon("star-on", 11.0, t.warn)))
+                            .when(e.online, |d| d.child(icon("cloud", 12.0, t.dim))),
                     )
                     .when(fit.place, |d| d.child(place(&e.rel).w(s(132.0)).flex_none().text_color(rgb(t.dim))))
                     .when(fit.tags, |d| d.child(dim(self.marks.tags(&e.rel).collect::<Vec<_>>().join(", "), 110.0)))
@@ -315,10 +330,15 @@ impl Main {
             let hint = match (self.loaded, self.tabs.pane(i).filter.active()) {
                 (false, _) => "読み込み中…",
                 (true, true) => "条件に合うファイルがありません",
-                (true, false) => "このフォルダは空です",
+                (true, false) => match coll_of(&folder) {
+                    Some(c) if self.is_auto(c) => "いま、条件に合うファイルはありません",
+                    Some(_) => "まだ何も入っていません。ファイルをドラッグするか、右クリックの「コレクションに追加…」で入れられます",
+                    None => "このフォルダは空です",
+                },
             };
+            let (hint, again) = self.outside_hint(i, cx).unwrap_or((hint.into(), None));
             let clear = self.tabs.pane(i).filter.active().then(|| button("clear2", "条件をクリア").on_click(cx.listener(|m, _, _, cx| m.clear_filter(cx))));
-            files.flex().flex_col().gap(s(12.0)).items_center().justify_center().text_color(rgb(t.dim)).child(hint).children(clear)
+            files.flex().flex_col().gap(s(12.0)).items_center().justify_center().text_color(rgb(t.dim)).child(div().px(s(16.0)).text_center().child(hint)).children(again).children(clear)
         } else {
             match self.tabs.pane(i).p.view {
                 ViewMode::Tile => {
@@ -338,7 +358,7 @@ impl Main {
             m.tabs.cur_mut().selected.clear();
             m.open_context(On::Blank, vec![], e.position, w, cx);
         }));
-        pane.child(self.toolbar(i, w, cx)).children(self.tabs.pane(i).filters_open.then(|| self.filter_bar(i, cx))).child(files).child(self.bottom_bar(i, w, cx))
+        pane.child(self.toolbar(i, w, cx)).children(self.place_bar(i, cx)).children(self.tabs.pane(i).filters_open.then(|| self.filter_bar(i, cx))).child(files.children(self.form_panel(i, w - 2.0, window, cx))).child(self.bottom_bar(i, w, cx))
     }
 
     fn toolbar(&self, p: usize, width: f32, cx: &mut Context<Self>) -> Div {
@@ -351,7 +371,15 @@ impl Main {
         let here = self.marks.is_favorite(folder);
         // The whole way down to this folder; every part leads there.
         let mut crumbs: Vec<(String, String)> = vec![];
-        if let Some(o) = &self.open {
+        let base = self.external.root_of(folder).map(str::to_string);
+        if coll_of(folder).is_some() {
+            crumbs.push((format!("コレクション：{}", self.place_name(folder)), folder.clone()));
+        } else if let Some(root) = &base {
+            crumbs.push((self.place_text(root), root.clone()));
+            for (i, _) in folder.match_indices('/').chain([(folder.len(), "")]).filter(|x| x.0 > root.len()) {
+                crumbs.push((folder[..i].rsplit('/').next().unwrap().to_string(), folder[..i].to_string()));
+            }
+        } else if let Some(o) = &self.open {
             let root = if self.prefs.full_paths { o.project.root.to_string_lossy().into_owned() } else { o.project.name.clone() };
             crumbs.push((root, String::new()));
             for (i, _) in folder.match_indices('/').chain((!folder.is_empty()).then_some((folder.len(), ""))) {
@@ -360,7 +388,7 @@ impl Main {
         }
         let last = crumbs.len().saturating_sub(1);
         let crumbs: Vec<_> = crumbs.into_iter().enumerate().flat_map(|(i, (name, rel))| {
-            let slash = (i > 0).then(|| div().flex_none().text_color(rgb(0x6a6a6a)).child(if self.prefs.full_paths { "\\" } else { "/" }).into_any_element());
+            let slash = (i > 0).then(|| div().flex_none().text_color(rgb(0x6a6a6a)).child(if self.prefs.full_paths || base.is_some() { "\\" } else { "/" }).into_any_element());
             let part = div().id(("crumb", i)).relative().children(self.zone(&rel, cx)).min_w(s(12.0)).child(text(name)).text_color(rgb(if i == last { t.strong } else { t.dim })).cursor_pointer()
                 .hover(|x| x.text_color(rgb(t.strong)))
                 .when(i == last, |d| d.flex_none().max_w_full().font_weight(FontWeight::SEMIBOLD))
@@ -382,14 +410,14 @@ impl Main {
         let ways = div().flex_none().flex().gap(s(2.0))
             .child(step("back", "戻る（Alt+←）", self.can_travel(p, true)).on_click(cx.listener(|m, _, _, cx| m.travel(true, cx))))
             .child(step("forward", "進む（Alt+→）", self.can_travel(p, false)).on_click(cx.listener(|m, _, _, cx| m.travel(false, cx))))
-            .child(step("up", "上のフォルダへ（Alt+↑）", !folder.is_empty()).on_click(cx.listener(|m, _, _, cx| m.up(cx))));
+            .child(step("up", "上のフォルダへ（Alt+↑）", self.can_go_up(folder)).on_click(cx.listener(|m, _, _, cx| m.up(cx))));
         let path = div().flex_1().min_w_0().h(s(24.0)).flex().items_center().gap(s(3.0)).px(s(8.0)).rounded(s(t.r_button)).bg(rgb(t.field)).text_size(s(t.size_list))
             .child(div().flex_1().min_w_0().flex().items_center().gap(s(3.0)).overflow_hidden().children(crumbs))
             .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| {
                 cx.stop_propagation();
                 m.open_context(On::Path, vec![], e.position, w, cx)
             }));
-        let star = (!folder.is_empty()).then(|| {
+        let star = (!folder.is_empty() && coll_of(folder).is_none() && !outside(folder)).then(|| {
             icon_button("star", if here { "star-on" } else { "star" }, if here { "このフォルダをお気に入りから外す" } else { "このフォルダをお気に入りに追加" }, false)
                 .on_click(cx.listener(|m, _, _, cx| m.toggle_folder_favorite(cx)))
         });

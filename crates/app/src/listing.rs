@@ -63,20 +63,28 @@ pub fn natural(a: &str, b: &str) -> Ordering {
 }
 
 pub fn tree(all: &Entries, expanded: &HashSet<String>) -> Vec<TreeRow> {
-    fn walk(all: &Entries, dir: &str, depth: usize, expanded: &HashSet<String>, out: &mut Vec<TreeRow>) {
-        let mut subs: Vec<_> = children(all, dir).into_iter().filter(|e| e.kind == Kind::Dir).collect();
-        let open = dir.is_empty() || expanded.contains(dir);
-        out.push(TreeRow { rel: dir.to_string(), depth, has_children: !subs.is_empty(), open });
-        if open {
-            subs.sort_by(|a, b| natural(a.name(), b.name()));
-            for s in subs {
-                walk(all, &s.rel, depth + 1, expanded, out);
-            }
+    let mut out = vec![];
+    walk(all, "", 0, expanded, &|_| true, &mut out);
+    out
+}
+
+/// The tree below a folder outside of the project. `known`: folders that have been read.
+pub fn branch(all: &Entries, dir: &str, expanded: &HashSet<String>, known: &dyn Fn(&str) -> bool) -> Vec<TreeRow> {
+    let mut out = vec![];
+    walk(all, dir, 0, expanded, known, &mut out);
+    out
+}
+
+fn walk(all: &Entries, dir: &str, depth: usize, expanded: &HashSet<String>, known: &dyn Fn(&str) -> bool, out: &mut Vec<TreeRow>) {
+    let mut subs: Vec<_> = children(all, dir).into_iter().filter(|e| e.kind == Kind::Dir).collect();
+    let open = dir.is_empty() || expanded.contains(dir);
+    out.push(TreeRow { rel: dir.to_string(), depth, has_children: !subs.is_empty() || !known(dir), open });
+    if open {
+        subs.sort_by(|a, b| natural(a.name(), b.name()));
+        for s in subs {
+            walk(all, &s.rel, depth + 1, expanded, known, out);
         }
     }
-    let mut out = vec![];
-    walk(all, "", 0, expanded, &mut out);
-    out
 }
 
 pub fn file_size(b: u64) -> String {
@@ -107,7 +115,7 @@ mod tests {
 
     fn all(rels: &[(&str, Kind)]) -> Entries {
         let e = |r: &str, kind| Entry {
-            rel: r.into(), kind, size: 0, mtime: 0, key: 0, thumb: ThumbState::None, meta: Meta::default(),
+            rel: r.into(), kind, size: 0, mtime: 0, key: 0, thumb: ThumbState::None, meta: Meta::default(), added: 0, online: false,
         };
         rels.iter().map(|(r, k)| (r.to_string(), e(r, *k))).collect()
     }

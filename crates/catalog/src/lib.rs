@@ -5,9 +5,9 @@ mod marks;
 mod project;
 
 pub use catalog::{Catalog, Delta, Entry, Kind, Meta, ThumbState, look, watch};
-pub use kept::{Collection, Collections, Cond, External, Folders, Kept, Look, MyFilter, MyFilters, Place, Rule, ShelfItem, Shelves, Store, shift};
+pub use kept::{Collection, Collections, Cond, External, Folders, Kept, Look, MyFilter, MyFilters, Place, Rule, ShelfItem, ShelfTab, Shelves, Store, shift};
 pub use marks::{Done, Favorite, Marks, Retag, Trail};
-pub use project::{Layout, PanePref, TabPref, Prefs, Project, Recent, SavedWindow, Scope, SharedConfig, SortKey, ViewMode, data_roots, load_config, outside, save_config};
+pub use project::{Layout, PanePref, TabPref, Prefs, Project, Recent, SavedWindow, Scope, SharedConfig, SortKey, ViewMode, data_roots, config_dir, load_config, outside, save_config};
 
 /// Stable across runs and Rust versions, unlike `DefaultHasher`.
 pub(crate) fn fnv1a(parts: &[&[u8]]) -> u64 {

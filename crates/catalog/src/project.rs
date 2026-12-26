@@ -159,6 +159,11 @@ pub(crate) fn write_json(p: &Path, v: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+/// The folder of personal settings that hold for all projects.
+pub fn config_dir() -> Result<PathBuf> {
+    Ok(data_roots()?.0)
+}
+
 /// A personal setting that holds for all projects.
 pub fn load_config<T: DeserializeOwned>(name: &str) -> Result<Option<T>> {
     read_json(&data_roots()?.0.join(name))

@@ -1,5 +1,6 @@
 //! The panel below the search box: where to search, and the filters. Everything in it can be reached with the keyboard.
-use super::frame::{button, choice, text, tip};
+use super::context::On;
+use super::frame::{button, choice, icon_button, text, tip};
 use super::*;
 use crate::filter::{KINDS, RES, SIZES, TIMES, TRIS};
 use clio_catalog::Scope;
@@ -119,6 +120,11 @@ impl Main {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn set_scope_for_test(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        self.set_scope(scope, cx);
+    }
+
     pub(super) fn show_finder(&mut self, cx: &mut Context<Self>) {
         if !self.finder.open {
             (self.finder.open, self.finder.section, self.finder.at) = (true, None, 0);
@@ -142,11 +148,14 @@ impl Main {
     /// Counts the kinds of files if they are shown and not counted yet.
     pub(super) fn count_kinds(&mut self, i: usize) {
         let listed = self.finder.open && self.finder.section == Some(Which::Kinds) && i == self.tabs.tab().at;
-        let v = &mut self.tabs.tab_mut().panes[i];
+        let v = self.tabs.pane(i);
         let now = (v.p.folder.clone(), v.p.scope());
         if (v.filters_open || listed) && v.counted.as_ref() != Some(&now) {
-            v.kinds = filter::count_kinds(&self.entries, &now.0, now.1);
-            v.counted = Some(now);
+            let seen = self.seen_by(v, true).0;
+            let kinds = filter::count_kinds(&seen);
+            let mine = self.mine.list.iter().filter(|f| self.offers_my(&now.0, f.id)).map(|f| (f.id, filter::count_my(&seen, &self.marks, f))).collect();
+            let v = &mut self.tabs.tab_mut().panes[i];
+            (v.kinds, v.mine, v.counted) = (kinds, mine, Some(now));
         }
     }
 
@@ -376,7 +385,7 @@ impl Main {
                 .child(text(name).min_w_0())
         };
         let colors = [t.mesh, t.texture, t.hda, t.sbsar, t.other];
-        let kinds: Vec<_> = KINDS.iter().enumerate().filter(|(n, _)| v.kinds[*n] > 0 || v.filter.kinds & 1 << n != 0).map(|(n, name)| {
+        let kinds: Vec<_> = KINDS.iter().enumerate().filter(|(n, _)| v.kinds[*n] > 0 && self.offers_kind(&v.p.folder, *n) || v.filter.kinds & 1 << n != 0).map(|(n, name)| {
             chip(("kind", n), name.to_string(), v.filter.kinds & 1 << n != 0)
                 .child(div().text_color(rgb(0xa0a0a0)).child(listing::thousands(v.kinds[n] as u64)))
                 .border_b(s(2.0)).when(v.filter.kinds & 1 << n != 0, |d| d.border_color(rgb(colors[n])))
@@ -394,23 +403,45 @@ impl Main {
                 }))
             })
         }).collect();
+        let mine: Vec<_> = self.mine.list.iter().filter(|f| self.offers_my(&v.p.folder, f.id) || v.filter.has(f.id)).map(|f| {
+            let (id, on) = (f.id, v.filter.has(f.id));
+            chip(("mine", id as usize), f.name.clone(), on).max_w(s(200.0)).tooltip(tip("右クリックで編集・複製・並べ替え・削除"))
+                .child(div().flex_none().text_color(rgb(0xa0a0a0)).child(listing::thousands(v.mine.get(&id).copied().unwrap_or(0) as u64)))
+                .border_b(s(2.0)).border_color(rgb(if on { f.color } else { t.raised }))
+                .child(div().absolute().left_0().top_0().bottom_0().w(s(3.0)).rounded_l(s(3.0)).bg(rgb(f.color)))
+                .relative()
+                .on_click(cx.listener(move |m, _, _, cx| m.toggle_my(id, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    m.open_context(On::Chip, vec![id.to_string()], e.position, w, cx)
+                }))
+        }).collect();
+        let gap = (!mine.is_empty() && !kinds.is_empty()).then(|| div().flex_none().w(px(1.0)).h(s(16.0)).bg(rgb(t.raised_edge)));
+        let make = div().id("make").flex_none().h(s(24.0)).px(s(8.0)).flex().items_center().rounded(s(3.0)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_color(rgb(0xa0a0a0)).cursor_pointer().hover(|x| x.bg(rgb(t.raised)))
+            .tooltip(tip("条件を組み合わせて、自分のフィルタを作る")).child("＋ 作成").on_click(cx.listener(|m, _, w, cx| m.open_form(0, w, cx)));
+        let keep = v.filter.active().then(|| icon_button("save-rule", "auto", "いまの検索と絞り込みを「条件のコレクション」として保存", false).on_click(cx.listener(|m, _, w, cx| m.save_rule(w, cx))));
         let place = match v.p.scope() {
+            Scope::Folder if places::coll_of(&v.p.folder).is_some() => "このコレクション",
+            Scope::Below if places::coll_of(&v.p.folder).is_some() => "このコレクション",
             Scope::Folder => "このフォルダ",
             Scope::Below => "サブフォルダも",
             Scope::Project => "ライブラリ全体",
         };
-        let none = (kinds.is_empty() && more.is_empty()).then(|| div().text_color(rgb(t.faint)).child("絞り込めるファイルがありません"));
+        let none = (kinds.is_empty() && more.is_empty() && mine.is_empty()).then(|| div().text_color(rgb(t.faint)).child("絞り込めるファイルがありません"));
         let clear = (v.filter.count() > 0).then(|| {
             div().id("unfilter").flex_none().h(s(24.0)).px(s(6.0)).flex().items_center().text_color(rgb(t.text)).underline().cursor_pointer().hover(|x| x.text_color(rgb(t.strong))).child("解除")
                 .on_click(cx.listener(|m, _, _, cx| m.clear_filters(cx)))
         });
         div().flex_none().flex().items_center().gap(s(6.0)).px(s(8.0)).py(s(4.0)).bg(rgb(t.side)).border_b_1().border_color(rgb(t.edge)).text_size(s(t.size_small))
+            .child(make)
             .child(
                 div().id("filter-place").flex_none().h(s(24.0)).flex().items_center().text_color(rgb(t.faint)).cursor_pointer().hover(|x| x.text_color(rgb(t.strong)))
                     .tooltip(tip("数える範囲・絞り込む範囲。クリックで変更")).child(format!("{place}:"))
                     .on_click(cx.listener(|m, _, w, cx| m.search_in(m.tabs.cur().p.scope(), w, cx))),
             )
-            .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap(s(4.0)).children(none).children(kinds).children(more))
+            .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap(s(4.0)).children(none).children(kinds).children(gap).children(mine).children(more))
             .children(clear)
+            .children(keep)
+            .child(self.offer_button(&v.p.folder, cx))
     }
 }

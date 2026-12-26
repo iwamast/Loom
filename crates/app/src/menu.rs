@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 const FILE: &str = "menu.json";
 pub const LINE: &str = "-";
 
+/// Came with version 2 of the file, after `favorite`.
+const NEW: [&str; 3] = ["shelf", "collect", "color"];
+
 /// Id, name, key.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("open", "開く", "Enter"),
@@ -23,6 +26,9 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("unpack", "フォルダを作って解凍", ""),
     ("unpack-here", "ここに解凍", ""),
     ("favorite", "お気に入りに追加／外す", "Ctrl+D"),
+    ("shelf", "シェルフに追加", ""),
+    ("collect", "コレクションに追加…", ""),
+    ("color", "フォルダの色…", ""),
     ("reveal", "エクスプローラーで表示", ""),
     ("undo", "元に戻す", "Ctrl+Z"),
     ("redo", "やり直し", "Ctrl+Y"),
@@ -90,8 +96,8 @@ impl Default for Menu {
     fn default() -> Self {
         let v = |s: &str| s.split(' ').map(str::to_string).collect();
         Self {
-            version: 1,
-            items: v("open open-tab quick - cut copy paste copy-path - rename tool:bru tool:powerrename delete - zip unpack unpack-here - favorite - reveal windows"),
+            version: 2,
+            items: v("open open-tab quick - cut copy paste copy-path - rename tool:bru tool:powerrename delete - zip unpack unpack-here - favorite shelf collect color - reveal windows"),
             blank: v("new-folder paste - undo redo - select-all copy-path - reveal windows"),
             tools: known_tools(),
         }
@@ -102,10 +108,21 @@ impl Menu {
     /// A message when the file could not be used; it is left as it is until something is changed.
     pub fn load() -> (Self, Option<String>) {
         match load_config(FILE) {
-            Ok(Some(m)) => (m, None),
+            Ok(Some(m)) => (Self::renewed(m), None),
             Ok(None) => (Self::default(), None),
             Err(e) => (Self::default(), Some(format!("メニューの設定を読めないため、初期状態で表示します: {e:#}"))),
         }
+    }
+
+    /// A menu from before gets the commands that are new, and is otherwise left as the user made it.
+    fn renewed(mut m: Self) -> Self {
+        if m.version < 2 {
+            let at = m.items.iter().position(|i| i == "favorite").map_or(m.items.len(), |i| i + 1);
+            let new: Vec<String> = NEW.iter().filter(|n| !m.items.iter().any(|i| i == *n)).map(|n| n.to_string()).collect();
+            m.items.splice(at..at, new);
+            m.version = 2;
+        }
+        m
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
@@ -357,6 +374,16 @@ mod tests {
         let t = Tool { exts: ".PNG, tga".into(), on: For::Files, min: 1, max: 2, ..Default::default() };
         assert!(t.fits(&[(Kind::Image, "png")]) && t.fits(&[(Kind::Image, "TGA"), (Kind::Image, "png")]));
         assert!(!t.fits(&[]) && !t.fits(&[(Kind::Dir, "")]) && !t.fits(&[(Kind::Mesh, "fbx")]) && !t.fits(&[(Kind::Image, "png"); 3]));
+    }
+
+    #[test]
+    fn older_menus_get_the_new_commands_once() {
+        let old: Menu = serde_json::from_str(r#"{"version":1,"items":["open","favorite","-","zip"],"blank":["paste"],"tools":[]}"#).unwrap();
+        let m = Menu::renewed(old);
+        assert_eq!((m.items.join(" ").as_str(), m.version), ("open favorite shelf collect color - zip", 2));
+        let mut less = m.clone();
+        less.items.retain(|i| i != "color");
+        assert_eq!(Menu::renewed(less.clone()), less);
     }
 
     #[test]

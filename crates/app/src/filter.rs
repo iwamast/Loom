@@ -1,6 +1,7 @@
 //! Searching, filtering and sorting the catalog.
 use crate::listing::{self, Entries, natural};
-use clio_catalog::{Entry, Kind, Marks, Scope, SortKey};
+use clio_catalog::{Cond, Entry, Kind, Look, Marks, MyFilter, Scope, SortKey};
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::ops::Bound;
@@ -11,12 +12,14 @@ pub const RES: [&str; 5] = ["〜512", "1K（513〜1024）", "2K（1025〜2048）
 /// Triangles of a mesh.
 pub const TRIS: [&str; 4] = ["〜1,000", "1,000〜1 万", "1 万〜10 万", "10 万〜"];
 pub const KINDS: [&str; 5] = ["メッシュ", "テクスチャ", "HDA", "SBSAR", "その他"];
+/// The same in files.
+pub const KIND_IDS: [&str; 5] = ["mesh", "texture", "hda", "sbsar", "other"];
 pub const SIZES: [&str; 4] = ["〜1 MB", "1〜10 MB", "10〜100 MB", "100 MB〜"];
 /// Counted back from now; choosing two means the longer one.
 pub const TIMES: [&str; 5] = ["今日", "7 日以内", "30 日以内", "1 年以内", "1 年より前"];
 const MB: u64 = 1 << 20;
 /// File times count in steps of 100 ns.
-const DAY: i64 = 86_400 * 10_000_000;
+pub const DAY: i64 = 86_400 * 10_000_000;
 
 /// Which of `KINDS` a file is; none for folders.
 pub fn kind_of(e: &Entry) -> Option<usize> {
@@ -32,14 +35,15 @@ pub fn kind_of(e: &Entry) -> Option<usize> {
 }
 
 /// Now, and how much of today is over.
-fn clock() -> (i64, i64) {
+pub fn clock() -> (i64, i64) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| (d.as_nanos() / 100) as i64);
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     (now, (t.wHour as i64 * 3600 + t.wMinute as i64 * 60 + t.wSecond as i64) * 10_000_000)
 }
 
 /// What to show. In the masks a bit stands for one choice; none set means no restriction.
-#[derive(Clone, Default, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Filter {
     pub text: String,
     pub kinds: u8,
@@ -49,16 +53,18 @@ pub struct Filter {
     pub times: u8,
     /// All of these must be there.
     pub tags: BTreeSet<String>,
+    /// Own filters that are on, all of which must agree.
+    pub my: Vec<MyFilter>,
 }
 
 impl Filter {
     pub fn active(&self) -> bool {
-        !self.text.trim().is_empty() || !self.tags.is_empty() || self.by_type()
+        !self.text.trim().is_empty() || !self.tags.is_empty() || !self.my.is_empty() || self.by_type()
     }
 
     /// How many filters are on besides the text.
     pub fn count(&self) -> usize {
-        self.kinds.count_ones() as usize + self.tags.len() + [self.res, self.tris, self.sizes, self.times].iter().filter(|x| **x != 0).count()
+        self.kinds.count_ones() as usize + self.tags.len() + self.my.len() + [self.res, self.tris, self.sizes, self.times].iter().filter(|x| **x != 0).count()
     }
 
     /// Turns everything off but the text.
@@ -72,8 +78,17 @@ impl Filter {
     }
 
     /// Depends on what the thumbnail worker finds out about a file.
-    pub fn by_meta(&self) -> bool {
+    fn by_meta(&self) -> bool {
         self.res != 0 || self.tris != 0
+    }
+
+    /// The same, with own filters.
+    pub fn waits(&self) -> bool {
+        self.by_meta() || self.my.iter().flat_map(|f| &f.conds).any(|c| matches!(c.look, Look::Res | Look::Tris))
+    }
+
+    pub fn has(&self, id: u64) -> bool {
+        self.my.iter().any(|f| f.id == id)
     }
 
     fn accepts(&self, e: &Entry, (now, today): (i64, i64)) -> bool {
@@ -135,8 +150,67 @@ impl Query {
     }
 }
 
+/// A condition of an own filter, ready to be asked thousands of times.
+enum Test {
+    Name(String),
+    Kind(u8),
+    /// Empty for any tag at all.
+    Tag(String),
+    Size(u64),
+    Time(i64),
+    Res(u32),
+    Tris(u64),
+}
+
+pub struct Check {
+    any: bool,
+    tests: Vec<(Test, bool)>,
+}
+
+/// Why a condition cannot be used.
+fn test(c: &Cond) -> Result<Test, &'static str> {
+    let v = fold(c.value.trim());
+    let number = || v.replace(',', "").parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0).ok_or("数字を入れてください");
+    Ok(match c.look {
+        Look::Name if v.is_empty() => return Err("名前に含む文字を入れてください"),
+        Look::Name => Test::Name(v),
+        Look::Tag => Test::Tag(v),
+        Look::Kind => match KIND_IDS.iter().enumerate().filter(|(_, k)| v.split(',').any(|x| x == **k)).fold(0, |m, (i, _)| m | 1 << i) {
+            0 => return Err("種類を選んでください"),
+            m => Test::Kind(m),
+        },
+        Look::Size => Test::Size((number()? * MB as f64) as u64),
+        Look::Time => Test::Time((number()? * DAY as f64) as i64),
+        Look::Res => Test::Res(number()? as u32),
+        Look::Tris => Test::Tris(number()? as u64),
+    })
+}
+
+impl Check {
+    pub fn new(f: &MyFilter) -> Result<Self, &'static str> {
+        let tests = f.conds.iter().map(|c| Ok((test(c)?, c.other))).collect::<Result<Vec<_>, &str>>()?;
+        if tests.is_empty() { Err("条件を1つ以上入れてください") } else { Ok(Self { any: f.any, tests }) }
+    }
+
+    /// Files only. What has no resolution or no triangles is neither above nor below a number of them.
+    pub fn accepts(&self, e: &Entry, marks: &Marks, now: i64) -> bool {
+        let Some(kind) = kind_of(e) else { return false };
+        let number = |have: Option<u64>, n: u64, below: bool| have.is_some_and(|h| if below { h <= n } else { h >= n });
+        let ok = |(t, other): &(Test, bool)| match t {
+            Test::Name(w) => fold(e.name()).contains(w) != *other,
+            Test::Kind(m) => (m & 1 << kind != 0) != *other,
+            Test::Tag(w) => marks.tags(&e.rel).any(|t| w.is_empty() || fold(t) == *w) != *other,
+            Test::Size(n) => number(Some(e.size), *n, *other),
+            Test::Time(n) => (now - e.mtime <= *n) != *other,
+            Test::Res(n) => number(longest(e).map(u64::from), *n as u64, *other),
+            Test::Tris(n) => number(e.meta.triangles, *n, *other),
+        };
+        if self.any { self.tests.iter().any(ok) } else { self.tests.iter().all(ok) }
+    }
+}
+
 /// Everything the filters look at when `dir` is open.
-fn searched<'a>(all: &'a Entries, dir: &str, scope: Scope) -> Vec<&'a Entry> {
+pub fn searched<'a>(all: &'a Entries, dir: &str, scope: Scope) -> Vec<&'a Entry> {
     if scope == Scope::Folder {
         return listing::children(all, dir);
     }
@@ -146,23 +220,41 @@ fn searched<'a>(all: &'a Entries, dir: &str, scope: Scope) -> Vec<&'a Entry> {
 }
 
 /// How many files of each of `KINDS` there are to filter.
-pub fn count_kinds(all: &Entries, dir: &str, scope: Scope) -> [usize; 5] {
+pub fn count_kinds(v: &[&Entry]) -> [usize; 5] {
     let mut n = [0; 5];
-    for k in searched(all, dir, scope).into_iter().filter_map(kind_of) {
+    for k in v.iter().filter_map(|e| kind_of(e)) {
         n[k] += 1;
     }
     n
 }
 
-/// The items to show for `dir`: folders first, then files, each in the chosen order.
+pub fn count_my(v: &[&Entry], marks: &Marks, f: &MyFilter) -> usize {
+    let now = clock().0;
+    Check::new(f).map_or(0, |c| v.iter().filter(|e| c.accepts(e, marks, now)).count())
+}
+
+/// Leaves what passes. `skip` is the length of the part of all paths that was not searched for.
+pub fn narrow(v: &mut Vec<&Entry>, marks: &Marks, f: &Filter, skip: usize) {
+    if !f.active() {
+        return;
+    }
+    let q = Query::new(&f.text);
+    let clock = clock();
+    // One that cannot be used lets nothing through, rather than pretending that all of it fits.
+    let my: Option<Vec<Check>> = f.my.iter().map(|m| Check::new(m).ok()).collect();
+    let Some(my) = my else { return v.clear() };
+    v.retain(|e| f.accepts(e, clock) && f.tags.iter().all(|t| marks.has_tag(&e.rel, t)) && my.iter().all(|c| c.accepts(e, marks, clock.0)) && q.matches(&e.rel[skip..]));
+}
+
+#[cfg(test)]
 pub fn list(all: &Entries, marks: &Marks, dir: &str, f: &Filter, scope: Scope, sort: SortKey, descending: bool) -> Vec<String> {
     let mut v = searched(all, dir, if f.active() { scope } else { Scope::Folder });
-    if f.active() {
-        let q = Query::new(&f.text);
-        let skip = if dir.is_empty() || scope == Scope::Project { 0 } else { dir.len() + 1 };
-        let clock = clock();
-        v.retain(|e| f.accepts(e, clock) && f.tags.iter().all(|t| marks.has_tag(&e.rel, t)) && q.matches(&e.rel[skip..]));
-    }
+    narrow(&mut v, marks, f, if dir.is_empty() || scope == Scope::Project { 0 } else { dir.len() + 1 });
+    order(v, sort, descending)
+}
+
+/// Folders first, then files, each in the chosen order.
+pub fn order(mut v: Vec<&Entry>, sort: SortKey, descending: bool) -> Vec<String> {
     let by = |a: &Entry, b: &Entry| {
         // Files without the property come last in either direction.
         fn known<T: Ord>(a: Option<T>, b: Option<T>, descending: bool) -> Ordering {
@@ -204,7 +296,7 @@ mod tests {
         let e = |rel: &str, kind, size, width: u32, triangles: u64| {
             let some = |n: u32| (n > 0).then_some(n);
             let meta = Meta { width: some(width), height: some(width / 2), triangles: (triangles > 0).then_some(triangles), ..Default::default() };
-            Entry { rel: rel.into(), kind, size, mtime: size as i64, key: 0, thumb: ThumbState::None, meta }
+            Entry { rel: rel.into(), kind, size, mtime: size as i64, key: 0, thumb: ThumbState::None, meta, added: 0, online: false }
         };
         let v = [
             e("Env", Dir, 0, 0, 0), e("Env/Rock_10.fbx", Mesh, 5, 0, 1000), e("Env/Rock_2.png", Image, 9, 2048, 0),
@@ -254,14 +346,14 @@ mod tests {
         assert_eq!(find(text("envelope")), ["Envelope.png"]);
         assert_eq!(find(text("env/ rock -normal")), ["Env/Rock_2.png", "Env/Rock_10.fbx"]);
         assert_eq!(find(Filter::default()), ["Env/sub/T_Rock_Normal.exr"]); // nothing to search for: the folder
-        assert_eq!(count_kinds(&all(), "Env/sub", Scope::Project), [1, 4, 0, 0, 1]);
-        assert_eq!(count_kinds(&all(), "Env", Scope::Folder), [1, 2, 0, 0, 1]);
+        assert_eq!(count_kinds(&searched(&all(), "Env/sub", Scope::Project)), [1, 4, 0, 0, 1]);
+        assert_eq!(count_kinds(&searched(&all(), "Env", Scope::Folder)), [1, 2, 0, 0, 1]);
     }
 
     #[test]
     fn sizes_times_and_houdini_files() {
         let (now, today) = (1000 * DAY, DAY / 2);
-        let e = |rel: &str, size, age| Entry { rel: rel.into(), kind: Kind::Other, size, mtime: now - age, key: 0, thumb: ThumbState::None, meta: Meta::default() };
+        let e = |rel: &str, size, age| Entry { rel: rel.into(), kind: Kind::Other, size, mtime: now - age, key: 0, thumb: ThumbState::None, meta: Meta::default(), added: 0, online: false };
         let ok = |f: &Filter, e: &Entry| f.accepts(e, (now, today));
         let size = |i: u8| Filter { sizes: 1 << i, ..Default::default() };
         assert!(ok(&size(0), &e("a", MB - 1, 0)) && !ok(&size(0), &e("a", MB, 0)) && ok(&size(1), &e("a", MB, 0)) && ok(&size(3), &e("a", 100 * MB, 0)));
@@ -275,6 +367,34 @@ mod tests {
         assert_eq!(f.count(), 3);
         f.clear();
         assert_eq!(f, text("x"));
+    }
+
+    #[test]
+    fn own_filters() {
+        let c = |look, other, value: &str| Cond { look, other, value: value.into() };
+        let run = |any, conds: Vec<Cond>, more: Filter| {
+            let my = MyFilter { id: 1, any, conds, ..Default::default() };
+            find("", Filter { my: vec![my], ..more }, true)
+        };
+        let none = Filter::default;
+        assert_eq!(run(false, vec![c(Look::Res, false, "２０４８")], none()), ["Env/Rock_2.png", "Env/sub/T_Rock_Normal.exr"]);
+        assert_eq!(run(false, vec![c(Look::Res, true, "1,024")], none()), ["Envelope.png", "Env/岩ガケ.png"]);
+        assert_eq!(run(false, vec![c(Look::Res, false, "2048"), c(Look::Name, true, "normal")], none()), ["Env/Rock_2.png"]);
+        assert_eq!(run(true, vec![c(Look::Kind, false, "mesh,other"), c(Look::Name, false, "ガケ")], none()), ["Env/note.txt", "Env/Rock_10.fbx", "Env/岩ガケ.png"]);
+        assert_eq!(run(false, vec![c(Look::Kind, true, "texture")], none()), ["Env/note.txt", "Env/Rock_10.fbx"]);
+        assert_eq!(run(false, vec![c(Look::Tris, false, "1000")], none()), ["Env/Rock_10.fbx"]);
+        assert_eq!(run(false, vec![c(Look::Tag, true, "")], none()).len(), 6);
+        assert!(run(false, vec![c(Look::Tag, false, "")], none()).is_empty() && run(false, vec![c(Look::Time, false, "1")], none()).is_empty());
+        // Kinds among themselves are alternatives; an own filter narrows them further.
+        assert_eq!(run(false, vec![c(Look::Name, false, "rock")], Filter { kinds: 0b11, ..none() }).len(), 3);
+        assert_eq!(run(false, vec![c(Look::Name, false, "rock")], Filter { kinds: 0b1, ..none() }), ["Env/Rock_10.fbx"]);
+        assert!(run(false, vec![c(Look::Size, false, "x")], none()).is_empty());
+        for bad in [c(Look::Size, false, ""), c(Look::Name, false, " "), c(Look::Kind, false, "x"), c(Look::Res, false, "-1")] {
+            assert!(Check::new(&MyFilter { conds: vec![bad], ..Default::default() }).is_err());
+        }
+        assert!(Check::new(&MyFilter::default()).is_err());
+        let f = Filter { text: "x".into(), kinds: 1, ..none() };
+        assert_eq!(serde_json::from_value::<Filter>(serde_json::to_value(&f).unwrap()).unwrap(), f);
     }
 
     #[test]

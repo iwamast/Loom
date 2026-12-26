@@ -6,6 +6,7 @@ mod icons;
 mod images;
 mod listing;
 mod menu;
+mod outside;
 mod theme;
 mod ui;
 mod win;

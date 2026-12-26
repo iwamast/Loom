@@ -6,7 +6,7 @@ pub(super) const TABS_H: f32 = 34.0;
 
 impl Main {
     fn is_dir(&self, rel: &str) -> bool {
-        rel.is_empty() || self.entries.get(rel).is_some_and(|e| e.kind == Kind::Dir)
+        places::there(rel, &self.entries, &self.colls, &self.external)
     }
 
     pub(super) fn can_travel(&self, pane: usize, back: bool) -> bool {
@@ -17,8 +17,8 @@ impl Main {
         if self.quick.is_open() || !self.loaded {
             return;
         }
-        let all = &self.entries;
-        if self.tabs.cur_mut().travel(back, |r| r.is_empty() || all.get(r).is_some_and(|e| e.kind == Kind::Dir)) {
+        let (all, colls, ext) = (&self.entries, &self.colls, &self.external);
+        if self.tabs.cur_mut().travel(back, |r| places::there(r, all, colls, ext)) {
             self.typed = Some(std::time::Instant::now());
             self.arrived(cx);
         }
@@ -36,6 +36,9 @@ impl Main {
     fn reveal(&mut self) {
         let mut up = self.tabs.cur().p.folder.as_str();
         while let Some((d, _)) = up.rsplit_once('/') {
+            if outside(d) && self.external.root_of(d).is_none() {
+                break;
+            }
             if !self.expanded.contains(d) {
                 self.expanded.insert(d.to_string());
             }
@@ -126,16 +129,19 @@ impl Main {
     pub(super) fn tab_strip(&mut self, cx: &mut Context<Self>) -> Div {
         let t = th();
         self.tab_moved = false;
-        let root = self.open.as_ref().map_or("", |o| o.project.name.as_str());
         let tabs: Vec<_> = self.tabs.list.iter().enumerate().map(|(i, tab)| {
             let (id, on) = (tab.id, i == self.tabs.at);
             let parts = tab.panes.iter().enumerate().map(|(j, v)| {
-                let name = if v.p.folder.is_empty() { root } else { v.p.folder.rsplit('/').next().unwrap() };
+                let name = self.place_name(&v.p.folder);
+                let sign = match places::coll_of(&v.p.folder) {
+                    Some(c) => icon(if self.is_auto(c) { "auto" } else { "boxes" }, 13.0, t.dim),
+                    None => icon("folder", 14.0, self.tint(&v.p.folder)),
+                };
                 let here = on && j == tab.at && tab.panes.len() > 1;
                 div().flex().items_center().gap(s(5.0)).px(s(6.0)).py(s(2.0)).rounded(s(t.r_button)).max_w(s(170.0))
                     .when(here, |d| d.bg(rgb(t.hover)))
-                    .child(icon("folder", 14.0, t.folder[0]))
-                    .child(div().min_w_0().truncate().child(name.to_string()))
+                    .child(sign)
+                    .child(div().min_w_0().truncate().child(name))
             });
             let mut row: Vec<AnyElement> = vec![];
             for p in parts {
@@ -144,7 +150,7 @@ impl Main {
                 }
                 row.push(p.into_any_element());
             }
-            let full: Vec<_> = tab.panes.iter().map(|v| format!("/{}", v.p.folder)).collect();
+            let full: Vec<_> = tab.panes.iter().map(|v| self.place_text(&v.p.folder)).collect();
             div()
                 .id(("tab", id))
                 .flex_none()

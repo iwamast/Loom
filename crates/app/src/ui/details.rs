@@ -40,7 +40,7 @@ impl Main {
         let panel = panel.rounded(s(t.r_panel)).flex().flex_col().text_size(s(t.size_list)).child(head);
         let copy = button("copy", "パスをコピー").tooltip(tip("Ctrl+Shift+C")).flex_1().justify_center().h(s(28.0)).on_click(cx.listener(|m, _, _, cx| m.copy_paths(&m.selection(), cx)));
         if self.tabs.cur().selected.len() > 1 {
-            let sum = self.tabs.cur().selected.iter().filter_map(|r| self.entries.get(r)).map(|e| e.size).sum();
+            let sum = self.tabs.cur().selected.iter().filter_map(|r| self.entry(r)).map(|e| e.size).sum();
             return panel
                 .child(
                     div().flex_none().px(s(12.0)).py(s(10.0))
@@ -50,7 +50,7 @@ impl Main {
                 .child(self.tag_panel(cx))
                 .child(div().flex_none().flex().p(s(12.0)).child(copy));
         }
-        let sel = self.tabs.cur().selected.first().and_then(|r| self.entries.get(r)).cloned();
+        let sel = self.tabs.cur().selected.first().and_then(|r| self.entry(r)).cloned();
         let (Some(e), Some(o)) = (sel, &self.open) else {
             return panel.child(
                 div().flex_1().flex().flex_col().items_center().justify_center().gap(s(12.0)).p(s(24.0)).text_size(s(t.size)).text_color(rgb(t.faint))
@@ -120,6 +120,9 @@ fn facts(e: &Entry) -> Vec<(&'static str, String)> {
         v.push(("メッシュ数", p.to_string()));
     }
     v.push(("更新日時", local_time(e.mtime)));
+    if e.online {
+        v.push(("状態", "オンラインのみの可能性（自動ではダウンロードしません）".into()));
+    }
     if let Some(err) = &m.error {
         v.push(("エラー", err.clone()));
     }

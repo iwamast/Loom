@@ -26,8 +26,10 @@ pub(super) enum Drag {
     Ratio,
     /// The current tab.
     Tab,
-    /// The selected favourite.
-    Favorite,
+    /// The current tab of the shelf.
+    Shelf,
+    /// The selected favourite, or a heading of the side bar.
+    SideRow,
 }
 
 struct Tip(SharedString);
@@ -178,7 +180,7 @@ impl Main {
     fn center(&self, window: &Window) -> (f32, f32) {
         let (side, details) = self.panels(window);
         let v = window.viewport_size();
-        (f32::from(v.width) / th().scale - side - details - 4.0 * MARGIN, f32::from(v.height) / th().scale - TITLE_H - STATUS_H - 2.0 * MARGIN - TABS_H)
+        (f32::from(v.width) / th().scale - side - details - 4.0 * MARGIN, f32::from(v.height) / th().scale - TITLE_H - self.shelf_h() - STATUS_H - 2.0 * MARGIN - TABS_H)
     }
 
     pub(super) fn pane_size(&self, i: usize, window: &Window) -> (f32, f32) {
@@ -205,13 +207,14 @@ impl Main {
             Some(Drag::Tab) => return self.drag_tab(e.position.x, cx),
             Some(Drag::Ratio) => {
                 let ((side, _), (w, h)) = (self.panels(window), self.center(window));
-                let y = f32::from(e.position.y) / th().scale - TITLE_H - MARGIN - TABS_H;
+                let y = f32::from(e.position.y) / th().scale - TITLE_H - self.shelf_h() - MARGIN - TABS_H;
                 let t = self.tabs.tab_mut();
                 let (at, len, min) = if t.vertical { (y, h, HALF.1) } else { (x - side - 2.0 * MARGIN, w, HALF.0) };
                 let want = (at - MARGIN / 2.0) / (len - MARGIN);
                 t.ratio = halves(len, want, min)[0] / (len - MARGIN);
             }
-            Some(Drag::Favorite) => return self.drag_favorite(e.position.y, cx),
+            Some(Drag::Shelf) => return self.drag_shelf(e.position.x, cx),
+            Some(Drag::SideRow) => return self.drag_side(e.position.y, cx),
             None => return,
         }
         cx.notify();
@@ -309,8 +312,8 @@ impl Main {
 
     fn status_bar(&self, window: &Window) -> Div {
         let t = th();
-        let left = self.open.as_ref().map_or(String::new(), |o| {
-            format!("{}　·　プロジェクト全体 {} アセット", o.project.display_path(&self.tabs.cur().p.folder, self.prefs.full_paths), listing::thousands(self.assets as u64))
+        let left = self.open.as_ref().map_or(String::new(), |_| {
+            format!("{}　·　プロジェクト全体 {} アセット", self.place_text(&self.tabs.cur().p.folder), listing::thousands(self.assets as u64))
         });
         let right = self.open.as_ref().map(|_| {
             let index = if self.indexed { "インデックス済み ✓" } else { "インデックス中…" };
@@ -362,6 +365,7 @@ impl Render for Main {
         let t = th();
         let (side_w, details_w) = self.panels(window);
         let title = self.title_bar(window, cx);
+        let shelf = self.open.is_some().then(|| self.shelf_panel(window, cx));
         let side = self.sidebar(side_w, cx);
         let center = if self.open.is_none() {
             self.welcome(cx)
@@ -395,8 +399,8 @@ impl Render for Main {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|m, e, w, cx| m.key(e, w, cx)))
             .on_mouse_move(cx.listener(|m, e, w, cx| m.mouse_move(e, w, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|m, _, _, cx| m.mouse_up(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|m, _, _, cx| m.mouse_up(cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|m, _, w, cx| m.mouse_up(w, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|m, _, w, cx| m.mouse_up(w, cx)))
             // Elements hear nothing of a pressed mouse that has left the window.
             .child(canvas(|_, _, _| {}, {
                 let me = cx.entity();
@@ -416,13 +420,14 @@ impl Render for Main {
                 let paths = e.drag(cx).clone();
                 m.carried_in(&paths, e.event.position, win::drag_keys(), cx)
             }))
-            .on_drop(cx.listener(|m, _: &ExternalPaths, _, cx| m.let_go(cx)))
+            .on_drop(cx.listener(|m, _: &ExternalPaths, w, cx| m.let_go(w, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|m, _, _, cx| m.travel(true, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|m, _, _, cx| m.travel(false, cx)))
             .when(matches!(self.drag, Some(Drag::Side | Drag::Details | Drag::Ratio)), |d| {
                 if self.drag == Some(Drag::Ratio) && self.tabs.tab().vertical { d.cursor_row_resize() } else { d.cursor_col_resize() }
             })
             .child(title)
+            .children(shelf)
             .child(
                 div().flex_1().min_h_0().flex().p(s(MARGIN)).child(side).child(self.splitter(Drag::Side, cx))
                     .child(div().flex_1().min_w_0().h_full().rounded(s(t.r_pane)).bg(rgb(t.center)).overflow_hidden().child(center))

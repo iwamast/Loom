@@ -1,7 +1,8 @@
 //! The context menu: what it shows for what was clicked, and what its commands do.
 use super::dialog::Dialog;
 use super::frame::text;
-use super::sidebar::SideRow;
+use super::places::{COLORS, coll_of};
+use super::sidebar::{Section, SideRow};
 use super::*;
 use crate::menu::{LINE, shown};
 use clio_files::archive::is_archive;
@@ -17,6 +18,23 @@ pub(super) enum On {
     Path,
     /// A tag in the side bar.
     Tag,
+    /// Something on this tab of the shelf.
+    Shelf(u64),
+    ShelfTab,
+    /// The empty part of the shelf, and its button.
+    ShelfAdd,
+    Coll,
+    /// The button of the collections.
+    CollAdd,
+    /// The side bar itself.
+    Side,
+    /// Which filters the folder offers.
+    Offers,
+    /// An own filter in the row of filters.
+    Chip,
+    /// Lists that follow from a command: collections to choose from, and colours.
+    Collect,
+    Color,
 }
 
 struct Row {
@@ -28,6 +46,22 @@ struct Row {
     off: bool,
     /// Switched on or off; none for commands.
     tick: Option<bool>,
+    color: Option<u32>,
+}
+
+/// Id of a line of text that is no command.
+const SAY: &str = "=";
+
+fn row(id: impl Into<String>, name: impl Into<String>, key: &'static str, tick: Option<bool>) -> Row {
+    Row { id: id.into(), name: name.into(), key, off: false, tick, color: None }
+}
+
+fn say(name: impl Into<String>) -> Row {
+    Row { off: true, ..row(SAY, name, "", None) }
+}
+
+fn line() -> Row {
+    row(LINE, "", "", None)
 }
 
 pub(super) struct ContextMenu {
@@ -49,16 +83,7 @@ impl Main {
         self.close_finder(cx);
         self.menu = Menu::None;
         window.focus(&self.focus, cx);
-        let fixed = |id: &str, name: String, key, tick| Row { id: id.into(), name, key, off: false, tick };
-        let rows = match on {
-            On::Path => vec![fixed("full-paths", "絶対パスを表示".into(), "", Some(self.prefs.full_paths)), fixed("copy-path", "パスをコピー".into(), "", Some(false))],
-            On::Tag => {
-                let lit = self.tabs.cur().filter.tags.contains(&rels[0]);
-                vec![fixed("tag-filter", "このタグで絞り込む".into(), "", Some(lit)), fixed("tag-name", "名前を変更・統合…".into(), "F2", Some(false))]
-            }
-            _ => vec![],
-        };
-        if !rows.is_empty() {
+        if let Some(rows) = self.fixed_rows(on, &rels) {
             let folder = self.tabs.cur().p.folder.clone();
             self.context = Some(ContextMenu { at, on, rels, folder, rows, hot: None });
             return cx.notify();
@@ -67,13 +92,21 @@ impl Main {
             On::Tree => rels[0].clone(),
             _ => self.tabs.cur().p.folder.clone(),
         };
-        let kinds: Vec<(Kind, String)> = rels.iter().filter_map(|r| self.entries.get(r)).map(|e| (e.kind, e.ext().to_string())).collect();
+        let kinds: Vec<(Kind, String)> = rels.iter().filter_map(|r| self.entry(r)).map(|e| (e.kind, e.ext().to_string())).collect();
         let list = if on == On::Blank { &self.menu_set.blank } else { &self.menu_set.items };
         let paste = files::can_paste();
         let mut ids = shown(list, |id| self.offered(id, on, &rels, &kinds));
-        if on == On::Favorite {
+        let own = self.own_coll().is_some() && on == On::Items;
+        let first: &[&str] = match on {
+            On::Favorite => &["label", "favorite"],
+            On::Shelf(_) => &["label", "unshelve"],
+            On::Tree if self.is_root(&rels[0]) => &["drop-root"],
+            On::Items if own => &["uncollect"],
+            _ => &[],
+        };
+        if !first.is_empty() {
             let line = (!ids.is_empty()).then(|| LINE.to_string());
-            ids.splice(0..0, ["label", "favorite"].map(str::to_string).into_iter().chain(line));
+            ids.splice(0..0, first.iter().map(|x| x.to_string()).chain(line));
         }
         // Always there, so that an emptied menu can be filled again.
         if !ids.is_empty() {
@@ -82,9 +115,14 @@ impl Main {
         ids.push("edit".into());
         let rows = ids.into_iter().map(|id| {
             let (mut name, key) = match id.as_str() {
-                "label" => ("お気に入りの表示名を変更".into(), "F2"),
                 "edit" => ("メニューを編集…".into(), ""),
+                "label" if matches!(on, On::Shelf(_)) => ("シェルフの表示名を変更".into(), "F2"),
+                "label" => ("お気に入りの表示名を変更".into(), "F2"),
                 "favorite" if on == On::Favorite => ("お気に入りから外す".into(), "Delete"),
+                "unshelve" => ("シェルフから外す".into(), "Delete"),
+                "drop-root" => ("外部フォルダの登録を外す".into(), "Delete"),
+                "uncollect" => ("コレクションから外す".into(), "Delete"),
+                "delete" if coll_of(&folder).is_some() && on == On::Items => (format!("ファイルを{}", self.menu_set.label(&id).0), ""),
                 _ => self.menu_set.label(&id),
             };
             let mut off = false;
@@ -101,10 +139,90 @@ impl Main {
                     }
                 }
             }
-            Row { id, name, key, off, tick: None }
+            Row { off, ..row(id, name, key, None) }
         }).collect();
         self.context = Some(ContextMenu { at, on, rels, folder, rows, hot: None });
         cx.notify();
+    }
+
+    /// A registered folder outside of the project.
+    fn is_root(&self, rel: &str) -> bool {
+        self.external.dirs.iter().any(|d| d == rel)
+    }
+
+    /// Rows of the menus that the user does not edit.
+    fn fixed_rows(&self, on: On, rels: &[String]) -> Option<Vec<Row>> {
+        let one = rels.first().map_or("", String::as_str);
+        let off = |on: bool, r: Row| Row { off: !on, ..r };
+        let v = self.tabs.cur();
+        let folder = &v.p.folder;
+        Some(match on {
+            On::Path => vec![row("full-paths", "絶対パスを表示", "", Some(self.prefs.full_paths)), row("copy-path", "パスをコピー", "", Some(false))],
+            On::Tag => vec![row("tag-filter", "このタグで絞り込む", "", Some(v.filter.tags.contains(one))), row("tag-name", "名前を変更・統合…", "F2", Some(false))],
+            On::ShelfTab => vec![row("name", "タブの名前を変更", "F2", None), row("shelf-new", "新しいタブ", "", None), line(), row("drop", "タブを削除", "Delete", None)],
+            On::ShelfAdd => vec![
+                off(!v.selected.is_empty(), row("shelf-selected", "選択中のものを追加", "", None)),
+                off(coll_of(folder).is_none() && !folder.is_empty(), row("shelf-here", "開いているフォルダを追加", "", None)),
+                line(),
+                row("shelf-dirs", "フォルダを選んで追加…", "", None),
+                row("shelf-files", "アセットを選んで追加…", "", None),
+                line(),
+                row("shelf-new", "新しいタブ", "", None),
+            ],
+            On::Coll => {
+                let own = one.parse::<u64>().is_ok();
+                let mut rows = vec![row("coll-open", "開く", "Enter", None), off(own, row("name", "名前を変更", "F2", None))];
+                if self.lost_in(one) > 0 {
+                    rows.push(row("coll-lost", format!("見つからない {} 件を外す", self.lost_in(one)), "", None));
+                }
+                rows.extend([line(), off(own, row("drop", "コレクションを削除（ファイルは残ります）", "Delete", None))]);
+                rows
+            }
+            On::CollAdd => vec![
+                off(!v.selected.is_empty(), row("coll-with", "選択中のファイルで作る", "", None)),
+                row("coll-new", "空のコレクションを作る", "", None),
+                off(v.filter.active(), row("save-rule", "いまの検索と絞り込みを「条件のコレクション」に", "", None)),
+            ],
+            On::Collect => {
+                let own: Vec<_> = self.colls.list.iter().filter(|c| c.rule.is_none()).map(|c| row(format!("into:{}", c.id), c.name.clone(), "", None)).collect();
+                let gap = (!own.is_empty()).then(line);
+                [say("コレクションに追加")].into_iter().chain(own).chain(gap).chain([row("coll-with", "新しいコレクション…", "", None)]).collect()
+            }
+            On::Color => {
+                let now = rels.iter().map(|r| self.folders.color(r)).collect::<HashSet<_>>();
+                let is = |c: Option<u32>| Some(now.len() == 1 && now.contains(&c));
+                let colors = COLORS.iter().map(|(n, c)| Row { color: Some(*c), ..row(format!("paint:{c}"), *n, "", is(Some(*c))) });
+                [say("フォルダの色")].into_iter().chain(colors).chain([line(), Row { color: Some(th().folder[0]), ..row("paint:", "既定に戻す", "", is(None)) }]).collect()
+            }
+            On::Side => [say("表示する欄")].into_iter().chain(self.sections().into_iter().map(|x| row(format!("section:{}", x.key()), x.title(), "", Some(self.is_shown(x))))).collect(),
+            On::Offers => {
+                let set = self.folders.shown(folder);
+                let own = set.is_some_and(|x| x.0 == folder);
+                let from = match set {
+                    Some(_) if own => "このフォルダの設定です。下のフォルダにも引き継がれます".to_string(),
+                    Some((d, _)) => format!("「{}」の設定を引き継いでいます", self.place_name(d)),
+                    None => "設定なし（すべて表示）。変えると、ここから下の設定になります".into(),
+                };
+                let is = |id: &String| set.is_none_or(|x| x.1.contains(id));
+                let all = self.all_filters().into_iter().map(|(id, name, c, my)| Row { color: Some(c), tick: Some(is(&id)), ..row(format!("offer:{id}"), name, if my { "マイフィルタ" } else { "標準" }, None) });
+                [say("このフォルダに表示するフィルタ"), say(from)].into_iter().chain(all).chain([
+                    line(),
+                    row("offer-all", "すべて表示", "", None),
+                    off(own, row("offer-parent", if folder.is_empty() { "設定を消す" } else { "親の設定に戻す" }, "", None)),
+                    line(),
+                    row("filter-new", "＋ マイフィルタを作る…", "", None),
+                ]).collect()
+            }
+            On::Chip => vec![
+                row("filter-edit", "編集…", "", None),
+                row("filter-copy", "複製", "", None),
+                row("filter-left", "左へ", "", None),
+                row("filter-right", "右へ", "", None),
+                line(),
+                row("filter-drop", "削除", "", None),
+            ],
+            _ => return None,
+        })
     }
 
     fn offered(&self, id: &str, on: On, rels: &[String], kinds: &[(Kind, String)]) -> bool {
@@ -112,18 +230,28 @@ impl Main {
         let dir = one && (rels[0].is_empty() || kinds.first().is_some_and(|k| k.0 == Kind::Dir));
         // The project's own folder stays where it is, and so does a favourite whose file is gone.
         let movable = !rels.is_empty() && kinds.len() == rels.len() && !rels.iter().any(|r| r.is_empty());
+        // Short cuts are not the thing itself, and a registered folder keeps its place.
+        let link = matches!(on, On::Favorite | On::Shelf(_));
+        let root = on == On::Tree && self.is_root(&rels[0]);
+        let mine = movable && !rels.iter().any(|r| outside(r));
+        if blank && coll_of(&self.tabs.cur().p.folder).is_some() {
+            return ["undo", "redo", "select-all"].contains(&id);
+        }
         match id {
             "open" => one && (dir || movable),
             "open-tab" => dir,
             "quick" => on == On::Items && one && !dir,
-            "cut" | "delete" => movable && on != On::Favorite,
+            "cut" | "delete" => movable && !link && !root,
             "copy" | "zip" => movable,
             "paste" => blank || dir,
             "copy-path" | "windows" => true,
-            "rename" => movable && one && on != On::Favorite,
+            "rename" => movable && one && !link && !root,
             "new-folder" => blank || on == On::Tree,
             "unpack" | "unpack-here" => movable && !dir && rels.iter().zip(kinds).all(|(r, k)| k.0 != Kind::Dir && is_archive(r.as_ref())),
-            "favorite" => movable && on != On::Favorite,
+            "favorite" => mine && on != On::Favorite,
+            "shelf" => mine && !matches!(on, On::Shelf(_)),
+            "collect" => mine && kinds.iter().any(|k| k.0 != Kind::Dir),
+            "color" => mine && kinds.iter().all(|k| k.0 == Kind::Dir),
             "reveal" => blank || dir || one && movable,
             "undo" | "redo" => true,
             "select-all" => blank,
@@ -181,19 +309,36 @@ impl Main {
     }
 
     fn choose(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(c) = self.context.take_if(|c| c.rows.get(row).is_some_and(|r| r.id != LINE && !r.off)) else { return };
+        let Some(mut c) = self.context.take_if(|c| c.rows.get(row).is_some_and(|r| r.id != LINE && !r.off)) else { return };
         cx.notify();
         self.command(&c.rows[row].id, &c, window, cx);
+        // Where several things are switched on and off, the menu stays.
+        if matches!(c.on, On::Side | On::Offers) && c.rows[row].id != "filter-new" {
+            c.rows = self.fixed_rows(c.on, &c.rels).unwrap_or_default();
+            c.hot = Some(row);
+            self.context = Some(c);
+        }
     }
 
     fn command(&mut self, id: &str, c: &ContextMenu, window: &mut Window, cx: &mut Context<Self>) {
         let one = c.rels.first().cloned().unwrap_or_default();
-        let dir = one.is_empty() || self.entries.get(&one).is_some_and(|e| e.kind == Kind::Dir);
-        match id {
-            "open" if dir => {
-                self.clear_filter(cx);
-                self.go(one, cx);
+        let dir = one.is_empty() || self.entry(&one).is_some_and(|e| e.kind == Kind::Dir);
+        let number = one.parse::<u64>().unwrap_or(0);
+        if let Some((what, x)) = id.split_once(':').filter(|x| x.0 != "tool") {
+            match what {
+                "into" => self.collect(x.parse().unwrap_or(0), &c.rels, cx),
+                "paint" => self.paint(&c.rels, x.parse().ok(), cx),
+                "section" => {
+                    if let Some(sec) = Section::ALL.into_iter().find(|s| s.key() == x) {
+                        self.toggle_section(sec, cx);
+                    }
+                }
+                _ => self.offer(&c.folder, x, cx),
             }
+            return;
+        }
+        match id {
+            "open" if dir => self.open_place(one, cx),
             "open" => {
                 if let Some(o) = &self.open {
                     cx.open_with_system(&o.project.abs(&one));
@@ -211,7 +356,46 @@ impl Main {
             "unpack" | "unpack-here" => self.unpack(&c.rels, id == "unpack-here", cx),
             "favorite" if c.on == On::Favorite => self.unfavorite(&one, cx),
             "favorite" => self.toggle_favorite_of(&c.rels, cx),
-            "label" => self.start_naming(SideRow::Favorite(one), window, cx),
+            "shelf" => self.add_to_shelf(&c.rels, None, usize::MAX, cx),
+            "collect" => self.open_context(On::Collect, c.rels.clone(), c.at, window, cx),
+            "color" => self.open_context(On::Color, c.rels.clone(), c.at, window, cx),
+            "label" => self.start_naming(if let On::Shelf(t) = c.on { SideRow::ShelfItem(t, one) } else { SideRow::Favorite(one) }, window, cx),
+            "name" => self.start_naming(if c.on == On::Coll { SideRow::Coll(one) } else { SideRow::ShelfTab(number) }, window, cx),
+            "drop" if c.on == On::Coll => self.delete_coll(&one, cx),
+            "drop" => self.drop_shelf(number, false, window, cx),
+            "unshelve" => {
+                if let On::Shelf(t) = c.on {
+                    self.unshelve(t, &one, cx);
+                }
+            }
+            "shelf-new" => self.new_shelf(window, cx),
+            "shelf-selected" => self.add_to_shelf(&self.selection(), None, usize::MAX, cx),
+            "shelf-here" => self.add_to_shelf(&[c.folder.clone()], None, usize::MAX, cx),
+            "shelf-dirs" | "shelf-files" => self.pick_for_shelf(id == "shelf-files", window, cx),
+            "drop-root" => self.drop_root(&one, cx),
+            "uncollect" => {
+                if let Some(i) = self.own_coll() {
+                    self.uncollect(i, &c.rels, cx);
+                }
+            }
+            "coll-open" => self.open_place(format!("{}{one}", places::COLL), cx),
+            "coll-lost" => self.uncollect_lost(number, cx),
+            "coll-new" => self.new_coll(&[], window, cx),
+            "coll-with" => {
+                let rels = if c.on == On::Collect { c.rels.clone() } else { self.selection() };
+                self.new_coll(&rels, window, cx);
+            }
+            "save-rule" => self.save_rule(window, cx),
+            "offer-all" => {
+                let all = self.all_filters().into_iter().map(|f| f.0).collect();
+                self.set_offers(&c.folder, Some(all), cx);
+            }
+            "offer-parent" => self.set_offers(&c.folder, None, cx),
+            "filter-new" => self.open_form(0, window, cx),
+            "filter-edit" => self.open_form(number, window, cx),
+            "filter-copy" => self.copy_filter(number, cx),
+            "filter-left" | "filter-right" => self.move_filter(number, if id == "filter-left" { -1 } else { 1 }, cx),
+            "filter-drop" => self.delete_filter(number, cx),
             "tag-name" => self.start_naming(SideRow::Tag(one), window, cx),
             "tag-filter" => self.toggle_tag_filter(&one, cx),
             "full-paths" => {
@@ -230,7 +414,8 @@ impl Main {
             _ => {
                 if let (Some(t), Some(o)) = (self.menu_set.tool(id), &self.open) {
                     let files: Vec<_> = c.rels.iter().map(|r| o.project.abs(r)).collect();
-                    match t.start(&files, &o.project.abs(&c.folder)) {
+                    let at = if coll_of(&c.folder).is_some() { "" } else { &c.folder };
+                    match t.start(&files, &o.project.abs(at)) {
                         Ok(()) => self.note = Some(format!("起動しました: {}", t.name)),
                         Err(e) => self.error = Some(e),
                     }
@@ -247,7 +432,15 @@ impl Main {
     pub(super) fn context_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = self.context.as_ref()?;
         let t = th();
+        let wide = match c.on {
+            On::Path | On::Tag | On::ShelfTab | On::Side | On::Color | On::Chip => 210.0,
+            On::Offers => 330.0,
+            _ => 310.0,
+        };
         let rows = c.rows.iter().enumerate().map(|(i, r)| {
+            if r.id == SAY {
+                return div().px(s(12.0)).py(s(3.0)).text_size(s(t.size_small)).text_color(rgb(if i == 0 { t.heading } else { t.dim })).when(i == 0, |d| d.font_weight(FontWeight::BOLD)).child(r.name.clone()).into_any_element();
+            }
             if r.id == LINE {
                 return div().h(px(1.0)).mx(s(6.0)).my(s(4.0)).bg(rgb(t.raised_edge)).into_any_element();
             }
@@ -256,11 +449,12 @@ impl Main {
                 .when(!r.off, |d| d.cursor_pointer().hover(|x| x.bg(rgb(t.hover))).on_click(cx.listener(move |m, _, w, cx| m.choose(i, w, cx))))
                 .when(c.hot == Some(i), |d| d.bg(rgb(t.hover)))
                 .when_some(r.tick, |d, on| d.gap(s(8.0)).child(div().w(s(14.0)).flex_none().child(if on { "✓" } else { "" })))
+                .when_some(r.color, |d, c| d.gap(s(8.0)).child(div().flex_none().size(s(10.0)).rounded(px(2.0)).bg(rgb(c))))
                 .child(text(r.name.clone()).flex_1().min_w_0())
                 .child(div().flex_none().text_size(s(t.size_small)).text_color(rgb(t.faint)).child(r.key))
                 .into_any_element()
         });
-        let list = div().id("context-menu").occlude().w(s(if matches!(c.on, On::Path | On::Tag) { 210.0 } else { 310.0 })).max_h(s(600.0)).overflow_y_scroll().py(s(4.0)).bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge)).rounded(s(t.r_band)).shadow_lg()
+        let list = div().id("context-menu").occlude().w(s(wide)).max_h(s(600.0)).overflow_y_scroll().py(s(4.0)).bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge)).rounded(s(t.r_band)).shadow_lg()
             .on_mouse_down_out(cx.listener(|m, _, _, cx| {
                 m.context = None;
                 cx.notify();

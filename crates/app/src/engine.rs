@@ -1,6 +1,6 @@
 //! Background thread that owns the catalog, the folder watcher and the thumbnail worker process.
 use anyhow::Result;
-use clio_catalog::{Catalog, Delta, Entry, Meta, Project, ThumbState, watch};
+use clio_catalog::{Catalog, Delta, Entry, Meta, Project, ThumbState, outside, watch};
 use clio_thumbnailer::{Client, Event as Worker, Reply, Request};
 use futures::channel::mpsc::UnboundedSender;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -16,6 +16,8 @@ const BURST_MAX: Duration = Duration::from_millis(250);
 const WORKER_IDLE: Duration = Duration::from_secs(20);
 const RECONNECT: Duration = Duration::from_secs(5);
 const BUSY_RETRIES: u32 = 20;
+/// Pictures of files outside of the project are made again after this long.
+const OUTSIDE_AGE: Duration = Duration::from_secs(60 * 86_400);
 
 pub enum Event {
     /// Catalog from the last session, before looking at the disk.
@@ -33,7 +35,7 @@ pub enum Event {
 enum Msg {
     Files(Option<Vec<PathBuf>>),
     Worker(u32, Worker),
-    Visible(Vec<String>),
+    Visible(Vec<String>, Vec<Entry>),
     ThumbLost(String, u64),
     Quit,
 }
@@ -60,8 +62,9 @@ impl Engine {
     }
 
     /// Files on screen, in order; their thumbnails are made first.
-    pub fn set_visible(&self, rels: Vec<String>) {
-        let _ = self.tx.send(Msg::Visible(rels));
+    /// `outside`: those that are not in the catalog and still need one.
+    pub fn set_visible(&self, rels: Vec<String>, outside: Vec<Entry>) {
+        let _ = self.tx.send(Msg::Visible(rels, outside));
     }
 
     /// The cached image file is gone or unreadable.
@@ -91,6 +94,8 @@ struct State {
     // thumbnails
     pending: BTreeSet<String>,
     visible: Vec<String>,
+    /// Files outside of the project that were on screen.
+    outside: HashMap<String, Entry>,
     worker: Option<Client>,
     worker_gen: u32,
     next_id: u64,
@@ -108,7 +113,7 @@ impl State {
         let cat = Catalog::open(&project)?;
         Ok(Self {
             project, cat, out, tx, _watch: None, changed: vec![], burst: None, resync_at: None, offline: false, root_check: Instant::now(),
-            pending: BTreeSet::new(), visible: vec![], worker: None, worker_gen: 0, next_id: 0,
+            pending: BTreeSet::new(), visible: vec![], outside: HashMap::new(), worker: None, worker_gen: 0, next_id: 0,
             in_flight: HashMap::new(), retry: vec![], tries: HashMap::new(), suspects: vec![],
             idle_since: None, reported: 0,
         })
@@ -168,7 +173,20 @@ impl State {
                     None => self.resync_at = Some(now),
                 }
             }
-            Msg::Visible(v) => self.visible = v,
+            Msg::Visible(v, more) => {
+                self.visible = v;
+                // Not worth reading what is no longer looked at.
+                self.pending.retain(|r| !outside(r));
+                for e in more {
+                    self.want_outside(e);
+                }
+            }
+            Msg::ThumbLost(rel, key) if outside(&rel) => {
+                if let Some(e) = self.outside.get(&rel).filter(|e| e.key == key).cloned() {
+                    let _ = std::fs::remove_file(self.project.outside_thumb(key).with_extension("json"));
+                    self.want_outside(Entry { thumb: ThumbState::Pending, ..e });
+                }
+            }
             Msg::ThumbLost(rel, key) => {
                 if let Ok(Some(_)) = self.cat.set_thumb(&rel, key, ThumbState::Pending, None) {
                     self.pending.insert(rel);
@@ -213,7 +231,7 @@ impl State {
         if self._watch.is_none() {
             // Watch before scanning, so nothing can slip in between.
             let tx = self.tx.clone();
-            self._watch = watch(&self.project.root, move |p| drop(tx.send(Msg::Files(p)))).ok();
+            self._watch = watch(&self.project.root, true, move |p| drop(tx.send(Msg::Files(p)))).ok();
         }
         let r = self.cat.sync_all();
         self.synced(r);
@@ -258,21 +276,37 @@ impl State {
 
     /// Deletes cached images that no entry refers to any more (only inside our own cache folder).
     fn clean_cache(&self) {
-        let dir = self.project.cache_dir.join("thumbs");
+        let list = |dir: &str| -> Vec<PathBuf> {
+            let dirs = std::fs::read_dir(self.project.cache_dir.join(dir)).into_iter().flatten().flatten();
+            dirs.flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten().map(|f| f.path())).collect()
+        };
         // List first, then collect keys: a thumbnail made after the listing is never touched.
-        let files: Vec<PathBuf> = std::fs::read_dir(&dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .flat_map(|d| std::fs::read_dir(d.path()).into_iter().flatten().flatten().map(|f| f.path()))
-            .collect();
+        let files = list("thumbs");
         let used: HashSet<PathBuf> = self.cat.entries().values().map(|e| self.project.thumb_path(e.key)).collect();
-        for f in files.iter().filter(|f| !used.contains(*f)) {
+        let old = |f: &PathBuf| std::fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > OUTSIDE_AGE));
+        for f in files.into_iter().filter(|f| !used.contains(f)).chain(list("outside").into_iter().filter(old)) {
             let _ = std::fs::remove_file(f);
         }
     }
 
     // ---- thumbnails ----
+
+    fn entry(&self, rel: &str) -> Option<&Entry> {
+        if outside(rel) { self.outside.get(rel) } else { self.cat.entries().get(rel) }
+    }
+
+    /// Outside of the project there is no catalog: what was found out lies beside the picture.
+    fn want_outside(&mut self, e: Entry) {
+        let note = std::fs::read(self.project.outside_thumb(e.key).with_extension("json")).ok();
+        if let Some(meta) = note.and_then(|b| serde_json::from_slice::<Meta>(&b).ok()) {
+            let thumb = if meta.error.is_some() { ThumbState::Failed } else { ThumbState::Ready };
+            let e = Entry { thumb, meta, ..e };
+            self.outside.insert(e.rel.clone(), e.clone());
+            return self.send(Event::Thumb(e));
+        }
+        self.pending.insert(e.rel.clone());
+        self.outside.insert(e.rel.clone(), e);
+    }
 
     fn next_job(&mut self) -> Option<String> {
         if !self.suspects.is_empty() {
@@ -289,13 +323,13 @@ impl State {
     fn feed_worker(&mut self) {
         while self.in_flight.len() < IN_FLIGHT && !self.offline {
             let Some(rel) = self.next_job() else { break };
-            let Some(e) = self.cat.entries().get(&rel).filter(|e| e.thumb == ThumbState::Pending) else { continue };
-            let key = e.key;
+            let Some(e) = self.entry(&rel).filter(|e| e.thumb == ThumbState::Pending) else { continue };
+            let (key, out) = (e.key, self.project.thumb_of(e));
             if self.in_flight.values().any(|(_, k)| *k == key) {
                 continue;
             }
             self.next_id += 1;
-            let req = Request { id: self.next_id, path: self.project.abs(&rel), out: self.project.thumb_path(key) };
+            let req = Request { id: self.next_id, path: self.project.abs(&rel), out };
             let sent = self.worker().and_then(|w| w.send(&req));
             if let Err(e) = sent {
                 self.send(Event::Error(Some(format!("サムネイル生成プロセスを起動できません: {e:#}"))));
@@ -369,6 +403,14 @@ impl State {
     }
 
     fn finish(&mut self, rel: &str, key: u64, state: ThumbState, meta: Meta) {
+        if outside(rel) {
+            let Some(e) = self.outside.get_mut(rel).filter(|e| e.key == key) else { return };
+            (e.thumb, e.meta) = (state, meta);
+            let (e, note) = (e.clone(), self.project.outside_thumb(key).with_extension("json"));
+            let _ = note.parent().map(std::fs::create_dir_all);
+            let _ = std::fs::write(note, serde_json::to_vec(&e.meta).unwrap_or_default());
+            return self.send(Event::Thumb(e));
+        }
         // The file may have been renamed while it was being rendered; the key stays the same.
         let rel = match self.cat.entries().get(rel) {
             Some(e) if e.key == key => rel.to_string(),

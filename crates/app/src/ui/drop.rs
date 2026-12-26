@@ -1,4 +1,5 @@
-//! Dragging files: between panes, onto folders, tabs and favourites, out to other programs and in from them.
+//! Dragging files: between panes, onto folders, tabs, favourites, the shelf and collections, out to other programs and in from them.
+use super::places::{TO_COLL, TO_OUTSIDE, TO_SHELF, coll_of};
 use super::*;
 
 /// Files on their way.
@@ -9,6 +10,8 @@ pub(super) struct Carry {
     pub outside: bool,
     /// Ctrl and Shift.
     pub keys: (bool, bool),
+    /// Picked up from this tab of the shelf.
+    pub shelf: Option<(u64, String)>,
 }
 
 /// What happens when they are let go now.
@@ -17,6 +20,8 @@ pub(super) struct Aim {
     pub copy: bool,
     pub bounds: Bounds<Pixels>,
     pub no: Option<&'static str>,
+    /// For places that are no folders: what happens there.
+    pub what: Option<String>,
 }
 
 /// Same drive moves, another one copies; Ctrl always copies, Shift always moves.
@@ -44,16 +49,51 @@ impl Main {
         let area = |b: &Bounds<Pixels>| f32::from(b.size.width) * f32::from(b.size.height);
         // A folder lies inside its pane: the smallest one is meant.
         let (bounds, to) = self.zones.iter().filter(|z| z.0.contains(&c.at)).min_by(|a, b| area(&a.0).total_cmp(&area(&b.0)))?;
+        if to.starts_with(places::COLL) {
+            let first = c.paths.first().map(|p| o.project.rel(p));
+            let away = first.as_ref().is_some_and(|r| outside(r));
+            let file = first.as_ref().and_then(|r| self.entries.get(r)).is_some_and(|e| e.kind != Kind::Dir) || c.paths.len() > 1;
+            let n = c.paths.len();
+            let mut aim = Aim { to: to.clone(), copy: false, bounds: *bounds, no: None, what: None };
+            if to.starts_with(TO_SHELF) {
+                if to == TO_SHELF {
+                    aim.bounds = self.shelf_gap(c.at).1;
+                }
+                aim.no = (c.shelf.is_none() && away).then_some("シェルフに置けるのは、プロジェクトの中のものだけです");
+                aim.what = Some(if c.shelf.is_some() { "ここへ移す".into() } else { format!("{n} 件をシェルフに置く（ファイルは動きません）") });
+            } else if to == TO_OUTSIDE {
+                aim.no = (!away).then_some("プロジェクトの中のフォルダです");
+                aim.what = Some("外部フォルダに登録".into());
+            } else {
+                let own = coll_of(to).filter(|_| to != TO_COLL);
+                aim.no = if away || !file {
+                    Some("コレクションに入れられるのは、プロジェクトの中のファイルだけです")
+                } else if own.is_some_and(|i| self.is_auto(i)) {
+                    Some("自動のコレクションには、手で追加できません")
+                } else if own.is_some() && !c.outside && c.shelf.is_none() && self.tabs.cur().p.folder == *to {
+                    Some("いまと同じコレクションです")
+                } else {
+                    None
+                };
+                aim.what = Some(match own {
+                    Some(i) => format!("{n} 件をコレクション「{}」に追加", self.coll_name(i)),
+                    None => format!("{n} 件で新しいコレクションを作る"),
+                });
+            }
+            return Some(aim);
+        }
         let dir = o.project.abs(to);
         let copy = copies(c.paths.first()?, &dir, c.keys);
-        let no = if c.paths.iter().any(|p| clio_files::win::inside(&dir, p)) {
+        let no = if c.shelf.is_some() {
+            Some("シェルフの項目はショートカットです。フォルダへは移せません")
+        } else if c.paths.iter().any(|p| clio_files::win::inside(&dir, p)) {
             Some("自分自身の中には入れられません")
         } else if !copy && c.paths.iter().all(|p| p.parent().is_some_and(|d| clio_files::win::same(d, &dir))) {
             Some("いまと同じフォルダです")
         } else {
             None
         };
-        Some(Aim { to: to.clone(), copy, bounds: *bounds, no })
+        Some(Aim { to: to.clone(), copy, bounds: *bounds, no, what: None })
     }
 
     /// Starts carrying what was pressed.
@@ -61,7 +101,7 @@ impl Main {
         let Some(o) = &self.open else { return };
         let v = self.tabs.cur();
         let paths = if v.selected.contains(rel) { v.selected.iter().map(|r| o.project.abs(r)).collect() } else { vec![o.project.abs(rel)] };
-        self.carry = Some(Carry { paths, at: e.position, outside: false, keys: (e.modifiers.control, e.modifiers.shift) });
+        self.carry = Some(Carry { paths, at: e.position, outside: false, keys: (e.modifiers.control, e.modifiers.shift), shelf: None });
         cx.notify();
     }
 
@@ -78,8 +118,8 @@ impl Main {
             return;
         }
         let Some(Carry { paths, .. }) = self.carry.take() else { return };
-        if hwnd == 0 {
-            return; // a test
+        if hwnd == 0 || paths.is_empty() {
+            return; // a test, or something lost on the shelf
         }
         // The drag runs its own message loop, so it must not start while GPUI's state is borrowed.
         cx.spawn(async move |this, cx| {
@@ -101,16 +141,21 @@ impl Main {
     pub(super) fn carried_in(&mut self, paths: &ExternalPaths, at: Point<Pixels>, keys: (bool, bool), cx: &mut Context<Self>) {
         if self.dialogs.is_empty() && self.open.is_some() {
             self.close_quick(cx);
-            self.carry = Some(Carry { paths: paths.paths().to_vec(), at, outside: true, keys });
+            self.carry = Some(Carry { paths: paths.paths().to_vec(), at, outside: true, keys, shelf: None });
             cx.notify();
         }
     }
 
-    pub(super) fn let_go(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn let_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let aim = self.aim();
         let Some(c) = self.carry.take() else { return };
         cx.notify();
+        let rels = |m: &Self| m.open.as_ref().map_or(vec![], |o| c.paths.iter().map(|p| o.project.rel(p)).collect::<Vec<_>>());
         match aim {
+            Some(Aim { no: None, to, .. }) if to.starts_with(TO_SHELF) => self.drop_on_shelf(&to, c, cx),
+            Some(Aim { no: None, to, .. }) if to == TO_OUTSIDE => self.drop_outside(c.paths, cx),
+            Some(Aim { no: None, to, .. }) if to == TO_COLL => self.new_coll(&rels(self), window, cx),
+            Some(Aim { no: None, to, .. }) if to.starts_with(places::COLL) => self.collect(coll_of(&to).and_then(|i| i.parse().ok()).unwrap_or(0), &rels(self), cx),
             Some(Aim { no: None, to, copy, .. }) => self.transfer(c.paths, &to, copy, cx),
             Some(Aim { no: Some(why), .. }) => self.note = Some(why.into()),
             None => {}
@@ -124,12 +169,9 @@ impl Main {
         let n = c.paths.len();
         let label = match &aim {
             Some(Aim { no: Some(why), .. }) => why.to_string(),
-            Some(a) => {
-                let root = self.open.as_ref().map_or("", |o| o.project.name.as_str());
-                let name = if a.to.is_empty() { root } else { a.to.rsplit('/').next().unwrap() };
-                format!("{n} 件を「{name}」へ{}", if a.copy { "コピー" } else { "移動" })
-            }
-            None => format!("{n} 件"),
+            Some(Aim { what: Some(w), .. }) => w.clone(),
+            Some(a) => format!("{n} 件を「{}」へ{}", self.place_name(&a.to), if a.copy { "コピー" } else { "移動" }),
+            None => format!("{} 件", n.max(1)),
         };
         let good = aim.as_ref().is_some_and(|a| a.no.is_none());
         let frame = aim.filter(|a| a.no.is_none()).map(|a| {
