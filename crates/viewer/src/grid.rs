@@ -4,8 +4,8 @@ use crate::orbit::{Orbit, Sight};
 use clio_viewer::View;
 use glam::{Vec2, Vec3};
 
-/// Steps between numbers, in metres. From the last one on, each is five times the one before.
-const STEPS: [f32; 6] = [0.05, 0.1, 0.25, 0.5, 1.0, 5.0];
+/// Each step between numbers is this many times the one before: 4 cm, 20 cm, 1 m, 5 m, 25 m, 125 m ...
+const BASE: f32 = 5.0;
 /// A step is used from this many times its length away.
 const FROM: f32 = 2.0;
 /// Height of the numbers for each metre of distance, and of the smallest.
@@ -15,61 +15,38 @@ const TEXT_MIN: f32 = 0.006;
 const FAR: f32 = 40.0;
 /// Space between numbers on screen.
 const GAP: f32 = 40.0;
-pub const LINES: usize = 8;
+pub const LINES: usize = 5;
 
-fn step(i: usize) -> f32 {
-    if i < STEPS.len() { STEPS[i] } else { STEPS[5] * 5f32.powi(i as i32 - 5) }
+/// Not finer than 4 cm. Divided at the end, so that whole metres are whole.
+fn step(k: i32) -> f32 {
+    BASE.powi(k) / 25.0
 }
 
-/// The place in the row of steps, and how far it is to the next one.
-fn level(dist: f32) -> (usize, f32) {
-    let k = (0..20).rev().find(|&i| dist >= step(i) * FROM).unwrap_or(0);
-    let (a, b) = (step(k) * FROM, step(k + 1) * FROM);
-    (k, ((dist / a).ln() / (b / a).ln()).clamp(0.0, 1.0))
+/// The step in use, and how far it is to the next one (0 to 1).
+fn level(dist: f32) -> (i32, f32) {
+    let l = (dist / (step(0) * FROM)).log(BASE).max(0.0);
+    (l as i32, l.fract())
 }
 
-fn whole(a: f32, b: f32) -> bool {
-    let q = a / b;
-    q > 0.5 && (q - q.round()).abs() < 1e-3
-}
-
-/// Lines of one level: step, strength, and how thick they are (0 to 1).
-fn lines(k: usize) -> [(f32, f32, f32); 4] {
-    // The next step that is a clear group of these.
-    let above = |s: f32| (0..24).map(step).find(|&n| n > s * 3.5 && whole(n, s)).unwrap();
-    let (s, a) = (step(k), above(step(k)));
-    [(s / 5.0, 0.35, 0.0), (s, 0.55, 0.0), (a, 0.85, 1.0), (above(a), 0.85, 1.0)]
-}
-
-/// Those of two levels on top of each other, the one going as the other comes.
-pub fn at(dist: f32) -> Vec<(f32, f32, f32)> {
+/// Lines: step, strength, and how thick they are (0 to 1). The finest are a fifth of the step between numbers. On the way
+/// to the next level they go, and each of the others becomes what the one below it was; so going nearer only adds lines.
+pub fn at(dist: f32) -> [(f32, f32, f32); LINES] {
     let (k, t) = level(dist);
-    let mut v: Vec<(f32, f32, f32)> = vec![];
-    for (k, w) in [(k, 1.0 - t), (k + 1, t)] {
-        for (s, a, m) in lines(k) {
-            match v.iter_mut().find(|l| (l.0 / s - 1.0).abs() < 1e-3) {
-                Some(l) => (l.1, l.2) = (l.1 + a * w, l.2 + m * w),
-                None => v.push((s, a * w, m * w)),
-            }
-        }
-    }
-    v
+    let s = step(k);
+    [(s / BASE, 0.35 * (1.0 - t), 0.0), (s, 0.55 - 0.2 * t, 0.0), (s * BASE, 0.85 - 0.3 * t, 1.0 - t), (s * 25.0, 0.85, 1.0), (s * 125.0, 0.85 * t, t)]
 }
 
-/// How strong a number is. One that the next level does not have goes in the first half of the way, and new ones come in the other.
-fn strength(v: f32, dist: f32) -> f32 {
-    let (k, t) = level(dist);
-    match (whole(v, step(k)), whole(v, step(k + 1))) {
-        (true, true) => 1.0,
-        (true, false) => (1.0 - t * 2.0).max(0.0),
-        (false, true) => (t * 2.0 - 1.0).max(0.0),
-        _ => 0.0,
-    }
+/// How strong the numbers are that the next level does not have. They stay until its first one is in the picture,
+/// and are gone before they touch each other.
+fn strength(t: f32) -> f32 {
+    1.0 - ((t - 0.42) / 0.45).clamp(0.0, 1.0)
 }
 
 pub fn height(dist: f32) -> f32 {
+    // Smaller where they are as long as "-0.04", so that each has its place.
+    let h = dist * TEXT * (0.75 + 0.25 * (dist / (step(1) * FROM)).log(BASE).clamp(0.0, 1.0));
     // Not over everything where a pebble fills the picture.
-    (dist * TEXT).max(TEXT_MIN.min(dist * TEXT * 2.0))
+    h.max(TEXT_MIN.min(h * 2.0))
 }
 
 /// Two axes that span it: the ground, or what one looks at from the side.
@@ -131,16 +108,18 @@ pub fn labels(o: &Orbit, s: &Sight, size: (u32, u32), width: impl Fn(&str) -> f3
         true
     };
     put("0".into(), Vec3::ZERO, 1.0);
-    // Both levels while one goes and the other comes. The coarser one first: its numbers stay.
-    let fine = if t < 0.5 { k } else { k + 1 };
-    for ax in axes {
-        for sign in [1.0, -1.0] {
+    // The coarse ones first: they stay, and the finer ones stand between them.
+    for (n, strength) in [(k + 2, 1.0), (k + 1, 1.0), (k, strength(t))] {
+        if strength <= 0.02 {
+            continue;
+        }
+        for (ax, sign) in axes.iter().flat_map(|a| [(*a, 1.0), (*a, -1.0)]) {
             let (mut before, mut seen) = (None::<Vec2>, false);
             // Begin where the axis is near instead of counting from the origin.
             let along = o.target.dot(ax) * sign;
-            let first = (((along - far) / step(fine)).floor() as i64).max(1);
+            let first = (((along - far) / step(n)).floor() as i64).max(1);
             for i in first..first + 4000 {
-                let x = i as f32 * step(fine);
+                let x = i as f32 * step(n);
                 let p = ax * (x * sign);
                 if (p - s.origin).length() > far && x > along {
                     break;
@@ -150,16 +129,15 @@ pub fn labels(o: &Orbit, s: &Sight, size: (u32, u32), width: impl Fn(&str) -> f3
                     continue;
                 };
                 seen = true;
-                let a = strength(x, dist);
-                if a <= 0.02 {
-                    continue;
-                }
                 // Too close together, as near the horizon.
                 if before.is_some_and(|b| (q - b).length() < GAP) {
                     break;
                 }
                 before = Some(q);
-                put(written(x * sign), p, a);
+                // Every fifth is one of the coarser ones.
+                if n == k + 2 || i % 5 != 0 {
+                    put(written(x * sign), p, strength);
+                }
             }
         }
     }
@@ -172,34 +150,70 @@ mod tests {
 
     #[test]
     fn steps_of_lines_and_numbers() {
-        for (d, number, line) in [(1300.0, 625.0, 125.0), (260.0, 125.0, 25.0), (60.0, 25.0, 5.0), (12.0, 5.0, 1.0), (2.1, 1.0, 0.2), (1.1, 0.5, 0.1), (0.55, 0.25, 0.05), (0.21, 0.1, 0.02), (0.11, 0.05, 0.01), (0.001, 0.05, 0.01)] {
-            let (k, _) = level(d);
-            assert!((step(k) - number).abs() < 1e-3 && (lines(k)[0].0 - line).abs() < 1e-3, "{d}: {} {:?}", step(k), lines(k));
+        for (d, number) in [(1300.0, 625.0), (260.0, 125.0), (60.0, 25.0), (12.0, 5.0), (9.9, 1.0), (2.1, 1.0), (1.9, 0.2), (0.41, 0.2), (0.39, 0.04), (0.09, 0.04), (0.001, 0.04)] {
+            let s = step(level(d).0);
+            assert!(s == number && (at(d)[0].0 / (number / 5.0) - 1.0).abs() < 1e-5, "{d}: {s} {:?}", at(d));
         }
-        assert_eq!([-0.25, 0.1, 5.0, 125.0, -0.0].map(written), ["-0.25", "0.1", "5", "125", "0"]);
+        assert_eq!([-0.2, 0.04, 5.0, 125.0, -0.0].map(written), ["-0.2", "0.04", "5", "125", "0"]);
+        // All the numbers there can be, without a rest of the arithmetic.
+        for k in 0..6 {
+            for i in 1..2000i64 {
+                let hundredths = i * 4 * 5i64.pow(k);
+                let want = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+                let x = i as f32 * step(k as i32);
+                assert_eq!(written(x), want.trim_end_matches('0').trim_end_matches('.'));
+                assert_eq!(written(-x), format!("-{}", written(x)));
+            }
+        }
     }
 
     #[test]
     fn nothing_jumps() {
         let find = |v: &[(f32, f32, f32)], s: f32| v.iter().find(|l| (l.0 / s - 1.0).abs() < 1e-3).map_or((0.0, 0.0), |l| (l.1, l.2));
+        // Of the numbers at whole steps of level n.
+        let number = |n: i32, d: f32| match level(d) {
+            (k, _) if n > k => 1.0,
+            (k, t) if n == k => strength(t),
+            _ => 0.0,
+        };
         let mut d = 0.05;
         while d < 5000.0 {
             let n = d * 1.01;
             let (a, b) = (at(d), at(n));
-            assert!(a.len() <= LINES);
             for s in a.iter().chain(&b).map(|l| l.0) {
                 let ((x, m), (y, w)) = (find(&a, s), find(&b, s));
-                assert!((x - y).abs() < 0.03 && (m - w).abs() < 0.04, "{s} at {d}: {x} {y} {m} {w}");
+                assert!((x - y).abs() < 0.01 && (m - w).abs() < 0.01, "{s} at {d}: {x} {y} {m} {w}");
+                // Those that are there stay, or grow, on the way nearer.
+                assert!(x >= y - 1e-4 || s > step(level(d).0) * 30.0, "{s} at {d}: {x} {y}");
             }
-            for i in 1..400 {
-                let v = i as f32 * if d < 1.0 { 0.05 } else { 1.0 };
-                assert!((strength(v, d) - strength(v, n)).abs() < 0.06, "{v} at {d}");
+            for i in 0..8 {
+                assert!((number(i, d) - number(i, n)).abs() < 0.02, "{i} at {d}");
             }
             assert!((height(n) / height(d) - 1.0).abs() < 0.02);
             d = n;
         }
-        // The first and last of a level are as strong as they are in the other.
-        assert!(strength(0.1, 0.499) == 0.0 && strength(0.25, 0.499) > 0.98 && strength(0.25, 0.5) == 1.0);
+    }
+
+    #[test]
+    fn numbers_at_every_distance() {
+        let size = (1200, 800);
+        for view in [View::Persp, View::Top, View::Front, View::Side] {
+            let mut dist = 0.1;
+            while dist < 2000.0 {
+                let o = Orbit { view, yaw: 0.6, pitch: 0.35, dist, ..Default::default() };
+                let v = labels(&o, &o.sight(size, dist * 100.0), size, |t| t.len() as f32 * 0.72);
+                assert!(v.iter().any(|l| l.text != "0"), "{view:?} {dist}: {v:?}");
+                assert!(v.iter().all(|l| l.text.trim_start_matches('-').len() < 6), "{view:?} {dist}: {v:?}");
+                // None is left out in the row from left to right.
+                if view == View::Front {
+                    let s = step(level(dist).0);
+                    let n: Vec<i64> = v.iter().filter(|l| l.at.x > 0.0 && (l.strength < 1.0 || level(dist).1 < 0.42)).map(|l| (l.at.x / s).round() as i64).collect();
+                    let last = n.iter().max().copied().unwrap_or(0);
+                    assert!((1..last).all(|i| i % 5 == 0 || n.contains(&i)), "{dist}: {n:?}");
+                }
+                dist *= 1.03;
+            }
+        }
     }
 
     #[test]
