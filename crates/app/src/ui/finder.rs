@@ -407,12 +407,14 @@ impl Main {
         let chip = |id: (&'static str, usize), name: String, on: bool| {
             div().id(id).flex_none().max_w_full().h(s(24.0)).px(s(8.0)).flex().items_center().gap(s(6.0)).rounded(s(3.0)).border_1().cursor_pointer().text_size(s(t.size_small))
                 .bg(rgb(if on { t.picked } else { t.raised })).border_color(rgb(if on { t.mute } else { t.raised })).text_color(rgb(if on { t.strong } else { t.text }))
-                .group(LIT).hover(|x| x.bg(rgb(t.hover)))
+                .group(LIT).hover(|x| x.bg(rgb(t.hover)).text_color(rgb(t.strong)))
                 .child(text(name).min_w_0())
         };
+        // Nothing of it here: it stays in its place, only paler.
+        let none_of = |d: Stateful<Div>| d.bg(rgba(0)).quiet(t.faint);
         let colors = [t.mesh, t.texture, t.hda, t.sbsar, t.other];
-        let kinds: Vec<_> = KINDS.iter().enumerate().filter(|(n, _)| v.kinds[*n] > 0 && self.offers_kind(&v.p.folder, *n) || v.filter.kinds & 1 << n != 0).map(|(n, name)| {
-            chip(("kind", n), name.to_string(), v.filter.kinds & 1 << n != 0)
+        let kinds: Vec<_> = KINDS.iter().enumerate().filter(|(n, _)| self.offers_kind(&v.p.folder, *n) || v.filter.kinds & 1 << n != 0).map(|(n, name)| {
+            chip(("kind", n), name.to_string(), v.filter.kinds & 1 << n != 0).when(v.kinds[n] == 0 && v.filter.kinds & 1 << n == 0, none_of)
                 .child(div().quiet(if v.filter.kinds & 1 << n != 0 { t.dim_on } else { t.dim }).child(listing::thousands(v.kinds[n] as u64)))
                 .border_b(s(2.0)).when(v.filter.kinds & 1 << n != 0, |d| d.border_color(rgb(colors[n])))
                 .on_click(cx.listener(move |m, _, _, cx| {
@@ -422,7 +424,7 @@ impl Main {
         }).collect();
         let mine: Vec<_> = self.mine.list.iter().filter(|f| self.offers_my(&v.p.folder, f.id) || v.filter.has(f.id)).map(|f| {
             let (id, on) = (f.id, v.filter.has(f.id));
-            chip(("mine", id as usize), f.name.clone(), on).max_w(s(200.0)).tooltip(tip("右クリックで編集・複製・並べ替え・削除"))
+            chip(("mine", id as usize), f.name.clone(), on).max_w(s(200.0)).when(!on && v.mine.get(&id).is_none_or(|n| *n == 0), none_of).tooltip(tip("右クリックで編集・複製・並べ替え・削除"))
                 .child(div().flex_none().quiet(if on { t.dim_on } else { t.dim }).child(listing::thousands(v.mine.get(&id).copied().unwrap_or(0) as u64)))
                 .border_b(s(2.0)).border_color(rgb(if on { f.color } else { t.raised }))
                 .child(div().absolute().left_0().top_0().bottom_0().w(s(3.0)).rounded_l(s(3.0)).bg(rgb(f.color)))
