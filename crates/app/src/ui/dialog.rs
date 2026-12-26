@@ -1,6 +1,7 @@
 //! Windows inside the window: questions, lists of failures, and the progress of running operations.
 use super::files::SHOW_AFTER;
 use super::frame::{band, button, text};
+use super::places::Trouble;
 use super::*;
 use clio_files::{Answer, Choice, Clash, Failure};
 use std::path::Path;
@@ -12,13 +13,20 @@ pub(super) enum Dialog {
     Failed { title: String, list: Vec<Failure> },
     /// Closing the window while something runs.
     Quit,
-    /// Editing the menu for the empty area, or the one for files and folders.
-    Menu { blank: bool },
+    /// One tag would become another that is there already; how many files have the two.
+    Merge { from: String, to: String, files: (usize, usize) },
     Tool(editor::ToolForm),
     /// A favourite, or something on the shelf, whose file or folder is gone.
     Lost { link: Link, path: String },
+    /// Many files that would each start a program.
+    Many { rels: Vec<String> },
     /// Deleting a tab of the shelf with something on it.
     DropShelf { id: u64 },
+    /// No name yet for what stands for the root in copied paths.
+    Variable { input: Entity<input::TextInput>, rels: Vec<String>, error: Option<String> },
+    /// The user's data goes to another place; `used`: some is there already.
+    Home { to: PathBuf, used: bool, error: Option<String> },
+    Moved { text: String, new: PathBuf, old: PathBuf, aside: Option<String> },
 }
 
 /// Where something points at a file.
@@ -30,7 +38,7 @@ pub(super) enum Link {
 }
 
 /// The way out of every dialog that has only one.
-fn main_button(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+pub(super) fn main_button(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
     let t = th();
     button(id, label).h(s(28.0)).px(s(14.0)).bg(rgb(t.selected)).border_color(rgb(t.accent)).text_color(rgb(t.strong))
 }
@@ -73,14 +81,23 @@ impl Main {
     }
 
     pub(super) fn dialog_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        cx.stop_propagation();
+        // Other keys may be text for a box in the dialog.
+        if ["enter", "escape", "tab"].contains(&e.keystroke.key.as_str()) {
+            cx.stop_propagation();
+        }
         if self.form_key(e, window, cx) {
             return;
         }
         match (e.keystroke.key.as_str(), self.dialogs.front()) {
             ("enter", Some(Dialog::Lost { link, path })) => self.relocate(*link, path.clone(), window, cx),
+            ("enter", Some(Dialog::Many { .. })) if !e.is_held => self.open_many(window, cx),
+            ("enter", Some(Dialog::Merge { from, to, .. })) => self.merge_now(from.clone(), to.clone(), window, cx),
             ("enter", Some(Dialog::DropShelf { id })) => self.drop_shelf_now(*id, window, cx),
-            ("escape", _) | ("enter", Some(Dialog::Failed { .. })) => self.close_dialog(window, cx),
+            ("enter" | "escape", Some(Dialog::Variable { input, .. })) if input.read(cx).composing() => {}
+            ("enter", Some(Dialog::Variable { .. })) => self.save_variable(window, cx),
+            // It cannot be stopped halfway.
+            ("escape", Some(Dialog::Home { .. })) if self.moving => {}
+            ("escape", _) | ("enter", Some(Dialog::Failed { .. } | Dialog::Moved { .. })) => self.close_dialog(window, cx),
             _ => {}
         }
     }
@@ -90,22 +107,38 @@ impl Main {
         self.find_lost(link, path, window, cx);
     }
 
+    /// Registers the folder that a link leads to, and shows it.
+    pub(super) fn register_lost(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialog(window, cx);
+        if let Some(o) = &self.open {
+            self.add_outside(&[o.project.abs(&path)], cx);
+            if self.external.root_of(&path).is_some() {
+                self.open_place(path, cx);
+            }
+        }
+    }
+
     fn drop_shelf_now(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dialog(window, cx);
-        self.drop_shelf(id, true, window, cx);
+        self.drop_shelf(id, cx);
     }
 
     fn drop_shelf_body(&self, id: u64, cx: &mut Context<Self>) -> Div {
-        let (name, n) = self.shelves.tab(id).map_or((String::new(), 0), |t| (t.name.clone(), t.items.len()));
-        div().flex().flex_col().child(format!("「{name}」には {n} 件が置かれています。タブごとシェルフから外しますか？")).child("ファイルやフォルダそのものは消えません。Ctrl+Z で元に戻せます。").child(
+        let (name, n) = self.shelves.tab(id).map_or((String::new(), 0), |t| (t.name.clone(), t.items.iter().filter(|i| !i.is_bar()).count()));
+        div().flex().flex_col().child(format!("シェルフ「{name}」（{n} 件）を削除しますか？ 開いているすべての分割から消えます。")).child("置いてあるファイルやフォルダそのものは消えません。Ctrl+Z で元に戻せます。").child(
             div().flex().justify_end().gap(s(6.0))
                 .child(button("keep-shelf", "キャンセル").h(s(28.0)).px(s(12.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
-                .child(main_button("drop-shelf", "タブを削除").on_click(cx.listener(move |m, _, w, cx| m.drop_shelf_now(id, w, cx)))),
+                .child(main_button("drop-shelf", "シェルフを削除").on_click(cx.listener(move |m, _, w, cx| m.drop_shelf_now(id, w, cx)))),
         )
     }
 
     /// Called when the user wants to close the window; tells whether it may.
     pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.moving {
+            self.note = Some("個人データを写しています。終わってから閉じてください".into());
+            cx.notify();
+            return false;
+        }
         if self.busy() {
             if !self.dialogs.iter().any(|d| matches!(d, Dialog::Quit)) {
                 self.show_dialog(Dialog::Quit, window, cx);
@@ -133,12 +166,24 @@ impl Main {
         let (title, width, body): (_, f32, _) = match self.dialogs.front()? {
             Dialog::Clash { clash, all, .. } => ("同じ名前のものがあります", 520.0, self.clash_body(clash, *all, cx)),
             Dialog::Failed { title, list } => ("できなかったものがあります", 620.0, self.failed_body(title, list, cx)),
+            Dialog::Lost { link, path } if self.trouble(path) == Some(Trouble::Loose) => ("外部フォルダの登録が外れています", 480.0, self.lost_body(*link, path, cx)),
+            Dialog::Lost { link, path } if self.trouble(path) == Some(Trouble::Away) => ("今は開けません", 480.0, self.lost_body(*link, path, cx)),
             Dialog::Lost { link, path } => (if *link == Link::Favorite { "お気に入りの場所が見つかりません" } else { "シェルフの項目が見つかりません" }, 440.0, self.lost_body(*link, path, cx)),
-            Dialog::DropShelf { id } => ("シェルフのタブを削除", 440.0, self.drop_shelf_body(*id, cx)),
+            Dialog::Many { rels } => ("まとめて開く", 440.0, self.many_body(rels, cx)),
+            Dialog::DropShelf { id } => ("シェルフを削除", 440.0, self.drop_shelf_body(*id, cx)),
+            Dialog::Variable { input, error, .. } => ("変数つきパスの変数名", 560.0, self.variable_body(input, error.as_deref(), window, cx)),
+            Dialog::Home { to, used, error } => ("個人データの保存先を変える", 600.0, self.home_body(to, *used, error.as_deref(), cx)),
+            Dialog::Moved { text, new, old, aside } => ("個人データの保存先", 600.0, self.moved_body(text, new, old, aside.as_deref(), cx)),
             Dialog::Quit => ("処理中です", 460.0, self.quit_body(cx)),
-            Dialog::Menu { blank } => ("メニューを編集", 760.0, self.menu_editor(*blank, cx)),
+            Dialog::Merge { from, to, files } => ("タグの統合", 460.0, self.merge_body(from, to, *files, cx)),
             Dialog::Tool(f) => (if f.id.is_empty() { "外部ツールを追加" } else { "外部ツールを編集" }, 640.0, self.tool_form(f, cx)),
         };
+        let help: Option<(&'static str, &[&str])> = match self.dialogs.front()? {
+            Dialog::Variable { .. } => Some(("variable-help", &["変数名は、Maya や Houdini でプロジェクトのルートを表す環境変数の名前です。", "半角の英数字と _ が使えます（先頭は数字以外）。", "保存先の cliotheca.project.json は、プロジェクトを共有する全員が使うファイルです。書き換えるのは、プロジェクト名と変数名の行だけです。"])),
+            Dialog::Tool(_) => Some(("tool-help", &super::editor::HELP)),
+            _ => None,
+        };
+        let help = help.map(|(id, lines)| self.help_in(id, title, lines, 320.0, true, cx));
         let v = window.viewport_size();
         let room = (f32::from(v.width) / t.scale - 40.0, f32::from(v.height) / t.scale - 80.0);
         let frame = div()
@@ -153,7 +198,7 @@ impl Main {
             .shadow_lg()
             .overflow_hidden()
             .text_size(s(t.size_list))
-            .child(band(title).rounded_none().h(s(32.0)).px(s(14.0)).text_size(s(t.size)))
+            .child(band(title).rounded_none().h(s(32.0)).pl(s(14.0)).pr(s(6.0)).text_size(s(t.size)).children(help))
             .child(body.p(s(14.0)).gap(s(12.0)));
         Some(div().absolute().inset_0().occlude().bg(rgba(0x000000a0)).flex().items_center().justify_center().child(frame))
     }
@@ -167,8 +212,8 @@ impl Main {
             None => String::new(),
         };
         let side = |label: &'static str, p: &Path| {
-            div().flex().gap(s(10.0)).child(div().w(s(76.0)).flex_none().text_color(rgb(t.faint)).child(label)).child(
-                div().flex_1().min_w_0().child(text(place(p)).text_color(rgb(t.item))).child(div().text_color(rgb(t.dim)).text_size(s(t.size_small)).child(describe(p))),
+            div().flex().gap(s(10.0)).child(div().w(s(76.0)).flex_none().quiet(t.faint).child(label)).child(
+                div().flex_1().min_w_0().child(text(place(p)).text_color(rgb(t.item))).child(div().quiet(t.dim).text_size(s(t.size_small)).child(describe(p))),
             )
         };
         let both = c.from_dir && c.to_dir;
@@ -191,7 +236,7 @@ impl Main {
             .child(div().text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(c.to.file_name().unwrap_or_default().to_string_lossy().into_owned()))
             .child(side("今あるもの", &c.to))
             .child(side("入れるもの", &c.from))
-            .child(div().text_color(rgb(t.dim)).text_size(s(t.size_small)).child("「置き換える」を選ぶと、今あるほうはごみ箱に入ります（元に戻せます）。"))
+            .child(div().quiet(t.dim).text_size(s(t.size_small)).child("「置き換える」を選ぶと、今あるほうはごみ箱に入ります（元に戻せます）。"))
             .child(tick)
             .child(buttons)
     }
@@ -205,7 +250,7 @@ impl Main {
                 .child(div().text_color(rgb(t.item)).child(files::relative(&root, &f.path).map_or_else(|| f.path.display().to_string(), |r| format!("/{r}"))))
                 .child(div().text_color(rgb(t.warn)).text_size(s(t.size_small)).child(f.why.clone()))
         });
-        let more = (list.len() > SHOWN).then(|| div().pt(s(6.0)).text_color(rgb(t.dim)).child(format!("ほか {} 件", list.len() - SHOWN)));
+        let more = (list.len() > SHOWN).then(|| div().pt(s(6.0)).quiet(t.dim).child(format!("ほか {} 件", list.len() - SHOWN)));
         div().flex().flex_col().min_h_0()
             .child(div().flex_none().child(format!("{title}: {} 件はできませんでした。これらのファイルは元のままです。", list.len())))
             .child(div().id("failures").flex_1().min_h_0().overflow_y_scroll().px(s(8.0)).rounded(s(t.r_button)).bg(rgb(t.field)).children(rows).children(more))
@@ -215,16 +260,22 @@ impl Main {
     fn lost_body(&self, link: Link, path: &str, cx: &mut Context<Self>) -> Div {
         let t = th();
         let label = match link {
-            Link::Favorite => self.marks.favorites().iter().find(|f| f.path == path).map(|f| f.label()),
-            Link::Shelf(t) => self.shelves.tab(t).and_then(|t| t.items.iter().find(|i| i.place.path == path)).map(|i| i.label()),
+            Link::Favorite => self.marks.favorites().iter().find(|f| f.path == path).map(|f| f.label().to_string()),
+            Link::Shelf(t) => self.shelves.tab(t).and_then(|t| t.items.iter().find(|i| i.place.path == path)).map(|i| self.shelf_label(i)),
         };
-        let label = label.unwrap_or(path).to_string();
+        let label = label.unwrap_or(path.to_string());
         let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(path, self.prefs.full_paths));
         let (gone, find) = (path.to_string(), path.to_string());
+        let (head, why) = match self.trouble(path) {
+            Some(Trouble::Loose) => (format!("「{label}」は、登録した外部フォルダの中にありません"), "フォルダはそのまま残っています。外部フォルダに登録すると、また中を開けます。"),
+            Some(Trouble::Away) => (format!("「{label}」を、今は確かめられません"), "ドライブやネットワークにつながっていないようです。登録は残っていて、つながると、そのまま使えるようになります。"),
+            _ => (format!("「{label}」が見つかりません"), "移動か削除された可能性があります。登録は残っています。"),
+        };
+        let loose = self.trouble(path) == Some(Trouble::Loose);
         div().flex().flex_col()
-            .child(div().flex().gap(s(8.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(div().flex_none().text_color(rgb(t.warn)).child("⚠")).child(div().min_w_0().child(format!("「{label}」が見つかりません"))))
-            .child("移動か削除された可能性があります。登録は残っています。")
-            .child(div().px(s(10.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(t.field)).text_color(rgb(t.dim)).font(t.mono.clone()).text_size(s(t.size_small)).child(full))
+            .child(div().flex().gap(s(8.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(div().flex_none().text_color(rgb(t.warn)).child("⚠")).child(div().min_w_0().child(head)))
+            .child(why)
+            .child(div().px(s(10.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(t.field)).quiet(t.dim).font(t.mono.clone()).text_size(s(t.size_small)).child(full))
             .child(div().flex().flex_wrap().justify_end().gap(s(6.0))
                 .child(button("lost-remove", if link == Link::Favorite { "お気に入りから外す" } else { "シェルフから外す" }).h(s(28.0)).px(s(12.0)).on_click(cx.listener(move |m, _, w, cx| {
                     m.close_dialog(w, cx);
@@ -234,7 +285,28 @@ impl Main {
                     }
                 })))
                 .child(button("lost-close", "閉じる").h(s(28.0)).px(s(12.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
-                .child(main_button("lost-find", "場所を指定し直す…").on_click(cx.listener(move |m, _, w, cx| m.relocate(link, find.clone(), w, cx)))))
+                .child(if loose {
+                    main_button("lost-add", "登録して開く").on_click(cx.listener(move |m, _, w, cx| m.register_lost(find.clone(), w, cx)))
+                } else {
+                    main_button("lost-find", "場所を指定し直す…").on_click(cx.listener(move |m, _, w, cx| m.relocate(link, find.clone(), w, cx)))
+                }))
+    }
+
+    fn merge_now(&mut self, from: String, to: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialog(window, cx);
+        self.retag(&from, &to, false, cx);
+    }
+
+    fn merge_body(&self, from: &str, to: &str, files: (usize, usize), cx: &mut Context<Self>) -> Div {
+        let n = |n: usize| listing::thousands(n as u64);
+        let names = (from.to_string(), to.to_string());
+        div().flex().flex_col().child(format!("タグ「{from}」（{} 件）を、すでにある「{to}」（{} 件）にまとめます。", n(files.0), n(files.1)))
+            .child(format!("「{from}」は一覧からなくなります。Ctrl+Z で元に戻せます。"))
+            .child(
+                div().flex().justify_end().gap(s(6.0))
+                    .child(button("keep-tags", "キャンセル").h(s(28.0)).px(s(12.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
+                    .child(main_button("merge-tags", format!("{} 件をまとめる", n(files.0))).on_click(cx.listener(move |m, _, w, cx| m.merge_now(names.0.clone(), names.1.clone(), w, cx)))),
+            )
     }
 
     fn quit_body(&self, cx: &mut Context<Self>) -> Div {
@@ -246,7 +318,7 @@ impl Main {
     }
 
     /// Bottom right, one line for each operation that takes a while.
-    pub(super) fn progress(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn progress(&self, window: &Window, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let t = th();
         let rows: Vec<_> = self.files.jobs.iter().filter(|j| j.since.elapsed() > SHOW_AFTER).map(|j| {
             let (done, total) = (j.shared.done.load(Ordering::Relaxed), j.shared.total.load(Ordering::Relaxed));
@@ -254,13 +326,15 @@ impl Main {
             let (id, stopping) = (j.id, j.shared.cancel.load(Ordering::Relaxed));
             let state = if stopping { "中止しています…".into() } else if total == 0 { "準備中…".into() } else { format!("{:.0}%", part * 100.0) };
             div().flex().flex_col().gap(s(5.0)).p(s(10.0))
-                .child(div().flex().items_center().gap(s(8.0)).child(text(j.title.clone()).flex_1().min_w_0().text_color(rgb(t.strong))).child(div().flex_none().text_color(rgb(t.dim)).child(state))
+                .child(div().flex().items_center().gap(s(8.0)).child(text(j.title.clone()).flex_1().min_w_0().text_color(rgb(t.strong))).child(div().flex_none().quiet(t.dim).child(state))
                     .when(!stopping, |d| d.child(button(("cancel", id), "キャンセル").on_click(cx.listener(move |m, _, _, cx| m.cancel_job(id, cx))))))
                 .child(div().h(s(4.0)).w_full().rounded(px(2.0)).bg(rgb(t.raised_edge)).child(div().h_full().w(relative(part)).rounded(px(2.0)).bg(rgb(t.accent))))
-                .child(text(j.shared.name.lock().unwrap().clone()).text_size(s(t.size_small)).text_color(rgb(t.faint)))
+                .child(text(j.shared.name.lock().unwrap().clone()).text_size(s(t.size_small)).quiet(t.faint))
         }).collect();
         (!rows.is_empty()).then(|| {
-            div().absolute().right(s(14.0)).bottom(s(32.0)).w(s(360.0)).occlude().bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge)).rounded(s(t.r_band)).shadow_lg().text_size(s(t.size_list)).children(rows)
+            // Above the status bar and the bar at the bottom of a pane; with one pane over the other, not up to the bar of the upper one.
+            let free = if self.setup_front() || self.open.is_none() { 400.0 } else { self.pane_size(self.tabs.tab().panes.len() - 1, window).1 - 40.0 };
+            div().id("progress").absolute().right(s(14.0)).bottom(s(64.0)).max_h(s(free.max(80.0))).overflow_y_scroll().w(s(360.0)).occlude().bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge)).rounded(s(t.r_band)).shadow_lg().text_size(s(t.size_list)).children(rows)
         })
     }
 }

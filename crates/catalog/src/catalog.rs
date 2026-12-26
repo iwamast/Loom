@@ -10,8 +10,9 @@ use std::time::UNIX_EPOCH;
 const SCHEMA: i32 = 2;
 /// Files whose content is only fetched when it is read.
 const ONLINE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
-const IGNORED: &[&str] =
-    &[".git", ".svn", ".hg", ".vs", "$recycle.bin", "system volume information", "thumbs.db", "desktop.ini"];
+const HIDDEN: u32 = 0x2;
+const DIRECTORY: u32 = 0x10;
+const SYSTEM: u32 = 0x4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -118,14 +119,44 @@ fn time(t: std::io::Result<std::time::SystemTime>) -> i64 {
     t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| (d.as_nanos() / 100) as i64)
 }
 
-fn ignored(name: &str, more: &[String]) -> bool {
-    let n = name.to_lowercase();
-    // Files being unpacked wait in folders of this name (crates/files/src/archive.rs).
-    n.starts_with(".cliotheca-tmp-") || IGNORED.contains(&n.as_str()) || more.contains(&n)
+/// What is left out: hidden files as in the Explorer, and what the user names. All in lower case.
+#[derive(Default)]
+struct Skip {
+    /// Hidden files are wanted. Those that belong to Windows as well stay out, as in the Explorer.
+    hidden: bool,
+    names: Vec<String>,
+    /// From the root, for those that were given with a `/`.
+    paths: Vec<String>,
+}
+
+impl Skip {
+    fn new(p: &Project) -> Self {
+        let mut s = Self { hidden: p.hidden, ..Self::default() };
+        for x in p.shared.ignore.iter().chain(&p.exclude) {
+            let x = x.trim().replace('\\', "/").to_lowercase();
+            let path = x.trim_matches('/');
+            if path.is_empty() {
+                continue;
+            }
+            if x.contains('/') { s.paths.push(path.into()) } else { s.names.push(x) }
+        }
+        s
+    }
+
+    fn hits(&self, rel: &str) -> bool {
+        let rel = rel.to_lowercase();
+        let n = rel.rsplit('/').next().unwrap();
+        // Our own, half written: files being unpacked (crates/files/src/archive.rs) and the shared settings.
+        n.starts_with(".cliotheca-tmp-") || n == "cliotheca.project.json.tmp" || self.names.iter().any(|x| x == n) || self.paths.contains(&rel)
+    }
+
+    fn unseen(&self, attributes: u32) -> bool {
+        attributes & HIDDEN != 0 && (!self.hidden || attributes & SYSTEM != 0)
+    }
 }
 
 /// What is directly in the folder at `dir`, whose path in the catalog is `rel`.
-fn scan(dir: &Path, rel: &str, more: &[String]) -> std::io::Result<Vec<Found>> {
+fn scan(dir: &Path, rel: &str, skip: &Skip) -> std::io::Result<Vec<Found>> {
     use std::os::windows::fs::MetadataExt;
     let mut out = vec![];
     for e in std::fs::read_dir(dir)?.flatten() {
@@ -133,10 +164,10 @@ fn scan(dir: &Path, rel: &str, more: &[String]) -> std::io::Result<Vec<Found>> {
         // On Windows this metadata comes with the listing: no extra disk access.
         let Ok(m) = e.metadata() else { continue };
         // Links and junctions are skipped: they can loop back into the project.
-        if ignored(&name, more) || m.is_symlink() {
+        let rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        if m.is_symlink() || skip.unseen(m.file_attributes()) || skip.hits(&rel) {
             continue;
         }
-        let rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
         out.push(if m.is_dir() {
             Found { rel, kind: Kind::Dir, size: 0, mtime: 0, created: 0, online: false }
         } else {
@@ -148,16 +179,28 @@ fn scan(dir: &Path, rel: &str, more: &[String]) -> std::io::Result<Vec<Found>> {
 
 /// A folder outside of the project. Nothing is opened, so nothing is downloaded.
 /// `online`: the drive does not tell which files are only online, so any may be.
-pub fn look(dir: &Path, rel: &str, online: bool) -> std::io::Result<Vec<Entry>> {
-    let found = scan(dir, rel, &[])?;
-    Ok(found.into_iter().map(|f| {
-        let on = (f.online || online) && f.kind != Kind::Dir;
-        let mut e = Entry::new(f);
-        if on {
-            (e.online, e.thumb) = (true, ThumbState::None);
-        }
-        e
-    }).collect())
+/// `hidden`: with the hidden files.
+pub fn look(dir: &Path, rel: &str, online: bool, hidden: bool) -> std::io::Result<Vec<Entry>> {
+    let found = scan(dir, rel, &Skip { hidden, ..Skip::default() })?;
+    Ok(found.into_iter().map(|f| told(f, online)).collect())
+}
+
+fn told(f: Found, online: bool) -> Entry {
+    let on = (f.online || online) && f.kind != Kind::Dir;
+    let mut e = Entry::new(f);
+    if on {
+        (e.online, e.thumb) = (true, ThumbState::None);
+    }
+    e
+}
+
+/// One thing outside of the project, from what its folder tells about it. Equal to what `look` finds there.
+/// `times`: changed and made, in steps of 100 ns since 1970.
+pub fn entry_at(rel: &str, attributes: u32, size: u64, times: (i64, i64), online: bool) -> Entry {
+    let dir = attributes & DIRECTORY != 0;
+    let kind = if dir { Kind::Dir } else { Kind::of(rel.rsplit('/').next().unwrap()) };
+    let (size, times) = if dir { (0, (0, 0)) } else { (size, times) };
+    told(Found { rel: rel.into(), kind, size, mtime: times.0, created: times.1, online: !dir && attributes & ONLINE != 0 }, online)
 }
 
 /// Folders carry no identity of their own: judge by where their files went.
@@ -224,7 +267,7 @@ impl Delta {
 
 pub struct Catalog {
     root: PathBuf,
-    ignore: Vec<String>,
+    skip: Skip,
     db: Connection,
     entries: BTreeMap<String, Entry>,
 }
@@ -290,16 +333,61 @@ impl Catalog {
                 (open_db(&file).with_context(|| file.display().to_string())?, BTreeMap::new())
             }
         };
-        let ignore = p.shared.ignore.iter().map(|s| s.to_lowercase());
-        Ok(Self { root: p.root.clone(), ignore: ignore.collect(), db, entries })
+        Ok(Self { root: p.root.clone(), skip: Skip::new(p), db, entries })
     }
 
     pub fn entries(&self) -> &BTreeMap<String, Entry> {
         &self.entries
     }
 
-    fn ignored(&self, name: &str) -> bool {
-        ignored(name, &self.ignore)
+    /// After the names to leave out changed. The next full walk tells what that means.
+    pub fn set_skip(&mut self, p: &Project) {
+        self.skip = Skip::new(p);
+    }
+
+    /// Reads everything anew. Files that are the same keep their picture and the day they came.
+    pub fn rebuild(&mut self) -> Result<Delta> {
+        let old = std::mem::take(&mut self.entries);
+        self.db.execute("DELETE FROM entry", [])?;
+        let mut d = match self.sync_all() {
+            Ok(d) => d,
+            Err(e) => {
+                // The folder cannot be read now: what was known is still the best there is.
+                self.entries = old;
+                let all: Vec<_> = self.entries.values().cloned().collect();
+                self.write_all(&all)?;
+                return Err(e);
+            }
+        };
+        for e in &mut d.upserted {
+            match old.get(&e.rel) {
+                Some(o) if (o.kind, o.size, o.mtime) == (e.kind, e.size, e.mtime) => *e = o.clone(),
+                Some(o) => e.added = o.added,
+                None => e.added = time(Ok(std::time::SystemTime::now())),
+            }
+        }
+        self.write_all(&d.upserted)?;
+        d.removed = old.into_keys().filter(|r| !self.entries.contains_key(r)).collect();
+        Ok(d)
+    }
+
+    /// All pictures are to be made again.
+    pub fn forget_thumbs(&mut self) -> Result<Vec<Entry>> {
+        let all: Vec<_> = self.entries.values().filter(|e| !matches!(e.thumb, ThumbState::None | ThumbState::Pending)).map(|e| Entry { thumb: ThumbState::Pending, ..e.clone() }).collect();
+        self.write_all(&all)?;
+        Ok(all)
+    }
+
+    fn write_all(&mut self, all: &[Entry]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for e in all {
+            write(&tx, e)?;
+        }
+        tx.commit()?;
+        for e in all {
+            self.entries.insert(e.rel.clone(), e.clone());
+        }
+        Ok(())
     }
 
     fn abs(&self, rel: &str) -> PathBuf {
@@ -312,7 +400,7 @@ impl Catalog {
         let mut out = vec![];
         let mut stack = vec![dir.to_string()];
         while let Some(d) = stack.pop() {
-            match scan(&self.abs(&d), &d, &self.ignore) {
+            match scan(&self.abs(&d), &d, &self.skip) {
                 Ok(v) => {
                     if deep {
                         stack.extend(v.iter().filter(|f| f.kind == Kind::Dir).map(|f| f.rel.clone()));
@@ -359,7 +447,7 @@ impl Catalog {
         for p in paths {
             let Ok(rel) = p.strip_prefix(&self.root) else { continue };
             let rel = rel.to_string_lossy().replace('\\', "/");
-            if rel.split('/').any(|c| self.ignored(c)) {
+            if rel.match_indices('/').map(|(i, _)| i).chain([rel.len()]).any(|i| self.skip.hits(&rel[..i])) {
                 continue;
             }
             dirs.insert(parent(&rel).to_string());
@@ -544,6 +632,7 @@ mod tests {
         fs::create_dir_all(root.join("Tex/Sub")).unwrap();
         fs::create_dir_all(root.join(".git")).unwrap();
         fs::write(root.join(".git/x.png"), "x").unwrap();
+        mark(&root.join(".git"), "+h");
         fs::write(root.join("Tex/a.png"), "aaa").unwrap();
         fs::write(root.join("Tex/Sub/b.fbx"), "bb").unwrap();
         fs::write(root.join("Tex/c.hda"), "c").unwrap();
@@ -551,6 +640,10 @@ mod tests {
         let mut c = Catalog::open(&p).unwrap();
         c.sync_all().unwrap();
         T { _tmp: tmp, p, c }
+    }
+
+    fn mark(p: &Path, how: &str) {
+        assert!(std::process::Command::new("attrib").args(how.split(' ')).arg(p).status().unwrap().success());
     }
 
     fn names(c: &Catalog) -> Vec<&str> {
@@ -572,6 +665,82 @@ mod tests {
         check(&mut t);
         let again = Catalog::open(&t.p).unwrap();
         assert_eq!(again.entries(), t.c.entries());
+    }
+
+    #[test]
+    fn hidden_as_in_the_explorer() {
+        let mut t = setup();
+        let n = names(&t.c).len();
+        let (git, a, sub) = (t.p.abs(".git"), t.p.abs("Tex/a.png"), t.p.abs("Tex/Sub"));
+        // Nothing is left out by its name: without the mark it is there.
+        mark(&git, "-h");
+        assert_eq!(t.c.sync_paths(&[git.clone()]).unwrap().upserted.len(), 2);
+        check(&mut t);
+        mark(&git, "+h");
+        mark(&a, "+h");
+        mark(&sub, "+h");
+        let d = t.c.sync_paths(&[git.clone(), a.clone(), sub.clone()]).unwrap();
+        assert_eq!((d.removed.len(), names(&t.c)), (5, vec!["Tex", "Tex/c.hda"]));
+        check(&mut t);
+        // What changes inside of a hidden folder means nothing.
+        fs::write(t.p.abs(".git/y.png"), "y").unwrap();
+        assert!(t.c.sync_paths(&[t.p.abs(".git/y.png")]).unwrap().is_empty());
+        // Wanted, but not what belongs to Windows.
+        mark(&a, "+h +s");
+        t.p.hidden = true;
+        t.c.set_skip(&t.p);
+        t.c.sync_all().unwrap();
+        assert_eq!(names(&t.c).len(), n + 3 - 1);
+        assert!(!t.c.entries().contains_key("Tex/a.png"));
+        assert_eq!(look(&t.p.abs("Tex"), "G:/Tex", false, true).unwrap().len(), 2);
+        assert_eq!(look(&t.p.abs("Tex"), "G:/Tex", false, false).unwrap().len(), 1);
+        mark(&a, "-h -s");
+        t.c.sync_paths(&[a]).unwrap();
+        assert!(t.c.entries().contains_key("Tex/a.png"));
+        check(&mut t);
+    }
+
+    /// `CLIO_WALK=folder cargo test --release walk_time -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn walk_time() {
+        let root = PathBuf::from(std::env::var("CLIO_WALK").unwrap());
+        for hidden in [false, true, false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut p = Project::open_in(&root, &tmp.path().join("R"), &tmp.path().join("L")).unwrap();
+            p.hidden = hidden;
+            let mut c = Catalog::open(&p).unwrap();
+            let mut ms = vec![];
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                c.sync_all().unwrap();
+                ms.push(t.elapsed().as_millis());
+            }
+            println!("hidden {hidden}: {} entries, first {} ms, again {} {} ms", c.entries().len(), ms[0], ms[1], ms[2]);
+        }
+    }
+
+    #[test]
+    fn leaving_out_and_rebuilding() {
+        let mut t = setup();
+        let old = t.c.entries().clone();
+        t.c.set_thumb("Tex/a.png", old["Tex/a.png"].key, ThumbState::Ready, None).unwrap();
+        t.p.exclude = vec!["*".into(), "C.hda".into(), "tex/SUB/".into(), " ".into()];
+        t.c.set_skip(&t.p);
+        assert_eq!(t.c.sync_all().unwrap().removed.len(), 3);
+        assert_eq!(names(&t.c), ["Tex", "Tex/a.png"]);
+        fs::write(t.p.abs("Tex/Sub/new.png"), "n").unwrap();
+        let d = [t.p.abs("Tex/Sub/new.png")];
+        assert!(t.c.sync_paths(&d).unwrap().is_empty());
+        t.p.exclude.clear();
+        t.c.set_skip(&t.p);
+        let d = t.c.rebuild().unwrap();
+        assert!(d.removed.is_empty() && d.upserted.len() == 6);
+        assert_eq!((t.c.entries()["Tex/a.png"].thumb, t.c.entries()["Tex/a.png"].added), (ThumbState::Ready, old["Tex/a.png"].added));
+        check(&mut t);
+        let v = t.c.forget_thumbs().unwrap();
+        assert!(v.len() == 1 && v[0].thumb == ThumbState::Pending);
+        check(&mut t);
     }
 
     #[test]
@@ -609,13 +778,13 @@ mod tests {
     #[test]
     fn looks_into_other_folders() {
         let t = setup();
-        let v = look(&t.p.abs("Tex"), "D:/Tex", false).unwrap();
+        let v = look(&t.p.abs("Tex"), "D:/Tex", false, false).unwrap();
         let mut n: Vec<_> = v.iter().map(|e| (e.rel.as_str(), e.thumb)).collect();
         n.sort_by_key(|x| x.0);
         assert_eq!(n, [("D:/Tex/Sub", ThumbState::None), ("D:/Tex/a.png", ThumbState::Pending), ("D:/Tex/c.hda", ThumbState::None)]);
-        let v = look(&t.p.abs("Tex"), "G:", true).unwrap();
+        let v = look(&t.p.abs("Tex"), "G:", true, false).unwrap();
         assert!(v.iter().all(|e| e.online == (e.kind != Kind::Dir) && e.thumb == ThumbState::None));
-        assert!(look(&t.p.abs("gone"), "x", false).is_err());
+        assert!(look(&t.p.abs("gone"), "x", false, false).is_err());
     }
 
     #[test]

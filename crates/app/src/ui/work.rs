@@ -1,6 +1,6 @@
 //! What is open: browser tabs, each with one or two panes. Only data, nothing about drawing.
 use super::*;
-use clio_catalog::{PanePref, TabPref};
+use clio_catalog::{PanePref, Scope, TabPref};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const HISTORY: usize = 100;
@@ -14,13 +14,18 @@ fn next_id() -> usize {
 pub struct View {
     pub id: usize,
     pub p: PanePref,
+    /// What the search box asks for, with the conditions of its panel.
+    pub query: Filter,
+    /// The kinds and own filters of the row above the files. They wait while there is a search.
     pub filter: Filter,
     pub filters_open: bool,
     /// Files of each kind that the filters look at, and the folder and scope they were counted for.
     pub kinds: [usize; 5],
     /// The same for own filters, by their number.
     pub mine: HashMap<u64, usize>,
-    pub counted: Option<(String, clio_catalog::Scope)>,
+    pub counted: Option<(String, Scope)>,
+    /// The same kinds where the search looks.
+    pub asked: ([usize; 5], Option<(String, Scope)>),
     /// What is listed. Empty while the tab is in the background.
     pub items: Vec<String>,
     pub selected: BTreeSet<String>,
@@ -35,14 +40,43 @@ pub struct View {
 impl View {
     pub fn new(p: PanePref) -> Self {
         Self {
-            id: next_id(), p, filter: Filter::default(), filters_open: false, kinds: [0; 5], mine: HashMap::new(), counted: None, items: vec![], selected: BTreeSet::new(), anchor: None,
+            id: next_id(), p, query: Filter::default(), filter: Filter::default(), filters_open: false, kinds: [0; 5], mine: HashMap::new(), counted: None, asked: ([0; 5], None), items: vec![], selected: BTreeSet::new(), anchor: None,
             scroll: UniformListScrollHandle::new(), slider: Rc::default(), back: vec![], forward: vec![],
         }
     }
 
+    pub fn searching(&self) -> bool {
+        self.query.active()
+    }
+
+    /// Where the filters look.
+    pub fn row_scope(&self) -> Scope {
+        if self.p.below { Scope::Below } else { Scope::Folder }
+    }
+
+    /// What decides about the list: the search, or else the filters.
+    pub fn asks(&self) -> (&Filter, Scope) {
+        if self.searching() { (&self.query, self.p.scope()) } else { (&self.filter, self.row_scope()) }
+    }
+
+    pub fn narrowed(&self) -> bool {
+        self.asks().0.active()
+    }
+
+    /// Whether the list is one of everything below the folder.
+    pub fn looks_below(&self) -> bool {
+        let (f, scope) = self.asks();
+        f.active() && scope == Scope::Below
+    }
+
     /// The list may hold files from below the folder.
     pub fn flat(&self) -> bool {
-        places::coll_of(&self.p.folder).is_some() || self.filter.active() && self.p.scope() != clio_catalog::Scope::Folder
+        let (f, scope) = self.asks();
+        places::coll_of(&self.p.folder).is_some() || f.active() && scope != Scope::Folder
+    }
+
+    pub fn uncount(&mut self) {
+        (self.counted, self.asked.1) = (None, None);
     }
 
     pub fn to_top(&self) {
@@ -153,6 +187,10 @@ impl Tabs {
     }
 
     /// Pane `i` of the tab on screen.
+    pub fn pane_mut(&mut self, i: usize) -> &mut View {
+        &mut self.tab_mut().panes[i]
+    }
+
     pub fn pane(&self, i: usize) -> &View {
         &self.tab().panes[i]
     }
@@ -176,6 +214,46 @@ impl Tabs {
         let p = self.cur().p.clone();
         self.at += 1;
         self.list.insert(self.at, Tab::new(p));
+    }
+
+    /// Puts the pane of another tab beside, above or below the one of the current tab. Whether that was possible.
+    pub fn join(&mut self, id: usize, vertical: bool, first: bool) -> bool {
+        if !self.can_join(id) {
+            return false;
+        }
+        let i = self.list.iter().position(|t| t.id == id).unwrap();
+        let v = self.list.remove(i).panes.remove(0);
+        self.at -= usize::from(i < self.at);
+        let t = self.tab_mut();
+        (t.vertical, t.ratio, t.at) = (vertical, 0.5, usize::from(!first));
+        t.panes.insert(t.at, v);
+        true
+    }
+
+    /// The second pane goes into a tab of its own, right of this one. In front stays what was being worked in.
+    pub fn apart(&mut self, id: usize) -> bool {
+        let Some(i) = self.list.iter().position(|t| t.id == id && t.panes.len() > 1) else { return false };
+        let (t, front) = (&mut self.list[i], self.at);
+        let (v, second) = (t.panes.remove(1), t.at == 1);
+        (t.at, t.vertical, t.ratio) = (0, false, 0.5);
+        self.list.insert(i + 1, Tab { id: next_id(), panes: vec![v], at: 0, vertical: false, ratio: 0.5 });
+        if front > i || front == i && second {
+            self.at += 1;
+        }
+        true
+    }
+
+    /// Another tab, and both of one pane.
+    pub fn can_join(&self, id: usize) -> bool {
+        id != self.tab().id && self.tab().panes.len() == 1 && self.list.iter().any(|t| t.id == id && t.panes.len() == 1)
+    }
+
+    /// Moves a tab to another place. The current one stays the current one.
+    pub fn order(&mut self, from: usize, to: usize) {
+        let now = self.tab().id;
+        let t = self.list.remove(from);
+        self.list.insert(to, t);
+        self.at = self.list.iter().position(|t| t.id == now).unwrap();
     }
 
     /// The last tab is replaced by one at the project's root.
@@ -254,6 +332,18 @@ mod tests {
 
     fn view(folder: &str) -> View {
         View::new(PanePref { folder: folder.into(), ..Default::default() })
+    }
+
+    #[test]
+    fn two_panes_become_two_tabs() {
+        let make = |at: usize, front: usize| {
+            let two = Tab { id: next_id(), panes: vec![view("a"), view("b")], at, vertical: true, ratio: 0.3 };
+            let mut t = Tabs { list: vec![Tab::new(PanePref::default()), two, Tab::new(PanePref::default())], at: front };
+            let id = t.list[1].id;
+            assert!(t.apart(id) && !t.apart(id));
+            (t.list.iter().map(|t| t.panes.iter().map(|v| v.p.folder.clone()).collect::<String>()).collect::<Vec<_>>().join(","), t.at)
+        };
+        assert_eq!([make(0, 1), make(1, 1), make(1, 0), make(0, 2)], [(",a,b,".into(), 1), (",a,b,".into(), 2), (",a,b,".into(), 0), (",a,b,".into(), 3)]);
     }
 
     #[test]

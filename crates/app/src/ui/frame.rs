@@ -1,4 +1,5 @@
 //! Title bar, status bar, the split between the panels, and pieces shared by all parts.
+use super::help::Layer;
 use super::tabs::TABS_H;
 use super::*;
 
@@ -7,12 +8,12 @@ pub(super) const DETAILS: Range<f32> = 240.0..520.0;
 const STRIP: f32 = 30.0;
 const TITLE_H: f32 = 40.0;
 const STATUS_H: f32 = 22.0;
-/// The search keys are written in the status bar of windows at least this wide.
-const KEYS_FROM: f32 = 1200.0;
+/// The button for the project has its label in windows at least this wide.
+const LABEL_FROM: f32 = 1100.0;
 /// Smallest width and height of one of two panes.
 const HALF: (f32, f32) = (220.0, 160.0);
 /// Space around and between the panels.
-const MARGIN: f32 = 4.0;
+pub(super) const MARGIN: f32 = 4.0;
 /// The panels give way before the file pane gets narrower than this.
 const MIN_PANE: f32 = 440.0;
 
@@ -24,12 +25,22 @@ pub(super) enum Drag {
     Details,
     /// The border between two panes.
     Ratio,
-    /// The current tab.
+    /// The pressed tab.
     Tab,
     /// The current tab of the shelf.
     Shelf,
+    /// Between two parts of the shelf.
+    ShelfEdge,
     /// The selected favourite, or a heading of the side bar.
     SideRow,
+    /// A tool of the panes, while they are put in order.
+    Part,
+    /// A head of the list.
+    Column,
+    /// The border of a column.
+    Width,
+    /// A line of a list in the settings.
+    SetRow,
 }
 
 thread_local! {
@@ -76,7 +87,7 @@ pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -
         .border_color(rgb(t.raised_edge))
         .text_color(rgb(t.item))
         .text_size(s(t.size_list))
-        .hover(|x| x.bg(rgb(t.hover)))
+        .group(LIT).hover(|x| x.bg(rgb(t.hover)))
         .cursor_pointer()
         .child(text(label).min_w_0())
 }
@@ -92,7 +103,7 @@ pub(super) fn icon_button(id: impl Into<ElementId>, name: &'static str, help: im
         .justify_center()
         .rounded(s(t.r_button))
         .when(on, |d| d.bg(rgb(t.selected)))
-        .hover(|x| x.bg(rgb(t.hover)))
+        .group(LIT).hover(|x| x.bg(rgb(t.hover)))
         .cursor_pointer()
         .tooltip(tip(help))
         .child(icon(name, 14.0, if on { t.item } else { t.dim }))
@@ -125,7 +136,7 @@ pub(super) fn choice(id: impl Into<ElementId>, name: impl Into<SharedString>, on
         .min_h(s(26.0))
         .px(s(8.0))
         .text_size(s(t.size_list))
-        .hover(|x| x.bg(rgb(t.hover)))
+        .group(LIT).hover(|x| x.bg(rgb(t.hover)))
         .cursor_pointer()
         .child(div().w(s(12.0)).flex_none().child(if on { "✓" } else { "" }))
         .child(text(name).min_w_0())
@@ -170,13 +181,24 @@ impl Main {
         Some(at.child(deferred(anchored().anchor(corner).snap_to_window_with_margin(px(6.0)).child(list)).with_priority(1)))
     }
 
+    /// In a small window, or with everything enlarged, there may be no room for it.
+    pub(super) fn details_shown(&self, window: &Window) -> bool {
+        self.layout.details_open && f32::from(window.viewport_size().width) / th().scale + 0.5 >= SIDE.start + DETAILS.start + 4.0 * MARGIN + 2.0 * HALF.0 + MARGIN
+    }
+
+    /// Width between the side bar and the details panel.
+    pub(super) fn pane_room(&self, window: &Window) -> f32 {
+        self.center(window).0
+    }
+
     /// Widths of the side bar and the details panel that leave room for the files.
     pub(super) fn panels(&self, window: &Window) -> (f32, f32) {
         let total = f32::from(window.viewport_size().width) / th().scale;
         let l = &self.layout;
-        let (mut side, mut details) = (l.side, if l.details_open { l.details } else { STRIP });
+        let open = self.details_shown(window);
+        let (mut side, mut details) = (l.side, if self.setup_front() { 0.0 } else if open { l.details } else { STRIP });
         let mut over = side + details + 4.0 * MARGIN + MIN_PANE.max(2.0 * HALF.0 + MARGIN) - total;
-        if l.details_open && over > 0.0 {
+        if open && !self.setup_front() && over > 0.0 {
             let give = over.min(details - DETAILS.start);
             (details, over) = (details - give, over - give);
         }
@@ -212,7 +234,7 @@ impl Main {
             Some(Drag::Slider) => return self.slide(e.position.x, cx),
             Some(Drag::Side) => self.layout.side = (x - 1.5 * MARGIN).clamp(SIDE.start, SIDE.end).round(),
             Some(Drag::Details) => self.layout.details = (total - x - 1.5 * MARGIN).clamp(DETAILS.start, DETAILS.end).round(),
-            Some(Drag::Tab) => return self.drag_tab(e.position.x, cx),
+            Some(Drag::Tab) => return self.drag_tab(e.position, cx),
             Some(Drag::Ratio) => {
                 let ((side, _), (w, h)) = (self.panels(window), self.center(window));
                 let y = f32::from(e.position.y) / th().scale - TITLE_H - self.shelf_h() - MARGIN - TABS_H;
@@ -221,9 +243,11 @@ impl Main {
                 let want = (at - MARGIN / 2.0) / (len - MARGIN);
                 t.ratio = halves(len, want, min)[0] / (len - MARGIN);
             }
-            Some(Drag::Shelf) => return self.drag_shelf(e.position.x, cx),
-            Some(Drag::SideRow) => return self.drag_side(e.position.y, cx),
-            None => return,
+            Some(Drag::Shelf) => return self.drag_shelf(e.position, cx),
+            Some(Drag::ShelfEdge) => return self.drag_part_edge(e.position.x, window, cx),
+            Some(Drag::SideRow) => return self.drag_side(e.position, cx),
+            Some(Drag::Width) => return self.drag_edge(e.position.x, cx),
+            Some(Drag::Part | Drag::Column | Drag::SetRow) | None => return,
         }
         cx.notify();
     }
@@ -285,21 +309,22 @@ impl Main {
             .h(s(TITLE_H))
             .flex()
             .items_center()
-            .bg(rgb(t.title))
+            .bg(t.sheer(t.title, 0.18))
             .border_b_1()
             .border_color(rgb(t.edge))
             .window_control_area(WindowControlArea::Drag)
             .child(
-                div().flex_none().flex().items_center().gap(s(6.0)).pl(s(12.0)).pr(s(16.0)).child(icon("logo", 20.0, 0xc8c8c8))
+                div().flex_none().flex().items_center().gap(s(6.0)).pl(s(12.0)).pr(s(16.0)).child(icon("logo", 20.0, t.logo))
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child("Cliotheca")),
             )
             .child(div().flex_1().min_w_0().flex().justify_center().children(self.open.is_some().then(|| self.search_box(window, cx))))
             .child(div().w(s(16.0)).flex_none())
+            .children((f32::from(window.viewport_size().width) / t.scale >= LABEL_FROM).then(|| div().flex_none().pr(s(8.0)).text_size(s(t.size_list)).quiet(t.dim).child("プロジェクト")))
             .child(project)
             .child(div().w(s(8.0)).flex_none())
             .child(control("minimize", WindowControlArea::Min, t.hover))
             .child(control(max, WindowControlArea::Max, t.hover))
-            .child(control("close", WindowControlArea::Close, 0xb03030))
+            .child(control("close", WindowControlArea::Close, t.close))
     }
 
     fn project_menu(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -318,22 +343,18 @@ impl Main {
         }, cx)
     }
 
-    fn status_bar(&self, window: &Window) -> Div {
+    fn status_bar(&self) -> Div {
         let t = th();
         let left = self.open.as_ref().map_or(String::new(), |_| {
             format!("{}　·　プロジェクト全体 {} アセット", self.place_text(&self.tabs.cur().p.folder), listing::thousands(self.assets as u64))
         });
         let right = self.open.as_ref().map(|_| {
-            let index = if self.indexed { "インデックス済み ✓" } else { "インデックス中…" };
+            let index = if self.indexed { "読み込み済み ✓" } else { "読み込み中…" };
             format!("{index}　·　サムネイル生成 {} 件待ち", listing::thousands(self.pending as u64))
         });
         let (message, color) = match (&self.error, &self.note) {
             (Some(e), _) => (e.clone(), t.warn),
             (None, Some(n)) => (n.clone(), t.text),
-            // Not where it would squeeze the rest.
-            _ if self.open.is_some() && f32::from(window.viewport_size().width) / t.scale >= KEYS_FROM => {
-                ("Ctrl+F このフォルダを検索　·　Ctrl+Shift+F サブフォルダも検索　·　Ctrl+K ライブラリ全体".into(), t.faint)
-            }
             _ => (String::new(), t.faint),
         };
         div()
@@ -343,8 +364,8 @@ impl Main {
             .items_center()
             .gap(s(16.0))
             .px(s(12.0))
-            .bg(rgb(t.window))
-            .text_color(rgb(t.faint))
+            .bg(t.sheer(t.window, 0.0))
+            .quiet(t.faint)
             .text_size(s(t.size_small))
             .child(text(left).min_w_0())
             .child(text(message).flex_1().flex_shrink_0().min_w_0().text_center().text_color(rgb(color)))
@@ -365,8 +386,13 @@ impl Render for Main {
         if let Some(t) = self.typed.take() {
             window.on_next_frame(move |_, _| log(|| format!("result shown after {:.0} ms", t.elapsed().as_secs_f64() * 1e3)));
         }
-        QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some());
+        let begun = std::time::Instant::now();
+        let timed = [Drag::Width, Drag::ShelfEdge, Drag::Column, Drag::Tab, Drag::SideRow].iter().any(|d| self.drag == Some(*d));
+        QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || matches!(self.drag, Some(Drag::Column | Drag::Tab | Drag::Shelf)) || self.help.is_open());
+        self.help_starts();
+        self.fold_shelf(f32::from(window.viewport_size().height) / th().scale);
         self.zones.clear();
+        self.slides.frame();
         self.check_cut();
         if self.carry.as_ref().is_some_and(|c| c.outside) && !cx.has_active_drag() {
             self.carry = None; // left the window again
@@ -376,25 +402,41 @@ impl Render for Main {
         let title = self.title_bar(window, cx);
         let shelf = self.open.is_some().then(|| self.shelf_panel(window, cx));
         let side = self.sidebar(side_w, cx);
-        let center = if self.open.is_none() {
-            self.welcome(cx)
+        let setup = self.setup_front();
+        let center = if let Some(why) = self.homeless.clone() {
+            self.homeless_view(&why, cx)
+        } else if setup {
+            div().size_full().flex().flex_col().child(self.tab_strip(cx)).child(self.setup_view(window, cx))
+        } else if self.open.is_none() {
+            let strip = self.setup.is_some().then(|| self.tab_strip(cx));
+            div().size_full().flex().flex_col().children(strip).child(div().flex_1().min_h_0().child(self.welcome(cx)))
         } else {
             let two = self.tabs.tab().panes.len() > 1;
             let first = self.pane(0, window, cx);
             let rest = two.then(|| [self.splitter(Drag::Ratio, cx).into_any_element(), self.pane(1, window, cx).into_any_element()]);
-            let panes = div().flex_1().min_h_0().flex().when(self.tabs.tab().vertical, |d| d.flex_col()).child(first).children(rest.into_iter().flatten());
-            div().size_full().flex().flex_col().child(self.tab_strip(cx)).child(panes)
+            let at = self.panes_at.clone();
+            let panes = div().relative().flex_1().min_h_0().flex().when(self.tabs.tab().vertical, |d| d.flex_col()).child(first).children(rest.into_iter().flatten())
+                .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full());
+            div().size_full().flex().flex_col().child(self.tab_strip(cx)).children(self.arranging.then(|| self.bars_editor(cx))).child(panes)
         };
         // Runs after both panes know what they show.
-        let ask = canvas(cx.processor(|m, _: Bounds<Pixels>, w, _| m.request(w)), |_, _, _, _| {}).absolute().size_0();
-        let details = if self.layout.details_open { self.details(details_w, window, cx).into_any_element() } else { self.details_strip(cx).into_any_element() };
+        let ask = canvas(cx.processor(|m, _: Bounds<Pixels>, w, _| {
+            m.see_rooms(w);
+            m.request(w)
+        }), |_, _, _, _| {}).absolute().size_0();
+        let wide = self.details_shown(window);
+        let details = (!setup).then(|| if wide { self.details(details_w, window, cx).into_any_element() } else { self.details_strip(cx).into_any_element() });
+        self.help.on(Layer::Quick);
         let quick = self.quick.is_open().then(|| self.quick_panel(window, cx));
-        let over: Vec<AnyElement> = self.carry_signs().into_iter()
-            .chain(self.progress(cx).map(IntoElement::into_any_element))
+        self.help.on(Layer::Dialog);
+        let over: Vec<AnyElement> = self.carry_signs().into_iter().chain(self.tab_signs()).chain(self.grab_sign())
+            .chain(self.progress(window, cx).map(IntoElement::into_any_element))
             .chain(self.dialog(window, cx).map(IntoElement::into_any_element))
-            .chain(self.context_menu(cx))
+            .chain(self.context_menu(window, cx))
+            // For measurements: from the start of drawing until everything is painted.
+            .chain(timed.then(|| canvas(|_, _, _| {}, move |_, _, _, _| log(|| format!("drawn in {:.2} ms", begun.elapsed().as_secs_f64() * 1e3))).absolute().size_0().into_any_element()))
             .collect();
-        let gap = if self.layout.details_open { self.splitter(Drag::Details, cx).into_any_element() } else { div().w(s(MARGIN)).flex_none().into_any_element() };
+        let gap = if wide && !setup { self.splitter(Drag::Details, cx).into_any_element() } else { div().w(s(MARGIN)).flex_none().into_any_element() };
         div()
             .size_full()
             .relative()
@@ -407,8 +449,10 @@ impl Render for Main {
             .font(t.font.clone())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|m, e, w, cx| m.key(e, w, cx)))
+            .capture_any_mouse_down(cx.listener(|m, _, _, cx| if m.edge.take().is_some() { cx.notify() }))
             .on_mouse_move(cx.listener(|m, e, w, cx| m.mouse_move(e, w, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|m, _, w, cx| m.mouse_up(w, cx)))
+            .on_mouse_up(MouseButton::Middle, cx.listener(|m, e: &MouseUpEvent, _, cx| m.middle_up(e.position, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|m, _, w, cx| m.mouse_up(w, cx)))
             // Elements hear nothing of a pressed mouse that has left the window.
             .child(canvas(|_, _, _| {}, {
@@ -432,18 +476,23 @@ impl Render for Main {
             .on_drop(cx.listener(|m, _: &ExternalPaths, w, cx| m.let_go(w, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|m, _, _, cx| m.travel(true, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|m, _, _, cx| m.travel(false, cx)))
-            .when(matches!(self.drag, Some(Drag::Side | Drag::Details | Drag::Ratio)), |d| {
+            .when(matches!(self.drag, Some(Drag::Side | Drag::Details | Drag::Ratio | Drag::Width | Drag::ShelfEdge)), |d| {
                 if self.drag == Some(Drag::Ratio) && self.tabs.tab().vertical { d.cursor_row_resize() } else { d.cursor_col_resize() }
             })
+            // Two parts, because a gradient has only two colours.
+            .children(t.gradient.iter().flat_map(|g| {
+                let part = |a: u32, b: u32| div().absolute().left_0().w_full().bg(linear_gradient(180.0, linear_color_stop(rgb(a), 0.0), linear_color_stop(rgb(b), 1.0)));
+                [part(g[0], g[1]).top_0().h(relative(0.55)), part(g[1], g[2]).bottom_0().h(relative(0.45))]
+            }))
             .child(title)
             .children(shelf)
             .child(
                 div().flex_1().min_h_0().flex().p(s(MARGIN)).child(side).child(self.splitter(Drag::Side, cx))
-                    .child(div().flex_1().min_w_0().h_full().rounded(s(t.r_pane)).bg(rgb(t.center)).overflow_hidden().child(center))
+                    .child(div().flex_1().min_w_0().h_full().rounded(s(t.r_pane)).bg(t.sheer(t.center, 0.0)).overflow_hidden().child(center))
                     .child(gap)
-                    .child(details),
+                    .children(details),
             )
-            .child(self.status_bar(window))
+            .child(self.status_bar())
             .child(ask)
             // Below the title bar, so that the window can still be moved.
             .children(quick.map(|q| div().absolute().top(s(TITLE_H)).left_0().right_0().bottom_0().child(q)))

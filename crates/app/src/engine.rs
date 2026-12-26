@@ -37,6 +37,13 @@ enum Msg {
     Worker(u32, Worker),
     Visible(Vec<String>, Vec<Entry>),
     ThumbLost(String, u64),
+    /// Names and folders to leave out, and whether hidden files are wanted.
+    Exclude(Vec<String>, bool),
+    Rebuild,
+    /// Compares everything with the disk once more.
+    Look,
+    /// Makes all pictures again.
+    Pictures,
     Quit,
 }
 
@@ -70,6 +77,23 @@ impl Engine {
     /// The cached image file is gone or unreadable.
     pub fn thumb_lost(&self, rel: String, key: u64) {
         let _ = self.tx.send(Msg::ThumbLost(rel, key));
+    }
+
+    pub fn exclude(&self, p: &Project) {
+        let _ = self.tx.send(Msg::Exclude(p.exclude.clone(), p.hidden));
+    }
+
+    /// Reads the whole project anew.
+    pub fn rebuild(&self) {
+        let _ = self.tx.send(Msg::Rebuild);
+    }
+
+    pub fn look_again(&self) {
+        let _ = self.tx.send(Msg::Look);
+    }
+
+    pub fn remake_pictures(&self) {
+        let _ = self.tx.send(Msg::Pictures);
     }
 }
 
@@ -192,6 +216,34 @@ impl State {
                     self.pending.insert(rel);
                 }
             }
+            Msg::Exclude(names, hidden) => {
+                self.send(Event::Indexed(false));
+                (self.project.exclude, self.project.hidden) = (names, hidden);
+                self.cat.set_skip(&self.project);
+                self.resync_at = Some(Instant::now());
+            }
+            Msg::Rebuild => {
+                self.send(Event::Indexed(false));
+                (self.burst, self.resync_at) = (None, None);
+                self.changed.clear();
+                let r = self.cat.rebuild();
+                self.synced(r);
+            }
+            Msg::Look => {
+                self.send(Event::Indexed(false));
+                self.resync_at = Some(Instant::now());
+            }
+            Msg::Pictures => match self.cat.forget_thumbs() {
+                Ok(v) => {
+                    for e in v {
+                        // Ours alone, and made again right away.
+                        let _ = std::fs::remove_file(self.project.thumb_path(e.key));
+                        self.pending.insert(e.rel.clone());
+                        self.send(Event::Thumb(e));
+                    }
+                }
+                Err(e) => self.send(Event::Error(Some(format!("カタログに書き込めません: {e:#}")))),
+            },
             Msg::Worker(g, Worker::Reply(r)) if g == self.worker_gen => self.reply(r),
             Msg::Worker(g, Worker::Exited) if g == self.worker_gen => self.worker_died(),
             Msg::Worker(..) => {}

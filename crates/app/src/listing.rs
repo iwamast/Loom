@@ -1,7 +1,7 @@
 //! Turning the flat catalog into what the panes show.
 use clio_catalog::{Entry, Kind};
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
 
 pub type Entries = BTreeMap<String, Entry>;
@@ -62,27 +62,29 @@ pub fn natural(a: &str, b: &str) -> Ordering {
     }
 }
 
-pub fn tree(all: &Entries, expanded: &HashSet<String>) -> Vec<TreeRow> {
+/// `order`: folders that were put in their place by hand; the others follow by name.
+pub fn tree(all: &Entries, expanded: &HashSet<String>, order: &HashMap<&str, usize>) -> Vec<TreeRow> {
     let mut out = vec![];
-    walk(all, "", 0, expanded, &|_| true, &mut out);
+    walk(all, "", 0, expanded, &|_| true, order, &mut out);
     out
 }
 
 /// The tree below a folder outside of the project. `known`: folders that have been read.
 pub fn branch(all: &Entries, dir: &str, expanded: &HashSet<String>, known: &dyn Fn(&str) -> bool) -> Vec<TreeRow> {
     let mut out = vec![];
-    walk(all, dir, 0, expanded, known, &mut out);
+    walk(all, dir, 0, expanded, known, &HashMap::new(), &mut out);
     out
 }
 
-fn walk(all: &Entries, dir: &str, depth: usize, expanded: &HashSet<String>, known: &dyn Fn(&str) -> bool, out: &mut Vec<TreeRow>) {
+fn walk(all: &Entries, dir: &str, depth: usize, expanded: &HashSet<String>, known: &dyn Fn(&str) -> bool, order: &HashMap<&str, usize>, out: &mut Vec<TreeRow>) {
     let mut subs: Vec<_> = children(all, dir).into_iter().filter(|e| e.kind == Kind::Dir).collect();
     let open = dir.is_empty() || expanded.contains(dir);
     out.push(TreeRow { rel: dir.to_string(), depth, has_children: !subs.is_empty() || !known(dir), open });
     if open {
-        subs.sort_by(|a, b| natural(a.name(), b.name()));
+        let place = |e: &Entry| order.get(e.rel.as_str()).copied().unwrap_or(usize::MAX);
+        subs.sort_by(|a, b| place(a).cmp(&place(b)).then_with(|| natural(a.name(), b.name())));
         for s in subs {
-            walk(all, &s.rel, depth + 1, expanded, known, out);
+            walk(all, &s.rel, depth + 1, expanded, known, order, out);
         }
     }
 }
@@ -133,7 +135,7 @@ mod tests {
         assert_eq!(folder("a"), ["a/sub", "a/F2", "a/f10"]);
         assert_eq!(folder("a/sub/deep"), ["a/sub/deep/z"]);
         let open: HashSet<String> = ["a".to_string()].into();
-        let t: Vec<_> = tree(&m, &open).into_iter().map(|r| (r.rel, r.depth, r.has_children)).collect();
+        let t: Vec<_> = tree(&m, &open, &HashMap::new()).into_iter().map(|r| (r.rel, r.depth, r.has_children)).collect();
         let want = [("", 0, true), ("a", 1, true), ("a/sub", 2, true), ("a b", 1, false)];
         assert_eq!(t, want.map(|(r, d, c)| (r.to_string(), d, c)));
     }

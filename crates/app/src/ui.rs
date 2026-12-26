@@ -1,4 +1,5 @@
 //! Main window. This file holds its state and what can be done; the modules below draw it.
+mod bars;
 mod context;
 mod custom;
 mod details;
@@ -9,27 +10,38 @@ mod files;
 mod find;
 mod finder;
 mod frame;
+mod help;
 mod input;
 mod marks;
+mod memory;
+mod opening;
 mod pane;
 mod places;
 mod quick;
+mod setup;
 mod shelf;
 mod sidebar;
+mod slides;
+mod splits;
+mod stores;
 mod tabs;
+mod widths;
+mod winmenu;
 mod work;
 #[cfg(test)]
 mod tests;
 
 use crate::engine::{Engine, Event};
 use crate::filter::{self, Filter};
-use crate::icons::icon;
+use crate::icons::{LIT, Quiet, icon};
 use crate::images::{Images, Loaded, Want};
 use crate::listing::{self, Entries, TreeRow};
 use crate::theme::{s, shade, th};
 use crate::outside::Outside;
 use crate::{dragout, log, win};
 use frame::Drag;
+use crate::settings::Settings;
+use crate::shellicon::{self, Icons};
 use clio_catalog::{Collections, External, Folders, MyFilters, Shelves, Store, Trail, outside};
 use clio_catalog::{Entry, Kind, Layout, Marks, Prefs, Project, Recent, SavedWindow, Scope, ThumbState, ViewMode};
 use futures::StreamExt;
@@ -37,7 +49,7 @@ use futures::channel::mpsc::unbounded;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -76,7 +88,13 @@ pub struct Main {
     tabs: work::Tabs,
     tab_scroll: ScrollHandle,
     /// The dragged tab changed places and has not been drawn there yet.
+    slides: slides::Slides,
+    grab: Option<slides::Grab>,
     tab_moved: bool,
+    /// The tab that is pressed or dragged.
+    tab_held: Option<tabs::Held>,
+    /// Where the panes of the current tab are, all together.
+    panes_at: Rc<Cell<Bounds<Pixels>>>,
     marks: Marks,
     shelves: Store<Shelves>,
     colls: Store<Collections>,
@@ -102,13 +120,20 @@ pub struct Main {
     side_focus: FocusHandle,
     /// Where the mouse went down on a favourite or a heading, and the place it is being dragged to.
     side_press: Option<Point<Pixels>>,
+    /// A folder in the tree or in a path, which can be dragged onto the shelf.
+    link_press: Option<(Point<Pixels>, String)>,
     side_to: Option<usize>,
+    side_room: Option<(usize, f32)>,
+    /// A folder, or a tab, that the middle button was pressed on.
+    middle: Option<(Point<Pixels>, tabs::Middle)>,
     /// Files got new properties since the last listing.
     meta_changed: bool,
     relisting: bool,
     /// When the search text last changed, until the result is on screen.
     typed: Option<std::time::Instant>,
     error: Option<String>,
+    /// What went wrong at the start, to be said again once the project is open.
+    boot: Option<String>,
     note: Option<String>,
     loaded: bool,
     opening: u32,
@@ -129,6 +154,11 @@ pub struct Main {
     saved_layout: Layout,
     press: Option<(Point<Pixels>, String, bool)>,
     images: Images,
+    shell: Icons,
+    /// Programs for the file that the menu is about; nothing while Windows is asked.
+    apps: Option<Vec<crate::launch::App>>,
+    #[cfg(test)]
+    launched: Vec<(PathBuf, crate::launch::How)>,
     /// Rows on screen in each pane and the size of their pictures, gathered while drawing.
     asks: [Option<(Range<usize>, f32)>; 2],
     drag: Option<Drag>,
@@ -140,6 +170,16 @@ pub struct Main {
     /// The first one is on screen.
     dialogs: VecDeque<dialog::Dialog>,
     menu_set: crate::menu::Menu,
+    set: Settings,
+    /// The tab with the settings, once it was opened.
+    setup: Option<setup::Setup>,
+    /// The tools of the panes are being put in order; the dragged one, and the one it just changed places with.
+    arranging: bool,
+    part: Option<(String, Option<String>)>,
+    /// Why the user's own data cannot be used. Nothing is written meanwhile.
+    homeless: Option<String>,
+    /// The data is being copied elsewhere.
+    moving: bool,
     context: Option<context::ContextMenu>,
     carry: Option<drop::Carry>,
     /// Places to drop files on, gathered while drawing.
@@ -147,12 +187,19 @@ pub struct Main {
     /// Where the last clicked item and the panes were drawn.
     anchor_at: Rc<Cell<Bounds<Pixels>>>,
     pane_at: [Rc<Cell<Bounds<Pixels>>>; 2],
+    help: help::Help,
+    /// The heads of the lists as drawn, and the pressed one.
+    head_at: [Rc<RefCell<Vec<(&'static str, Bounds<Pixels>)>>>; 2],
+    head: Option<pane::HeadDrag>,
+    edge: Option<widths::Edge>,
+    /// How far each list is scrolled to the side.
+    sideways: [ScrollHandle; 2],
     /// For measurements: logged once everything on screen has its picture.
     ready_logged: bool,
 }
 
 impl Main {
-    pub fn new(arg: Option<PathBuf>, layout: Layout, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(arg: Option<PathBuf>, layout: Layout, (set, set_error): (Settings, Option<String>), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
             _ => 0,
@@ -190,6 +237,22 @@ impl Main {
             }
         })
         .detach();
+        let (made, mut ready) = unbounded();
+        cx.spawn(async move |this, cx| {
+            while let Some(first) = ready.next().await {
+                let r = this.update(cx, |m, cx| {
+                    m.shell.insert(first);
+                    while let Ok(i) = ready.try_recv() {
+                        m.shell.insert(i);
+                    }
+                    cx.notify();
+                });
+                if r.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         // View state is written a moment after it changes, and on close.
         cx.spawn(async move |this, cx| {
             loop {
@@ -217,13 +280,15 @@ impl Main {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // What had the keyboard is not drawn any more.
+        cx.on_focus_lost(window, |m, w, cx| w.focus(&m.focus, cx)).detach();
         let recent = Recent::load();
         let search = cx.new(input::TextInput::new);
         cx.subscribe(&search, |m, s, _: &input::Changed, cx| {
             let text = s.read(cx).text().to_string();
-            if m.tabs.cur().filter.text != text {
+            if m.tabs.cur().query.text != text {
                 m.typed = Some(std::time::Instant::now());
-                m.tabs.cur_mut().filter.text = text;
+                m.tabs.cur_mut().query.text = text;
                 m.refilter(cx);
             }
         })
@@ -238,35 +303,46 @@ impl Main {
         cx.subscribe(&tag_input, |_, _, _: &input::Changed, cx| cx.notify()).detach();
         let name_input = cx.new(input::TextInput::new);
         let naming_focus = name_input.read(cx).focus.clone();
-        cx.on_blur(&naming_focus, window, |m, _, cx| m.finish_naming(cx)).detach();
+        cx.on_blur(&naming_focus, window, |m, w, cx| m.finish_naming(w, cx)).detach();
         let rename_input = cx.new(input::TextInput::new);
         let rename_focus = rename_input.read(cx).focus.clone();
         cx.on_blur(&rename_focus, window, |m, _, cx| {
             m.finish_rename(false, cx);
         }).detach();
+        let homeless = clio_catalog::data_roots().err().map(|e| format!("{e:#}"));
         let (menu_set, menu_error) = crate::menu::Menu::load();
         let (mine, mine_error) = clio_catalog::config_dir().map_or_else(|e| (Store::default(), Some(format!("{e:#}"))), |d| Store::load(&d));
         let (outside_tx, outside_rx) = unbounded();
         let shelf = shelf::Shelf::new(cx);
         let start = arg.or_else(|| recent.roots.first().cloned());
+        let boot = set_error.or(menu_error).or(mine_error).filter(|_| homeless.is_none());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, side_to: None, meta_changed: false, relisting: false, typed: None, error: menu_error.or(mine_error), note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
+            shell: Icons::new(move |i| drop(made.unbounded_send(i))),
+            apps: None,
+            #[cfg(test)]
+            launched: vec![],
             asks: [None, None], drag: None, sent_visible: Default::default(),
             pending: 0, quick: Default::default(), ready_logged: false,
-            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(),
+            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, arranging: false, part: None, homeless, moving: false, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
         };
+        filter::use_exts(&m.set.kinds);
         m.listen_to_jobs(window, cx);
         Self::listen_outside(outside_rx, window, cx);
-        if let Some(p) = start {
+        m.name_keys(cx);
+        if let Some(p) = start.filter(|_| m.homeless.is_none()) {
             m.open_project(p, window, cx);
         }
         m
     }
 
     fn save_prefs(&mut self) {
+        if self.homeless.is_some() || self.moving {
+            return;
+        }
         // Not while a border is being dragged.
         if self.layout != self.saved_layout && self.drag.is_none() {
             match self.layout.save() {
@@ -316,22 +392,25 @@ impl Main {
         .detach();
     }
 
-    fn switch_to(&mut self, project: Project, window: &mut Window, cx: &mut Context<Self>) {
+    fn switch_to(&mut self, mut project: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
         self.close_quick(cx);
         self.forget_undo();
         self.open = None; // stops the old engine and its worker
+        (project.hidden, self.outside.hidden) = (self.set.hidden, self.set.hidden);
         self.images.clear(window);
         self.entries.clear();
         self.sent_visible = Default::default();
         self.form = None;
-        (self.error, self.note, self.loaded, self.pending, self.ready_logged) = (None, None, false, 0, false);
+        (self.error, self.note, self.loaded, self.pending, self.ready_logged) = (self.boot.take(), None, false, 0, false);
         (self.indexed, self.assets) = (false, 0);
         self.prefs = project.load_prefs();
         self.tabs = work::Tabs::load(&self.prefs);
         self.sync_search(cx);
         self.load_marks(&project);
         self.load_places(&project);
+        self.load_splits();
+        self.adopt_views();
         self.saved = self.prefs.clone();
         self.expanded = self.prefs.expanded.iter().cloned().collect();
         if let Err(e) = self.recent.push(&project.root) {
@@ -405,10 +484,16 @@ impl Main {
                         log(|| "indexed".into());
                     }
                     self.indexed = on;
+                    if on && self.note.as_deref() == Some(stores::READING) {
+                        self.note = Some("再読み込みが終わりました".into());
+                    }
                 }
                 Event::Pending(n) => {
                     if n == 0 {
                         log(|| "thumbnails done".into());
+                        if self.note.as_deref() == Some(stores::MAKING) {
+                            self.note = Some("サムネイルの再生成が終わりました".into());
+                        }
                     }
                     self.pending = n;
                 }
@@ -450,7 +535,7 @@ impl Main {
             let (all, colls, ext) = (&self.entries, &self.colls, &self.external);
             self.tabs.climb(|r| places::there(r, all, colls, ext));
         }
-        self.tabs.views().for_each(|v| v.counted = None);
+        self.tabs.views().for_each(|v| v.uncount());
         for i in 0..self.tabs.tab().panes.len() {
             self.list_pane(i);
         }
@@ -461,8 +546,9 @@ impl Main {
         let t = std::time::Instant::now();
         self.tend_outside();
         let v = self.tabs.pane(i);
-        let (mut seen, skip) = self.seen_by(v, v.filter.active());
-        filter::narrow(&mut seen, &self.marks, &v.filter, skip);
+        let (f, scope) = v.asks();
+        let (mut seen, skip) = self.seen_by(&v.p.folder, if f.active() { scope } else { Scope::Folder });
+        filter::narrow(&mut seen, &self.marks, f, skip);
         let items = filter::order(seen, v.p.sort, v.p.descending);
         let gone = v.anchor.as_ref().is_some_and(|a| self.entry(a).is_none());
         let v = &mut self.tabs.tab_mut().panes[i];
@@ -484,7 +570,8 @@ impl Main {
 
     fn build_tree(&mut self) {
         self.tend_outside();
-        self.tree = listing::tree(&self.entries, &self.expanded);
+        let order: HashMap<&str, usize> = if self.set.tree_order { self.folders.order.iter().enumerate().map(|(i, p)| (p.path.as_str(), i)).collect() } else { HashMap::new() };
+        self.tree = listing::tree(&self.entries, &self.expanded, &order);
         for d in &self.external.dirs {
             self.tree.extend(listing::branch(self.outside.entries(), d, &self.expanded, &|r| self.outside.is_read(r)));
         }
@@ -508,13 +595,20 @@ impl Main {
         !folder.is_empty() && places::coll_of(folder).is_none() && !self.external.dirs.iter().any(|d| d == folder)
     }
 
-    fn press_item(&mut self, rel: &str, e: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn press_item(&mut self, rel: &str, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = Menu::None;
         self.note = None;
         let is_dir = self.entry(rel).is_some_and(|e| e.kind == Kind::Dir);
         if e.click_count == 2 && is_dir {
             self.clear_filter(cx);
             return self.go(rel.to_string(), cx);
+        }
+        if e.click_count == 2 && !e.modifiers.modified() {
+            // Not the start of dragging it.
+            self.press = None;
+            let v = self.tabs.cur_mut();
+            (v.selected, v.anchor) = ([rel.to_string()].into(), Some(rel.to_string()));
+            return self.open_files(&[rel.to_string()], false, window, cx);
         }
         let mut narrow = false;
         if e.modifiers.control {
@@ -543,8 +637,12 @@ impl Main {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         if e.pressed_button != Some(MouseButton::Left) {
-            (self.press, self.side_press, self.shelf.press) = (None, None, None);
-            self.drag = None;
+            (self.press, self.side_press, self.shelf.press, self.link_press) = (None, None, None, None);
+            // Let go outside of the window.
+            self.end_drag(cx);
+            if self.head.take().is_some() | self.free_row(true) {
+                cx.notify();
+            }
             if self.side_to.take().is_some() {
                 cx.notify();
             }
@@ -556,18 +654,25 @@ impl Main {
         if self.carry.is_some() {
             return self.carry_on(e, window, cx);
         }
+        if self.move_head(e.position, cx) || self.move_row(e.position, cx) {
+            return;
+        }
         if self.drag.is_some() {
             return self.mouse_drag(e, window, cx);
         }
         if let Some(from) = self.side_press {
             if (e.position.y - from.y).abs() > px(5.0) {
                 (self.side_press, self.drag) = (None, Some(Drag::SideRow));
+                self.grab_side(from, e.position);
             }
             return;
         }
         let far = |from: Point<Pixels>| f32::from(e.position.x - from.x).abs().max(f32::from(e.position.y - from.y).abs()) >= 5.0;
         if let Some((_, tab, path)) = self.shelf.press.take_if(|p| far(p.0)) {
             return self.pick_up_shelved(tab, path, e, cx);
+        }
+        if let Some((_, rel)) = self.link_press.take_if(|p| far(p.0)) {
+            return self.pick_up_link(&rel, e, cx);
         }
         let Some((from, rel, _)) = &self.press else { return };
         if !far(*from) {
@@ -578,13 +683,45 @@ impl Main {
         self.pick_up(&rel, e, cx);
     }
 
-    fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take() == Some(Drag::SideRow) {
-            self.drop_side(cx);
+    fn end_drag(&mut self, cx: &mut Context<Self>) {
+        let d = self.drag.take();
+        match d {
+            Some(Drag::Slider) => self.keep_size(cx),
+            Some(Drag::Width) => self.drop_edge(cx),
+            Some(Drag::Shelf) => self.drop_shelf_tab(cx),
+            // Let go outside of the window.
+            Some(Drag::Tab) => {
+                self.tab_held = None;
+                cx.notify();
+            }
+            Some(Drag::Part) => {
+                self.part = None;
+                self.save_set(cx);
+            }
+            _ => {}
         }
-        (self.side_press, self.shelf.press) = (None, None);
+        self.release();
+    }
+
+    fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.drag.take() {
+            Some(Drag::SideRow) => self.drop_side(cx),
+            Some(Drag::Tab) => self.drop_tab(cx),
+            Some(Drag::Column) => self.drop_head(cx),
+            Some(Drag::SetRow) => self.drop_row(cx),
+            d => {
+                self.drag = d;
+                self.end_drag(cx);
+            }
+        }
+        self.release();
+        (self.side_press, self.shelf.press, self.link_press) = (None, None, None);
         self.menu_before = Menu::None;
-        if self.carry.as_ref().is_some_and(|c| !c.outside) {
+        // GPUI tells nobody of files that are dropped from outside when the last thing it got was a key.
+        if self.carry.as_ref().is_some_and(|c| c.outside) {
+            cx.stop_active_drag(window);
+        }
+        if self.carry.is_some() {
             return self.let_go(window, cx);
         }
         if let Some((_, rel, true)) = self.press.take() {
@@ -646,16 +783,38 @@ impl Main {
         cx.notify();
     }
 
+    /// Text that is being put together by an input method: its keys are nobody else's.
+    fn composing(&self, cx: &App) -> bool {
+        [&self.search, &self.tag_input, &self.name_input, &self.rename_input].into_iter().chain(self.setup.iter().flat_map(|x| x.inputs())).any(|i| i.read(cx).composing())
+    }
+
+    /// The command that a key stands for here.
+    fn command_of(&self, e: &KeyDownEvent, window: &Window, cx: &App) -> Option<&'static crate::keys::Command> {
+        let c = self.set.keys.find(&e.keystroke)?;
+        let m = &e.keystroke.modifiers;
+        let typing = self.typing(window, cx) || self.form.as_ref().is_some_and(|f| f.has_focus(window, cx)) || self.setup.as_ref().is_some_and(|x| x.typing(window, cx));
+        // A letter alone belongs to the text.
+        let text = e.keystroke.key.chars().count() == 1 || e.keystroke.key == "space";
+        (!self.composing(cx) && (!typing || c.anywhere && (m.control || m.alt || !text))).then_some(c)
+    }
+
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if !self.setup.as_ref().is_some_and(|x| x.front && x.recording()) && self.help_key(e, window, cx) {
+            return;
+        }
         if !self.dialogs.is_empty() {
             return self.dialog_key(e, window, cx);
         }
-        let scope = match k.key.as_str() {
-            _ if !k.modifiers.control || k.modifiers.alt || self.carry.is_some() => None,
-            "f" if k.modifiers.shift => Some(Scope::Below),
-            "f" => Some(Scope::Folder),
-            "k" => Some(Scope::Project),
+        if self.record_key(e, window, cx) {
+            return;
+        }
+        let cmd = self.command_of(e, window, cx);
+        let scope = match cmd.map(|c| c.id) {
+            _ if self.carry.is_some() => None,
+            Some("search-folder") => Some(Scope::Folder),
+            Some("search-below") => Some(Scope::Below),
+            Some("search-all") => Some(Scope::Project),
             _ => None,
         };
         if let Some(s) = scope {
@@ -673,9 +832,19 @@ impl Main {
             }
             return;
         }
-        if self.drag == Some(Drag::SideRow) {
+        if matches!(self.drag, Some(Drag::SideRow | Drag::Column | Drag::SetRow | Drag::Width | Drag::Shelf | Drag::Tab)) {
             if k.key == "escape" {
+                self.shelf.tab_to = None;
+                self.release();
+                self.give_up_tab();
+                if self.drag == Some(Drag::Width) {
+                    self.give_up_edge();
+                }
                 (self.drag, self.side_to) = (None, None);
+                self.free_row(false);
+                if let Some(h) = &mut self.head {
+                    h.to = None;
+                }
                 cx.notify();
             }
             return;
@@ -683,20 +852,18 @@ impl Main {
         if self.form.as_ref().is_some_and(|f| f.has_focus(window, cx)) {
             return self.custom_key(e, window, cx);
         }
-        if self.shelf.focus.is_focused(window) && self.shelf_key(e, window, cx) {
+        if self.shelf.focus.is_focused(window) && self.shelf_key(e, cmd, window, cx) {
             return;
         }
-        if self.side_focus.is_focused(window) && self.side_key(e, window, cx) {
+        if self.side_focus.is_focused(window) && self.side_key(e, cmd, window, cx) {
             return;
         }
-        if !self.quick.is_open() {
-            match k.key.as_str() {
-                "w" if k.modifiers.control => return self.close_tab(cx),
-                "left" if k.modifiers.alt => return self.travel(true, cx),
-                "right" if k.modifiers.alt => return self.travel(false, cx),
-                "up" if k.modifiers.alt => return self.up(cx),
-                _ => {}
-            }
+        if let Some(c) = cmd.filter(|c| c.anywhere && !self.quick.is_open()) {
+            return self.run(c.id, window, cx);
+        }
+        let elsewhere = self.typing(window, cx) || self.search.read(cx).focus.is_focused(window) || self.finder.focus.is_focused(window);
+        if self.setup_front() || self.arranging && !elsewhere && (["tab", "escape"].contains(&k.key.as_str()) || !self.focus.is_focused(window)) {
+            return self.setup_key(e, window, cx);
         }
         if self.search.read(cx).focus.is_focused(window) {
             return self.search_key(e, window, cx);
@@ -710,19 +877,24 @@ impl Main {
         if self.quick.is_open() {
             return self.quick_key(e, window, cx);
         }
+        if self.edge_key(e, cx) {
+            return cx.stop_propagation();
+        }
         let m = &e.keystroke.modifiers;
         let row = if self.tabs.cur().p.view == ViewMode::Tile { self.columns(window) as isize } else { 1 };
         if k.key == "escape" && self.form.is_some() {
             return self.close_form(window, cx);
         }
+        if let Some(c) = cmd {
+            return self.run(c.id, window, cx);
+        }
+        // Keys that are always the same (`keys::FIXED`).
         match e.keystroke.key.as_str() {
-            "c" if m.control && m.shift => self.copy_paths(&self.selection(), cx),
-            "c" | "x" if m.control => self.copy_files(&self.selection(), k.key == "x", cx),
-            "v" if m.control && self.loaded => self.paste(&self.tabs.cur().p.folder.clone(), cx),
+            "c" | "x" if m.control && !m.shift => self.copy_files(&self.selection(), k.key == "x", cx),
+            "v" if m.control && !m.shift && self.loaded => self.paste(&self.tabs.cur().p.folder.clone(), cx),
             "z" if m.control && m.shift => self.undo(true, cx),
             "z" if m.control => self.undo(false, cx),
             "y" if m.control => self.undo(true, cx),
-            "n" if m.control && m.shift && self.loaded => self.new_folder(&self.tabs.cur().p.folder.clone(), cx),
             "delete" if !m.control && !m.shift && !m.alt => match (places::coll_of(&self.tabs.cur().p.folder), self.own_coll()) {
                 (None, _) => self.delete(&self.selection(), cx),
                 (_, Some(id)) => self.uncollect(id, &self.selection(), cx),
@@ -738,17 +910,9 @@ impl Main {
             "menu" => self.context_by_key(window, cx),
             "f10" if m.shift => self.context_by_key(window, cx),
             "a" if m.control => self.select_all(cx),
-            "d" if m.control => self.toggle_favorite(cx),
-            "t" if !m.control && !m.alt => {
-                self.focus_tags(window, cx);
-                // Or the letter itself would be typed into the box.
-                cx.stop_propagation();
-            }
-            "f2" => self.rename_selected(window, cx),
             "backspace" => self.up(cx),
             "tab" if m.shift => self.enter_shelf(window, cx),
             "tab" => self.enter_side(window, cx),
-            "space" => self.open_quick(false, cx),
             "left" => self.step(-1, false, window, cx),
             "right" => self.step(1, false, window, cx),
             "up" => self.step(-row, false, window, cx),
@@ -757,6 +921,9 @@ impl Main {
                 if let Some(a) = self.tabs.cur().anchor.clone().filter(|a| self.entry(a).is_some_and(|e| e.kind == Kind::Dir)) {
                     self.clear_filter(cx);
                     self.go(a, cx);
+                } else if !e.is_held {
+                    // Held down, it would start one program after another.
+                    self.open_files(&self.selection(), false, window, cx);
                 }
             }
             "escape" => {
@@ -766,6 +933,94 @@ impl Main {
             }
             _ => {}
         }
+    }
+
+    /// Does what a command says (`keys::GROUPS`), whether or not it has a button.
+    fn run(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Or a letter would be typed into the box that gets the keyboard now.
+        cx.stop_propagation();
+        match id {
+            _ if self.homeless.is_some() => return,
+            "settings" => return self.open_setup(None, window, cx),
+            "close-tab" if self.setup_front() || self.open.is_some() => return self.close_tab(cx),
+            _ if self.open.is_none() => return,
+            "new-tab" => return self.new_tab(cx),
+            "back" => return self.travel(true, cx),
+            "forward" => return self.travel(false, cx),
+            "up" => return self.up(cx),
+            // The rest is about files that cannot be seen now.
+            _ if self.setup_front() => return,
+            _ => {}
+        }
+        let sel = self.selection();
+        match id {
+            "quick" => self.open_quick(false, cx),
+            "rename" => self.rename_selected(window, cx),
+            "new-folder" if self.loaded => self.new_folder(&self.tabs.cur().p.folder.clone(), cx),
+            "copy-path" => self.copy_paths(&sel, cx),
+            "copy-var" => self.copy_var(&sel, window, cx),
+            "favorite" => self.toggle_favorite(cx),
+            "tag" => self.focus_tags(window, cx),
+            "shelf" => self.add_to_shelf(&sel, None, usize::MAX, cx),
+            "collect" if sel.is_empty() => {
+                self.note = Some("コレクションに入れるファイルを選んでください".into());
+                cx.notify();
+            }
+            "collect" => self.open_context(context::On::Collect, sel, self.anchor_at.get().center(), window, cx),
+            "to-copy" | "to-move" => self.to_other(&sel, id == "to-copy", cx),
+            "into-new" => self.into_new(&sel, cx),
+            "properties" if !sel.is_empty() || places::coll_of(&self.tabs.cur().p.folder).is_none() => {
+                let at = self.anchor_at.get().center();
+                self.properties(&sel, &self.tabs.cur().p.folder.clone(), at, window, cx)
+            }
+            "terminal" => {
+                let folder = &self.tabs.cur().p.folder;
+                let dir = match &sel[..] {
+                    [one] if self.entry(one).is_some_and(|e| e.kind == Kind::Dir) => one,
+                    _ => folder,
+                };
+                if let Some(o) = self.open.as_ref().filter(|_| places::coll_of(dir).is_none()) {
+                    if let Err(e) = crate::launch::terminal(&o.project.abs(dir)) {
+                        self.error = Some(e);
+                    }
+                }
+                cx.notify();
+            }
+            "refresh" => {
+                if let Some(o) = &self.open {
+                    o.engine.look_again();
+                    self.outside.refresh(|r| o.project.abs(r));
+                    self.note = Some("ディスクの内容を読み直しています".into());
+                }
+                cx.notify();
+            }
+            "reveal" if sel.len() > 1 => self.reveal_all(&sel, cx),
+            "reveal" => {
+                if let Some(o) = self.open.as_ref().filter(|_| sel.len() < 2 && places::coll_of(&self.tabs.cur().p.folder).is_none() || sel.len() == 1) {
+                    cx.reveal_path(&o.project.abs(sel.first().unwrap_or(&self.tabs.cur().p.folder)));
+                }
+            }
+            "tiles" => self.set_view(ViewMode::Tile, cx),
+            "list" => self.set_view(ViewMode::List, cx),
+            "larger" => self.resize_tiles(12.0, cx),
+            "smaller" => self.resize_tiles(-12.0, cx),
+            "sort" => self.open_context(context::On::Sort, vec![], self.pane_at[self.tabs.tab().at].get().origin + point(s(20.0), s(10.0)), window, cx),
+            "filters" => self.toggle_filters(cx),
+            "star" => self.toggle_folder_favorite(cx),
+            "split-h" => self.split(false, cx),
+            "split-v" => self.split(true, cx),
+            "apart" => self.apart(self.tabs.tab().id, cx),
+            "close-pane" if self.tabs.tab().panes.len() > 1 => self.close_pane(cx),
+            "other-pane" if self.tabs.tab().panes.len() > 1 => self.activate(1 - self.tabs.tab().at, cx),
+            _ => {}
+        }
+    }
+
+    fn toggle_filters(&mut self, cx: &mut Context<Self>) {
+        let v = self.tabs.cur_mut();
+        v.filters_open = !v.filters_open;
+        self.count_kinds(self.tabs.tab().at);
+        cx.notify();
     }
 
 }

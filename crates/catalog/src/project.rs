@@ -1,9 +1,10 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// (roaming, local) base folders. `CLIOTHECA_DATA_DIR` redirects both, for tests.
-pub fn data_roots() -> Result<(PathBuf, PathBuf)> {
+/// (roaming, local) folders as Windows gives them. `CLIOTHECA_DATA_DIR` redirects both, for tests.
+pub(crate) fn base_roots() -> Result<(PathBuf, PathBuf)> {
     if let Some(d) = std::env::var_os("CLIOTHECA_DATA_DIR") {
         let d = PathBuf::from(d);
         return Ok((d.join("Roaming"), d.join("Local")));
@@ -14,7 +15,24 @@ pub fn data_roots() -> Result<(PathBuf, PathBuf)> {
     Ok((get("APPDATA")?, get("LOCALAPPDATA")?))
 }
 
-/// Optional, team-shared settings at `<root>/cliotheca.project.json`. Read only: never created for the user.
+/// (personal data, caches). The first may have been moved elsewhere by the user.
+fn mark(root: &Path) -> String {
+    format!("{:08x}", crate::fnv1a(&[root.to_string_lossy().to_lowercase().as_bytes()]) as u32)
+}
+
+/// Whether `key` names the folders of the project at `root`.
+pub fn is_key_of(key: &str, root: &Path) -> bool {
+    key.rsplit_once('_').is_some_and(|k| k.1 == mark(root))
+}
+
+pub fn data_roots() -> Result<(PathBuf, PathBuf)> {
+    let (roaming, local) = base_roots()?;
+    Ok((crate::home::home_in(&roaming)?, local))
+}
+
+pub const SHARED: &str = "cliotheca.project.json";
+
+/// Optional, team-shared settings at `<root>/cliotheca.project.json`. Written only when the user says so.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SharedConfig {
@@ -22,6 +40,32 @@ pub struct SharedConfig {
     pub name: Option<String>,
     /// File or folder names to leave out of the catalog, in addition to the built-in ones.
     pub ignore: Vec<String>,
+    /// Environment variable that stands for the root in other programs, without `$`.
+    pub variable: Option<String>,
+}
+
+pub fn valid_variable(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Changes the name and the variable in the shared file, making it if need be. Everything else in it stays.
+pub fn save_shared(root: &Path, name: Option<&str>, variable: Option<&str>) -> Result<SharedConfig> {
+    let file = root.join(SHARED);
+    if variable.is_some_and(|v| !valid_variable(v)) {
+        bail!("変数名に使えるのは半角の英数字と _ だけで、数字からは始められません");
+    }
+    if std::fs::metadata(&file).is_ok_and(|m| m.permissions().readonly()) {
+        bail!("{} は読み取り専用です。バージョン管理で編集できるようにしてから、もう一度保存してください", file.display());
+    }
+    let mut all: serde_json::Map<String, serde_json::Value> = read_json(&file).context("共有設定のファイルが正しい形式ではないため、書き換えませんでした")?.unwrap_or_default();
+    for (key, v) in [("name", name), ("variable", variable)] {
+        match v {
+            Some(v) => drop(all.insert(key.into(), v.into())),
+            None => drop(all.remove(key)),
+        }
+    }
+    write_json(&file, &all).with_context(|| format!("{} に書き込めません", file.display()))?;
+    Ok(read_json(&file)?.unwrap_or_default())
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -44,7 +88,7 @@ pub enum SortKey {
     Type,
 }
 
-/// Where a pane's search and filters look.
+/// Where a pane's search looks, or its filters, which know nothing of the project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Folder,
@@ -63,13 +107,23 @@ pub struct PanePref {
     pub folder: String,
     pub sort: SortKey,
     pub descending: bool,
+    /// Columns of the list; none for the usual ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<String>>,
+    /// Those that the user has changed. They count together with `columns`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub widths: BTreeMap<String, f32>,
     /// Searches also look into sub-folders.
     pub deep: bool,
     /// Searches look through the whole project, whatever `deep` says.
     pub whole: bool,
+    /// The filters of the pane count and show sub-folders, too. Not what a search does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub below: bool,
 }
 
 impl PanePref {
+    /// Of the search.
     pub fn scope(&self) -> Scope {
         match (self.whole, self.deep) {
             (true, _) => Scope::Project,
@@ -94,8 +148,11 @@ impl Default for PanePref {
             folder: String::new(),
             sort: SortKey::Name,
             descending: false,
+            columns: None,
+            widths: BTreeMap::new(),
             deep: true,
             whole: false,
+            below: false,
         }
     }
 }
@@ -121,8 +178,23 @@ pub struct Prefs {
     pub expanded: Vec<String>,
     pub tabs: Vec<TabPref>,
     pub tab: usize,
-    /// Tab of the shelf.
+    /// Tab of the shelf. Only for versions before the shelf could be split.
     pub shelf: u64,
+    /// The parts of the shelf from left to right, and the one used last.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shelves: Vec<ShelfPane>,
+    pub shelf_part: usize,
+}
+
+/// One part of the shelf: what is open there. What is on the shelves is kept elsewhere.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShelfPane {
+    /// Of the width, in relation to the others.
+    pub share: f32,
+    /// Numbers of shelves, from left to right.
+    pub open: Vec<u64>,
+    pub at: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +204,10 @@ pub struct Project {
     pub pref_dir: PathBuf,
     pub cache_dir: PathBuf,
     pub shared: SharedConfig,
+    /// Names, and folders as paths, that the user leaves out of the catalog.
+    pub exclude: Vec<String>,
+    /// Shows what Windows marks as hidden, a choice for all projects.
+    pub hidden: bool,
 }
 
 pub(crate) fn read_json<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
@@ -148,6 +224,7 @@ pub(crate) fn read_json<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
 
 /// Write through a temp file so a crash cannot leave half a file.
 pub(crate) fn write_json(p: &Path, v: &impl Serialize) -> Result<()> {
+    crate::home::guard(p)?;
     std::fs::create_dir_all(p.parent().context("no parent")?)?;
     let tmp = p.with_extension("json.tmp");
     let mut f = std::fs::File::create(&tmp)?;
@@ -195,16 +272,17 @@ impl Project {
             Some(unc) => PathBuf::from(format!(r"\\{unc}")),
             None => PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)),
         };
-        let shared: SharedConfig = read_json(&root.join("cliotheca.project.json"))?.unwrap_or_default();
+        let shared: SharedConfig = read_json(&root.join(SHARED))?.unwrap_or_default();
         let folder = match root.file_name() {
             Some(n) => n.to_string_lossy().into_owned(),
             None => root.to_string_lossy().chars().filter(|c| c.is_alphanumeric()).collect(),
         };
         // The ID comes from the path: two checkouts of one project must not share a cache.
-        let id = crate::fnv1a(&[root.to_string_lossy().to_lowercase().as_bytes()]) as u32;
-        let key = format!("{folder}_{id:08x}");
+        let key = format!("{folder}_{}", mark(&root));
         let p = Self {
             name: shared.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or(folder),
+            hidden: false,
+            exclude: read_json::<crate::Excluded>(&roaming.join(&key).join("pref").join("excluded.json")).ok().flatten().unwrap_or_default().names,
             pref_dir: roaming.join(&key).join("pref"),
             cache_dir: local.join(&key).join("cache"),
             root,
@@ -234,6 +312,11 @@ impl Project {
 
     pub fn save_prefs(&self, p: &Prefs) -> Result<()> {
         write_json(&self.pref_dir.join("view.json"), p)
+    }
+
+    /// Name of its folders among those of all projects.
+    pub fn key(&self) -> String {
+        self.cache_dir.parent().and_then(|d| d.file_name()).unwrap_or_default().to_string_lossy().into_owned()
     }
 
     pub fn thumb_path(&self, key: u64) -> PathBuf {
@@ -346,6 +429,32 @@ impl Recent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shared_file_keeps_what_others_wrote() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(SHARED);
+        assert!(save_shared(d.path(), None, Some("1A")).is_err() && save_shared(d.path(), None, Some("Ａ")).is_err() && !f.exists());
+        assert_eq!(save_shared(d.path(), None, Some("TEST_PROJ")).unwrap().variable.as_deref(), Some("TEST_PROJ"));
+        std::fs::write(&f, r#"{"zeta": [1], "name": "Old", "ignore": ["bak"], "alpha": {"b": 1, "a": 2}}"#).unwrap();
+        let s = save_shared(d.path(), Some("New"), Some("P")).unwrap();
+        assert_eq!((s.name.as_deref(), s.ignore.len(), s.variable.as_deref()), (Some("New"), 1, Some("P")));
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.find("zeta").unwrap() < text.find("name").unwrap() && text.find("\"b\"").unwrap() < text.find("\"a\"").unwrap());
+        // Not writable, or not what it should be: left alone.
+        std::fs::write(&f, "{ broken").unwrap();
+        assert!(save_shared(d.path(), None, None).is_err());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "{ broken");
+        std::fs::write(&f, "{}").unwrap();
+        let mut p = std::fs::metadata(&f).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&f, p.clone()).unwrap();
+        assert!(save_shared(d.path(), None, Some("P")).unwrap_err().to_string().contains("読み取り専用"));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "{}");
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        std::fs::set_permissions(&f, p).unwrap();
+    }
 
     #[test]
     fn paths_outside_of_the_project() {

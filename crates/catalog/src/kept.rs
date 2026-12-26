@@ -1,11 +1,11 @@
 //! Lists the user puts together by hand: shelf, collections, colours and filters of folders,
 //! folders outside of the project, and own filters. Each is one small file that cannot be made again.
 use crate::marks::{Done, Print, Stamp, Trail, below, print, stamp};
-use crate::project::{outside, read_json, write_json};
+use crate::project::{SortKey, ViewMode, outside, read_json, write_json};
 use crate::Entry;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -15,7 +15,7 @@ const VERSION: u32 = 1;
 /// A file or folder that is kept hold of when it moves.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Place {
-    /// Relative to the root.
+    /// Relative to the root, or as `outside` tells.
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     print: Print,
@@ -51,6 +51,8 @@ pub trait Kept: Clone + Default + PartialEq + Serialize + DeserializeOwned {
     fn places(&mut self, _: &mut dyn FnMut(&mut Place)) {}
     /// After places changed: two of them may be the same now.
     fn tidy(&mut self) {}
+    /// Whether it can hold what lies outside of the project.
+    const FAR: bool = false;
 }
 
 /// Every edit is on disk when the call returns, and never undoes what another window has written.
@@ -100,6 +102,7 @@ impl<D: Kept> Store<D> {
         let bytes = match std::fs::read(&self.file) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                crate::home::guard(&self.file)?;
                 (self.data, self.stamp) = (D::default(), None);
                 return Ok(None);
             }
@@ -145,6 +148,11 @@ impl<D: Kept> Store<D> {
         Ok(Some(r))
     }
 
+    /// Takes over what another window wrote. Tells whether there was something.
+    pub fn refresh(&mut self) -> bool {
+        self.locked.is_none() && stamp(&self.file) != self.stamp && self.reload().is_ok()
+    }
+
     fn empty(&mut self) -> bool {
         let mut none = true;
         self.data.places(&mut |_| none = false);
@@ -162,7 +170,7 @@ impl<D: Kept> Store<D> {
                 for x in done {
                     match x {
                         // What lies in the bin keeps its old path, where something else may be by now.
-                        Done::Moved(a, b) if p.bin.is_none() => {
+                        Done::Moved(a, b) if p.bin.is_none() && (D::FAR || !outside(b)) => {
                             if let Some(k) = below(&p.path, a) {
                                 p.path = format!("{b}{k}");
                                 any = true;
@@ -258,9 +266,36 @@ pub struct ShelfItem {
     pub name: Option<String>,
 }
 
+/// Start of the path of a line, or a space, between other things on the shelf. No file can be called that.
+/// Kept like any other item, so that versions which do not know them lose nothing.
+pub const BAR: &str = "::bar";
+pub const GAP: &str = "::gap";
+/// The project's own folder on the shelf, kept in the same way.
+pub const ROOT: &str = "::root";
+
+/// Something that can be started from the shelf, wherever it lies.
+pub fn is_program(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("lnk"))
+}
+
+pub fn is_bar(path: &str) -> bool {
+    path.starts_with(BAR) || path.starts_with(GAP)
+}
+
 impl ShelfItem {
+    pub fn is_bar(&self) -> bool {
+        is_bar(&self.place.path)
+    }
+
+    /// What it is called where it has to be named.
     pub fn label(&self) -> &str {
-        self.name.as_deref().unwrap_or(self.place.name())
+        match self.place.path.as_str() {
+            p if p.starts_with(BAR) => "区切り棒",
+            p if p.starts_with(GAP) => "すき間",
+            // As the Explorer writes them: the ending says nothing.
+            p if outside(p) && is_program(p) => self.name.as_deref().unwrap_or(&self.place.name()[..self.place.name().len() - 4]),
+            _ => self.name.as_deref().unwrap_or(self.place.name()),
+        }
     }
 }
 
@@ -281,6 +316,7 @@ pub struct Shelves {
 impl Kept for Shelves {
     const FILE: &'static str = "shelves";
     const WHAT: &'static str = "シェルフ";
+    const FAR: bool = true;
     fn places(&mut self, f: &mut dyn FnMut(&mut Place)) {
         self.tabs.iter_mut().flat_map(|t| &mut t.items).for_each(|i| f(&mut i.place));
     }
@@ -320,6 +356,24 @@ impl Shelves {
         (n > 0).then_some((id, n))
     }
 
+    fn free_bar(&self, kind: &str) -> String {
+        let used: HashSet<&str> = self.tabs.iter().flat_map(|t| &t.items).map(|i| i.place.path.as_str()).collect();
+        (1..).map(|n| format!("{kind}{n}")).find(|p| !used.contains(p.as_str())).unwrap()
+    }
+
+    /// `kind`: `BAR` or `GAP`. Returns the tab, which may be new, and the path of what was put there.
+    pub fn add_bar(&mut self, tab: u64, at: usize, kind: &str) -> Option<(u64, String)> {
+        let path = self.free_bar(kind);
+        self.add(tab, at, &[Place::at(&path)]).map(|(id, _)| (id, path))
+    }
+
+    /// A line becomes a space, and the other way round.
+    pub fn turn_bar(&mut self, tab: u64, path: &str) -> Option<String> {
+        let new = self.free_bar(if path.starts_with(BAR) { GAP } else { BAR });
+        self.tab_mut(tab)?.items.iter_mut().find(|i| i.is_bar() && i.place.path == path)?.place.path = new.clone();
+        Some(new)
+    }
+
     /// An empty name, or the file's own, goes back to the file name.
     pub fn rename(&mut self, tab: u64, path: &str, name: &str) -> Option<()> {
         let i = self.tab_mut(tab)?.items.iter_mut().find(|i| i.place.path == path)?;
@@ -356,12 +410,12 @@ impl Shelves {
         self.put_back(to, at, item)
     }
 
-    pub fn repoint(&mut self, tab: u64, path: &str, to: &Entry) -> Option<()> {
+    pub fn repoint(&mut self, tab: u64, path: &str, to: Place) -> Option<()> {
         let t = self.tab_mut(tab)?;
-        if t.items.iter().any(|i| i.place.path == to.rel) {
+        if t.items.iter().any(|i| i.place.path == to.path) {
             return None;
         }
-        t.items.iter_mut().find(|i| i.place.path == path)?.place = Place::of(to);
+        t.items.iter_mut().find(|i| i.place.path == path)?.place = to;
         Some(())
     }
 }
@@ -495,11 +549,99 @@ pub struct Shown {
     pub filters: Vec<String>,
 }
 
+/// How a folder is shown. What is missing comes from above.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct View {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<ViewMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    /// And whether it goes down.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sort: Option<(SortKey, bool)>,
+    /// Columns of the list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<String>>,
+    /// Widths of the columns that the user has changed. They go with the columns.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub widths: BTreeMap<String, f32>,
+}
+
+impl View {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// What `o` has replaces what is here.
+    fn take(&mut self, o: Self) {
+        self.view = o.view.or(self.view);
+        self.size = o.size.or(self.size);
+        self.sort = o.sort.or(self.sort);
+        if o.columns.is_some() {
+            (self.columns, self.widths) = (o.columns, o.widths);
+        }
+    }
+
+    fn drop(&mut self, what: Seen) {
+        match what {
+            Seen::View => self.view = None,
+            Seen::Size => self.size = None,
+            Seen::Sort => self.sort = None,
+            Seen::Columns => (self.columns, self.widths) = Default::default(),
+            Seen::Filters => {}
+        }
+    }
+
+    fn has(&self, what: Seen) -> bool {
+        match what {
+            Seen::View => self.view.is_some(),
+            Seen::Size => self.size.is_some(),
+            Seen::Sort => self.sort.is_some(),
+            Seen::Columns => self.columns.is_some(),
+            Seen::Filters => false,
+        }
+    }
+}
+
+/// What can be remembered for each folder, or for all of them together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Seen {
+    Size,
+    View,
+    Columns,
+    Sort,
+    Filters,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Viewed {
+    #[serde(flatten)]
+    pub place: Place,
+    #[serde(flatten)]
+    pub view: View,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Folders {
     pub colors: Vec<Colored>,
     pub shown: Vec<Shown>,
+    pub views: Vec<Viewed>,
+    /// For all folders without a setting of their own.
+    #[serde(skip_serializing_if = "View::is_empty")]
+    pub common: View,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub common_filters: Option<Vec<String>>,
+    /// Folders of the tree in the user's order. Those of one parent count among themselves.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub order: Vec<Place>,
+}
+
+/// `dir` and the folders above it, up to the root.
+fn upwards(dir: &str) -> impl Iterator<Item = &str> {
+    std::iter::successors(Some(dir), |d| (!d.is_empty()).then(|| d.rsplit_once('/').map_or("", |(d, _)| d)))
 }
 
 impl Kept for Folders {
@@ -508,10 +650,14 @@ impl Kept for Folders {
     fn places(&mut self, f: &mut dyn FnMut(&mut Place)) {
         self.colors.iter_mut().for_each(|c| f(&mut c.place));
         self.shown.iter_mut().for_each(|c| f(&mut c.place));
+        self.views.iter_mut().for_each(|c| f(&mut c.place));
+        self.order.iter_mut().for_each(f);
     }
     fn tidy(&mut self) {
         once(&mut self.colors, |c| &c.place);
         once(&mut self.shown, |c| &c.place);
+        once(&mut self.views, |c| &c.place);
+        once(&mut self.order, |c| c);
     }
 }
 
@@ -531,16 +677,65 @@ impl Folders {
 
     /// The filters of `dir`, and the folder at or above it that says so.
     pub fn shown(&self, dir: &str) -> Option<(&str, &[String])> {
-        let mut d = dir;
-        loop {
-            if let Some(s) = self.shown.iter().find(|s| s.place.path == d) {
-                return Some((&s.place.path, &s.filters));
-            }
-            if d.is_empty() {
-                return None;
-            }
-            d = d.rsplit_once('/').map_or("", |(d, _)| d);
+        upwards(dir).find_map(|d| self.shown.iter().find(|s| s.place.path == d)).map(|s| (s.place.path.as_str(), s.filters.as_slice()))
+    }
+
+    /// The nearest setting at or above `dir`, else the common one. `each`: what folders have of their own.
+    pub fn view(&self, dir: &str, each: impl Fn(Seen) -> bool) -> View {
+        let mut v = self.common.clone();
+        let up: Vec<_> = upwards(dir).filter_map(|d| self.views.iter().find(|s| s.place.path == d)).collect();
+        for o in up.into_iter().rev() {
+            let mut o = o.view.clone();
+            [Seen::View, Seen::Size, Seen::Sort, Seen::Columns].into_iter().filter(|s| !each(*s)).for_each(|s| o.drop(s));
+            v.take(o);
         }
+        v
+    }
+
+    /// The folder at or above `dir` that decides on `what`.
+    pub fn view_from(&self, dir: &str, what: Seen) -> Option<&str> {
+        if what == Seen::Filters {
+            return self.shown(dir).map(|s| s.0);
+        }
+        upwards(dir).find_map(|d| self.views.iter().find(|s| s.place.path == d && s.view.has(what))).map(|s| s.place.path.as_str())
+    }
+
+    /// `dir`: none for all folders.
+    pub fn set_view(&mut self, dir: Option<&str>, v: View) -> Option<()> {
+        let to = match dir {
+            None => &mut self.common,
+            Some(d) => {
+                if !self.views.iter().any(|s| s.place.path == d) {
+                    self.views.push(Viewed { place: Place::at(d), view: View::default() });
+                }
+                &mut self.views.iter_mut().find(|s| s.place.path == d)?.view
+            }
+        };
+        let old = to.clone();
+        to.take(v);
+        (*to != old).then_some(())
+    }
+
+    /// The folder follows the one above again.
+    pub fn drop_view(&mut self, dir: &str, what: Seen) -> Option<()> {
+        if what == Seen::Filters {
+            return self.set_shown(dir, None);
+        }
+        let i = self.views.iter().position(|s| s.place.path == dir && s.view.has(what))?;
+        self.views[i].view.drop(what);
+        if self.views[i].view.is_empty() {
+            self.views.remove(i);
+        }
+        Some(())
+    }
+
+    /// `all`: every folder with this parent, in the new order.
+    pub fn set_order(&mut self, all: &[String]) -> Option<()> {
+        let parent = |p: &str| p.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string());
+        let of = parent(all.first()?);
+        self.order.retain(|p| parent(&p.path) != of || p.bin.is_some());
+        self.order.extend(all.iter().map(|p| Place::at(p)));
+        Some(())
     }
 
     pub fn set_shown(&mut self, dir: &str, filters: Option<Vec<String>>) -> Option<()> {
@@ -553,6 +748,18 @@ impl Folders {
         }
         Some(())
     }
+}
+
+/// What the user leaves out of the catalog: names, and folders as paths from the root.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Excluded {
+    pub names: Vec<String>,
+}
+
+impl Kept for Excluded {
+    const FILE: &'static str = "excluded";
+    const WHAT: &'static str = "除外の設定";
 }
 
 /// Folders outside of the project, as `outside` paths.
@@ -678,6 +885,64 @@ mod tests {
     }
 
     #[test]
+    fn views_come_from_above() {
+        let mut f = Folders::default();
+        let list = View { view: Some(ViewMode::List), ..Default::default() };
+        f.set_view(Some("A"), list.clone()).unwrap();
+        f.set_view(Some("A/B"), View { size: Some(150.0), ..Default::default() }).unwrap();
+        f.set_view(None, View { size: Some(100.0), view: Some(ViewMode::Tile), ..Default::default() }).unwrap();
+        assert!(f.set_view(Some("A"), list).is_none());
+        let v = f.view("A/B/C", |_| true);
+        assert_eq!((v.view, v.size, v.sort), (Some(ViewMode::List), Some(150.0), None));
+        assert_eq!((f.view_from("A/B/C", Seen::View), f.view_from("Z", Seen::View)), (Some("A"), None));
+        // The same for all folders: what they have of their own is kept, but not used.
+        assert_eq!(f.view("A/B/C", |s| s != Seen::View).view, Some(ViewMode::Tile));
+        f.drop_view("A/B", Seen::Size).unwrap();
+        assert_eq!((f.view("A/B/C", |_| true).size, f.views.len()), (Some(100.0), 1));
+        f.set_order(&["A/y".into(), "A/x".into()]).unwrap();
+        f.set_order(&["B".into(), "A".into()]).unwrap();
+        f.set_order(&["A/x".into(), "A/y".into()]).unwrap();
+        assert_eq!(f.order.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), ["B", "A", "A/x", "A/y"]);
+        let text = serde_json::to_string(&f).unwrap();
+        assert_eq!(serde_json::from_str::<Folders>(&text).unwrap(), f);
+    }
+
+    #[test]
+    fn lines_on_the_shelf_are_items_to_older_versions() {
+        /// As version 0 up to step 4-5 reads and writes it.
+        #[derive(Serialize, Deserialize)]
+        struct Old {
+            tabs: Vec<OldTab>,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct OldTab {
+            id: u64,
+            name: String,
+            items: Vec<OldItem>,
+        }
+        #[derive(Serialize, Deserialize)]
+        struct OldItem {
+            path: String,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            print: Print,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            name: Option<String>,
+        }
+        let mut s = Shelves::default();
+        let (t, a) = s.add_bar(0, 0, BAR).unwrap();
+        s.add(t, usize::MAX, &[Place::at("A")]).unwrap();
+        let (_, b) = s.add_bar(t, 1, BAR).unwrap();
+        assert!(a != b);
+        let g = s.turn_bar(t, &a).unwrap();
+        assert!(g.starts_with(GAP) && s.turn_bar(t, "A").is_none());
+        let two = s.add_tab();
+        s.move_item(t, &b, two, 0).unwrap();
+        let old: Old = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(old.tabs[0].items.len(), 2);
+        assert_eq!(serde_json::from_str::<Shelves>(&serde_json::to_string(&old).unwrap()).unwrap(), s);
+    }
+
+    #[test]
     fn shelf_edits_are_saved_and_two_windows_keep_each_others() {
         let t = setup();
         let (mut a, _) = Store::<Shelves>::load(&t.p.pref_dir);
@@ -785,5 +1050,25 @@ mod tests {
         assert!(note.is_some() && s.edit(|e| Some(e.dirs.clear())).is_err());
         assert!(fs::read_to_string(d.path().join("external.json")).unwrap().contains("E:"));
         assert_eq!(External { dirs: vec!["D:/a".into(), "D:/a/b".into()] }.root_of("d:/A/b/c"), Some("D:/a/b"));
+    }
+
+    #[test]
+    fn programs_and_the_root() {
+        let mut s = Shelves::default();
+        let exe = "C:/Program Files/Tool X/Tool.EXE";
+        let v: Vec<_> = [ROOT, exe, "//srv/a/b.lnk", "Tex/in.exe"].into_iter().map(Place::at).collect();
+        let (id, _) = s.add(0, 0, &v).unwrap();
+        assert_eq!(s.tabs[0].items.iter().map(|i| i.label()).collect::<Vec<_>>(), [ROOT, "Tool", "b", "in.exe"]);
+        s.rename(id, exe, "道具").unwrap();
+        // A version that does not know them writes them back as they were.
+        let old = r#"{"version":1,"tabs":[{"id":1,"name":"a","items":[{"path":"::root","name":"P"},{"path":"C:/x/y.lnk"},{"path":"Tex"}]}]}"#;
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("shelves.json"), old).unwrap();
+        let (mut k, note) = Store::<Shelves>::load(d.path());
+        assert!(note.is_none());
+        let gone = [("Tex".to_string(), "T2".to_string())];
+        k.follow(&Trail::new(&gone, &[], &Default::default())).unwrap();
+        assert_eq!(k.tabs[0].items.iter().map(|i| i.place.path.as_str()).collect::<Vec<_>>(), [ROOT, "C:/x/y.lnk", "T2"]);
+        assert!(is_program("a/b.LNK") && !is_program("exe") && !is_program("a.exe.txt"));
     }
 }

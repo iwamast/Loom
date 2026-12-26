@@ -4,9 +4,13 @@ mod engine;
 mod filter;
 mod icons;
 mod images;
+mod keys;
+mod launch;
 mod listing;
 mod menu;
 mod outside;
+mod settings;
+mod shellicon;
 mod theme;
 mod ui;
 mod win;
@@ -32,7 +36,8 @@ fn main() {
     log(|| "main".into());
     let arg = std::env::args_os().nth(1).map(PathBuf::from);
     gpui_platform::application().with_assets(icons::Icons).with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
-        theme::init(cx);
+        let settings = settings::Settings::load();
+        theme::init(&settings.0.look, cx);
         let layout = clio_catalog::Layout::load();
         // A remembered place counts only while a screen still shows the title bar there.
         let old = layout.window.map(|w| (Bounds::new(point(px(w.x), px(w.y)), size(px(w.width), px(w.height))), w.maximized));
@@ -54,7 +59,7 @@ fn main() {
             },
             move |window, cx| {
                 window.set_window_title("Cliotheca");
-                cx.new(|cx| ui::Main::new(arg, layout, window, cx))
+                cx.new(|cx| ui::Main::new(arg, layout, settings, window, cx))
             },
         )
         .detach_and_log_err(cx);

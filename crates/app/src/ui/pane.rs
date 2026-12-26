@@ -1,8 +1,12 @@
 //! The file pane: toolbar, filters, tiles or list, and the bar below.
-use super::details::kind_name;
+use super::slides::Way;
+use super::tabs::Middle;
 use super::context::On;
 use super::places::{coll_of, shades};
-use super::frame::{Drag, button, icon_button, text, tip};
+use super::frame::{button, text, tip};
+use super::frame::Drag;
+use super::memory::{NAME, column_name};
+use super::widths::LEAST_NAME;
 use super::*;
 use clio_catalog::SortKey;
 
@@ -12,41 +16,63 @@ const GAP: f32 = 6.0;
 const LABEL_H: f32 = 43.0;
 /// One more line for the folder a search result is in.
 const PLACE_H: f32 = 14.0;
-const SLIDER_W: f32 = 90.0;
+/// Width of the folder beside a name in the list.
+pub(super) const PLACE_W: f32 = 132.0;
+/// Between two columns of the list.
+const BETWEEN: f32 = 16.0;
+/// A head changes places with a wide neighbour once the mouse is this far over it, not only at its middle.
+const REACH: f32 = 40.0;
 /// Pictures up to this size (in device pixels) use the small version of a thumbnail.
 const SMALL: f32 = 128.0;
 
-fn kind_color(e: &Entry) -> u32 {
-    let t = th();
-    match e.kind {
-        Kind::Dir => t.pane,
-        Kind::Image => t.texture,
-        Kind::Mesh => t.mesh,
-        Kind::Other => [t.hda, t.sbsar, t.other][filter::kind_of(e).map_or(2, |k| k - 2)],
-    }
+fn size_of(side: Pixels) -> Size<Pixels> {
+    size(side, side)
 }
 
-fn summary(e: &Entry) -> String {
-    match (e.meta.width, e.meta.height, e.meta.triangles) {
-        (Some(w), Some(h), _) => format!("{w} × {h}"),
-        (_, _, Some(t)) => format!("{} 三角形", listing::thousands(t)),
-        _ => String::new(),
-    }
+fn kind_color(e: &Entry) -> u32 {
+    let t = th();
+    filter::kind_of(e).map_or(t.pane, |k| [t.mesh, t.texture, t.hda, t.sbsar, t.other][k])
+}
+
+pub(super) fn resolution(e: &Entry) -> String {
+    e.meta.width.zip(e.meta.height).map_or(String::new(), |(w, h)| format!("{w} × {h}"))
 }
 
 /// The folder a file is in. Of long paths the end is shown, where they differ most.
 fn place(rel: &str) -> Div {
+    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(place_line(rel))
+}
+
+pub(super) fn place_line(rel: &str) -> String {
     let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
-    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(if outside(rel) { dir.replace('/', "\\") } else { format!("/{dir}") })
+    if outside(rel) { dir.replace('/', "\\") } else { format!("/{dir}") }
 }
 
 /// Columns of the list that there is room for.
 struct Fit {
-    place: bool,
-    tags: bool,
-    dims: bool,
-    kind: bool,
-    time: bool,
+    /// Width of the folder beside the name, if it is shown there.
+    place: Option<f32>,
+    /// Id and width, from left to right.
+    cells: Vec<(&'static str, f32)>,
+    /// More than the pane has: it scrolls sideways.
+    width: Option<f32>,
+    /// The name gets the width that is left, and its own one is the least.
+    grow: bool,
+}
+
+fn head_key(pane: usize, id: &str) -> String {
+    format!("head {pane} {id}")
+}
+
+/// A head of the list that is pressed or being moved.
+pub(super) struct HeadDrag {
+    pane: usize,
+    id: &'static str,
+    from: Point<Pixels>,
+    /// It has been moved: letting go does not sort.
+    moved: bool,
+    /// The column that it would come before, or none for the end. Nothing while it would stay where it is.
+    pub(super) to: Option<Option<&'static str>>,
 }
 
 /// The picture of a folder, `w` pixels wide.
@@ -76,6 +102,10 @@ impl Main {
     }
 
     /// `size` in pixels before the display's own scaling.
+    fn folder_picture(&self, e: &Entry, size: f32) -> Div {
+        folder((size * 0.78).min(220.0), self.folders.color(&e.rel).map_or(th().folder, shades))
+    }
+
     pub(super) fn picture(&mut self, e: &Entry, size: f32, scale: f32) -> AnyElement {
         if e.thumb == ThumbState::Ready {
             if let Some(i) = self.images.get((e.key, size * scale > SMALL)) {
@@ -86,7 +116,7 @@ impl Main {
         let small = size < 40.0;
         let center = div().size_full().flex().items_center().justify_center();
         if e.kind == Kind::Dir {
-            return if small { center.child(icon("folder", 15.0, self.tint(&e.rel))) } else { center.child(folder((size * 0.78).min(220.0), self.folders.color(&e.rel).map_or(t.folder, shades))) }.into_any_element();
+            return if small { center.child(icon("folder", 15.0, self.tint(&e.rel))) } else { center.child(self.folder_picture(e, size)) }.into_any_element();
         }
         let (label, color) = match e.thumb {
             ThumbState::Failed => ("!".to_string(), t.warn),
@@ -98,6 +128,24 @@ impl Main {
         }
         let font = if small { 10.0 } else { (size * 0.16).clamp(10.0, 26.0) };
         center.text_color(rgb(color)).text_size(px(font)).child(label).into_any_element()
+    }
+
+    /// The icon that Windows has for a file, in a square of `size` pixels.
+    pub(super) fn file_icon(&mut self, path: &std::path::Path, key: u64, there: bool, size: f32, scale: f32) -> AnyElement {
+        let center = div().size_full().flex().items_center().justify_center();
+        let n = shellicon::fitting(size * scale);
+        let Some(Some(image)) = self.shell.get(shellicon::of(path, key, there), n) else {
+            return center.child(icon("file", 14.0, th().dim)).into_any_element();
+        };
+        // On whole pixels of the screen, where it is as sharp as Windows made it.
+        let draw = move |b: Bounds<Pixels>, _: (), w: &mut Window, _: &mut App| {
+            let k = w.scale_factor();
+            let at = |v: Pixels, len: Pixels| px(((f32::from(v) + f32::from(len) / 2.0) * k - n as f32 / 2.0).floor() / k);
+            let side = px(n as f32 / k);
+            let b = Bounds::new(point(at(b.left(), b.size.width), at(b.top(), b.size.height)), size_of(side));
+            let _ = w.paint_image(b, b, Corners::default(), image, 0, false);
+        };
+        canvas(|_, _, _| (), draw).size_full().into_any_element()
     }
 
     fn item(&self, p: usize, e: &Entry, id: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -112,12 +160,13 @@ impl Main {
         div().id(id).flex_none().on_mouse_down(MouseButton::Left, cx.listener(move |m, e, w, cx| {
             cx.stop_propagation();
             w.focus(&m.focus, cx);
-            m.press_item(&r, e, cx)
+            m.press_item(&r, e, w, cx)
         }))
         .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
             cx.stop_propagation();
             m.context_on_item(&r2, e.position, w, cx)
         }))
+        .when(e.kind == Kind::Dir, |d| d.on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(rel.clone()), cx)))
         .relative()
         .when(self.is_cut(rel), |d| d.opacity(0.5))
         .children(mark)
@@ -140,22 +189,24 @@ impl Main {
         }
         for (v, (vis, size)) in self.tabs.tab().panes.iter().zip(asks).filter_map(|(v, a)| Some((v, a?))) {
             let big = size * window.scale_factor() > SMALL;
+            // A list shows icons; its pictures are still made first, for when they are wanted.
+            let list = v.p.view == ViewMode::List;
             let (n, len) = (v.items.len(), vis.len());
             let vis = vis.start.min(n)..vis.end.min(n);
             seen.extend_from_slice(&v.items[vis.clone()]);
             for e in v.items[vis.clone()].iter().filter_map(|r| self.entry(r)) {
                 if e.thumb == ThumbState::Pending {
-                    missing += 1;
+                    missing += usize::from(!list);
                     if outside(&e.rel) {
                         away.push(e);
                     }
-                } else if e.thumb == ThumbState::Ready && !self.images.has((e.key, big)) {
+                } else if !list && e.thumb == ThumbState::Ready && !self.images.has((e.key, big)) {
                     missing += 1;
                     near.push(want(e, big));
                 }
             }
             for i in (vis.end..(vis.end + len).min(n)).chain(vis.start.saturating_sub(len)..vis.start) {
-                if let Some(e) = self.entry(&v.items[i]).filter(|e| e.thumb == ThumbState::Ready) {
+                if let Some(e) = self.entry(&v.items[i]).filter(|e| !list && e.thumb == ThumbState::Ready) {
                     far.push(want(e, big));
                 }
             }
@@ -163,6 +214,9 @@ impl Main {
         for e in self.shelf_files() {
             if e.thumb == ThumbState::Pending {
                 seen.push(e.rel.clone());
+                if outside(&e.rel) && !away.iter().any(|a| a.rel == e.rel) {
+                    away.push(e);
+                }
             } else if e.thumb == ThumbState::Ready && !self.images.has((e.key, false)) {
                 near.push(want(e, false));
             }
@@ -175,7 +229,8 @@ impl Main {
         }
         near.append(&mut far);
         self.images.frame(near, window);
-        if missing == 0 && self.loaded && !self.ready_logged {
+        self.shell.trim(window);
+        if missing == 0 && self.loaded && !self.ready_logged && !self.shell.waiting() {
             self.ready_logged = true;
             window.on_next_frame(move |_, _| log(|| format!("ready: {n} items on screen")));
         }
@@ -187,7 +242,9 @@ impl Main {
         let side = w - 4.0;
         let px_side = f32::from(s(side));
         let flat = self.tabs.pane(p).flat();
-        let label_h = LABEL_H + if flat { PLACE_H } else { 0.0 };
+        let ground = if p == self.tabs.tab().at { t.pane } else { t.pane_off };
+        let what = self.tile_line();
+        let label_h = LABEL_H - if what == "none" { PLACE_H } else { 0.0 } + if flat { PLACE_H } else { 0.0 };
         // The list asks for one row to measure it before it asks for what is on screen: the last call counts.
         self.asks[p] = Some((rows.start * cols..rows.end * cols, px_side));
         rows.map(|r| {
@@ -195,14 +252,23 @@ impl Main {
             for i in r * cols..((r + 1) * cols).min(n) {
                 let Some(e) = self.entry(&self.tabs.pane(p).items[i]).cloned() else { continue };
                 let (dir, on) = (e.kind == Kind::Dir, self.tabs.pane(p).selected.contains(&e.rel));
-                let pic = self.picture(&e, px_side, scale);
-                let more = if dir { String::new() } else { [e.ext().to_uppercase(), summary(&e)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ") };
-                let ring = if on { t.accent } else if dir { t.pane } else { t.raised };
+                // Right above its name, which stays in line with the names of files.
+                let pic = if dir { div().size_full().flex().items_end().justify_center().child(self.folder_picture(&e, px_side)).into_any_element() } else { self.picture(&e, px_side, scale) };
+                let more = match what {
+                    _ if dir => String::new(),
+                    "time" => local_time(e.mtime),
+                    "size" => listing::file_size(e.size),
+                    // Only pictures have one; the others say what they are.
+                    "dims" if !resolution(&e).is_empty() => resolution(&e),
+                    _ => e.ext().to_uppercase(),
+                };
+                let ring = if on { t.accent } else if dir { ground } else { t.raised };
+                let faint = if on { t.faint_on } else { t.faint };
                 let name = self.rename_box(self.tabs.pane(p).id, &e.rel)
                     .unwrap_or_else(|| text(e.name().to_string()).text_size(s(t.size_list)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.item)).when(dir, |d| d.text_center()));
                 let label = div().px(s(6.0)).pt(s(4.0)).child(name)
-                    .child(text(more).text_size(s(t.size_tiny)).text_color(rgb(t.faint)))
-                    .when(flat, |d| d.child(place(&e.rel).text_size(s(t.size_tiny)).text_color(rgb(t.faint))));
+                    .when(what != "none", |d| d.child(text(more).text_size(s(t.size_tiny)).quiet(faint)))
+                    .when(flat, |d| d.child(place(&e.rel).text_size(s(t.size_tiny)).quiet(faint)));
                 row = row.child(
                     self.item(p, &e, i, cx)
                         .w(s(w))
@@ -212,8 +278,8 @@ impl Main {
                         .rounded(s(t.r_button))
                         .border(s(2.0))
                         .border_color(rgb(ring))
-                        .bg(rgb(if dir && !on { t.pane } else if on { t.selected } else { t.raised }))
-                        .when(!on, |d| d.hover(|x| x.bg(rgb(t.hover)).border_color(rgb(t.hover))))
+                        .bg(rgb(if dir && !on { ground } else if on { t.selected } else { t.raised }))
+                        .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.hover)).border_color(rgb(t.hover))))
                         .child(div().size(s(side)).when(!dir, |d| d.bg(rgb(t.thumb))).child(pic))
                         .when(!dir, |d| d.child(div().h(s(3.0)).w_full().bg(rgb(kind_color(&e)))))
                         .child(label)
@@ -226,28 +292,120 @@ impl Main {
     }
 
     fn columns_that_fit(&self, p: usize, window: &Window) -> Fit {
+        let v = self.tabs.pane(p);
+        let ids = self.columns_in(&v.p);
+        let cells: Vec<_> = ids.iter().map(|c| (*c, self.width_of(&v.p, c).unwrap_or(LEAST_NAME))).collect();
+        let need = 24.0 + cells.iter().map(|c| c.1 + BETWEEN).sum::<f32>() - BETWEEN;
         let all = self.pane_width(p, window);
-        let place = self.tabs.pane(p).flat() && all > 480.0;
-        let w = all - if place { 140.0 } else { 0.0 };
-        Fit { place, tags: w > 720.0, dims: w > 580.0, kind: w > 460.0, time: w > 330.0 }
+        // Where files of several folders are listed, their folder stands beside the name if there is room and no column for it.
+        // Once it was given a width it stays, and the list scrolls sideways.
+        let own = self.own_width(&v.p, "path");
+        let place = own.or(Some(PLACE_W).filter(|w| need + w + BETWEEN <= all)).filter(|_| v.flat() && !ids.contains(&"path"));
+        let need = need + place.map_or(0.0, |w| w + BETWEEN);
+        Fit { place, cells, width: (need > all).then_some(need), grow: self.width_of(&v.p, NAME).is_none() }
+    }
+
+    /// The mouse moves with a head pressed. Whether it is about that.
+    pub(super) fn move_head(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let Some(h) = self.head.as_mut().filter(|h| self.drag == Some(Drag::Column) || self.drag.is_none() && !h.moved) else { return false };
+        if !h.moved && (at.x - h.from.x).abs() < px(5.0) {
+            return true;
+        }
+        let cells = self.head_at[h.pane].borrow();
+        let to = cells.iter().position(|c| c.0 == h.id).and_then(|own| {
+            let over = |b: &Bounds<Pixels>| (b.size.width / 2.0).min(s(REACH));
+            let left = cells[..own].iter().position(|c| at.x < c.1.right() - over(&c.1));
+            let right = cells[own + 1..].iter().rposition(|c| at.x > c.1.left() + over(&c.1));
+            left.or(right.map(|i| own + i + 2))
+        }).map(|i| cells.get(i).map(|c| c.0));
+        drop(cells);
+        let (first, id, press, key) = (!h.moved, h.id, h.from, head_key(h.pane, h.id));
+        let news = first || h.to != to;
+        (h.moved, h.to) = (true, to);
+        if first {
+            self.grab(key, Way::Across, press, at, column_name(id).into(), None);
+        }
+        if self.pull(at) || news {
+            cx.notify();
+        }
+        self.drag = Some(Drag::Column);
+        true
+    }
+
+    pub(super) fn drop_head(&mut self, cx: &mut Context<Self>) {
+        let Some((id, to)) = self.head.as_mut().map(|h| (h.id, h.to.take())) else { return };
+        if let Some(before) = to {
+            // The end is behind the last one that is drawn.
+            let last = self.head_at[self.tabs.tab().at].borrow().last().map(|c| c.0);
+            let all = self.columns_in(&self.tabs.cur().p);
+            let next = last.and_then(|l| all.iter().position(|c| *c == l)).and_then(|i| all.get(i + 1)).copied();
+            self.place_column(id, before.or(next), cx);
+        }
+        cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(super) fn head_places(&self, p: usize) -> Vec<(&'static str, Bounds<Pixels>)> {
+        self.head_at[p].borrow().clone()
     }
 
     fn list_head(&self, p: usize, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = th();
         let fit = self.columns_that_fit(p, window);
-        let cell = |key: SortKey, name: &'static str, cx: &mut Context<Self>| {
-            let mark = match (self.tabs.pane(p).p.sort == key, self.tabs.pane(p).p.descending) {
+        self.head_at[p].borrow_mut().clear();
+        let held = self.head.as_ref().filter(|h| h.pane == p && self.drag == Some(Drag::Column));
+        let last = fit.cells.last().map(|c| c.0);
+        // They make room for the one that is dragged. The folder goes with the name.
+        let n = fit.cells.len();
+        let index = |id: &str| fit.cells.iter().position(|c| c.0 == id);
+        let room = held.and_then(|h| {
+            let own = index(h.id)?;
+            let to = h.to?.map_or(Some(n), index)?;
+            let w = self.slides.place(&head_key(p, h.id))?.size.width + s(BETWEEN + if h.id == NAME { fit.place.map_or(0.0, |w| w + BETWEEN) } else { 0.0 });
+            Some((own, to, w))
+        });
+        let aside = |id: &str| point(room.zip(index(id)).map_or(px(0.0), |((own, to, w), i)| w * slides::aside(i, own, to)), px(0.0));
+        let gone = |id: &str| held.is_some_and(|h| h.id == id);
+        let cell = |id: &'static str, cx: &mut Context<Self>| {
+            let key = match id {
+                NAME => Some(SortKey::Name),
+                "size" => Some(SortKey::Size),
+                "time" => Some(SortKey::Modified),
+                "kind" => Some(SortKey::Type),
+                "dims" => Some(SortKey::Resolution),
+                "tris" => Some(SortKey::Triangles),
+                _ => None,
+            };
+            let mark = match (Some(self.tabs.pane(p).p.sort) == key, self.tabs.pane(p).p.descending) {
                 (false, _) => "",
                 (true, false) => " ▴",
                 (true, true) => " ▾",
             };
-            div().id(name).h_full().flex().items_center().cursor_pointer().hover(|x| x.text_color(rgb(t.item))).tooltip(tip("クリックで並べ替え（もう一度で逆順）")).child(text(format!("{name}{mark}"))).on_click(cx.listener(move |m, _, _, cx| m.sort_by(key, cx)))
+            div().id(id).relative().h_full().flex().items_center().cursor_pointer().hover(|x| x.text_color(rgb(t.item)))
+                .when(gone(id), |d| d.opacity(0.0))
+                .tooltip(tip(if key.is_some() { "クリックで並べ替え　ドラッグで列を移動　右クリックで項目を選ぶ" } else { "ドラッグで列を移動　右クリックで項目を選ぶ" }))
+                .child(text(format!("{}{mark}", column_name(id))))
+                .child(self.edge_grip(p, id, last != Some(id) || id == NAME && fit.place.is_some(), BETWEEN, t.divider, cx))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.head = Some(HeadDrag { pane: p, id, from: e.position, moved: false, to: None })))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    m.open_context(On::Columns, vec![id.into()], e.position, w, cx)
+                }))
+                .when_some(key, |d, key| d.on_click(cx.listener(move |m, _, _, cx| {
+                    if !m.head.as_ref().is_some_and(|h| h.moved) {
+                        m.sort_by(key, cx);
+                    }
+                })))
+        };
+        let put = |id: &'static str, d: AnyElement| {
+            let at = self.head_at[p].clone();
+            self.slides.wrap(head_key(p, id), aside(id), d).see(move |b| at.borrow_mut().push((id, b))).into_any_element()
         };
         div()
             .flex_none()
             .flex()
             .items_center()
-            .gap(s(8.0))
+            .gap(s(BETWEEN))
             .h(s(26.0))
             .mx(s(6.0))
             .mt(s(4.0))
@@ -258,13 +416,19 @@ impl Main {
             .text_color(rgb(t.heading))
             .text_size(s(t.size_small))
             .font_weight(FontWeight::BOLD)
-            .child(cell(SortKey::Name, "名前", cx).flex_1().min_w_0())
-            .when(fit.place, |d| d.child(text("場所").w(s(132.0)).flex_none()))
-            .when(fit.tags, |d| d.child(text("タグ").w(s(110.0)).flex_none()))
-            .when(fit.dims, |d| d.child(cell(SortKey::Resolution, "解像度", cx).w(s(110.0)).flex_none()))
-            .when(fit.kind, |d| d.child(cell(SortKey::Type, "種類", cx).w(s(76.0)).flex_none()))
-            .when(fit.time, |d| d.child(cell(SortKey::Modified, "更新日時", cx).w(s(116.0)).flex_none()))
-            .child(cell(SortKey::Size, "サイズ", cx).w(s(64.0)).flex_none().justify_end())
+            .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                m.open_context(On::Columns, vec![], e.position, w, cx)
+            }))
+            .children(fit.cells.iter().flat_map(|&(id, w)| {
+                if id == NAME {
+                    // The folder stays beside the name.
+                    let name = cell(id, cx);
+                    let name = if fit.grow { name.flex_1().min_w(s(w)) } else { name.w(s(w)).flex_none() };
+                    return [Some(put(id, name.into_any_element())), fit.place.map(|w| div().relative().h_full().flex().items_center().w(s(w)).flex_none().child(self.edge_grip(p, "path", last != Some(NAME), BETWEEN, t.divider, cx)).when(gone(NAME), |d| d.opacity(0.0)).child(text("場所"))).map(|d| self.slides.wrap(format!("place {p}"), aside(NAME), d).into_any_element())];
+                }
+                [Some(put(id, cell(id, cx).w(s(w)).flex_none().when(["size", "tris"].contains(&id), |d| d.justify_end()).into_any_element())), None]
+            }).flatten().collect::<Vec<_>>())
     }
 
     fn list_rows(&mut self, p: usize, rows: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
@@ -275,11 +439,27 @@ impl Main {
         rows.filter_map(|i| {
             let e = self.entry(&self.tabs.pane(p).items[i]).cloned()?;
             let (dir, on) = (e.kind == Kind::Dir, self.tabs.pane(p).selected.contains(&e.rel));
-            let pic = self.picture(&e, f32::from(s(icon_size)), scale);
-            let (size, time) = if dir { Default::default() } else { (listing::file_size(e.size), local_time(e.mtime)) };
-            let dim = |x: String, w: f32| text(x).w(s(w)).flex_none().text_color(rgb(t.dim));
+            let pic = match &self.open {
+                Some(o) if !dir => self.file_icon(&o.project.abs(&e.rel), e.key, !e.online, f32::from(s(icon_size)), scale),
+                _ => self.picture(&e, f32::from(s(icon_size)), scale),
+            };
+            let dim = |x: String, w: f32| text(x).w(s(w)).flex_none().quiet(if on { t.dim_on } else { t.dim });
             let mono = |x: String, w: f32| dim(x, w).font(t.mono.clone()).text_size(s(t.size_small));
-            let kind = if dir { kind_name(&e) } else { e.ext().to_uppercase() };
+            let own = fit.cells.iter().find(|c| c.0 == NAME).map_or(LEAST_NAME, |c| c.1);
+            let mut name = Some(
+                div().when(fit.grow, |d| d.flex_1().min_w(s(own))).when(!fit.grow, |d| d.w(s(own)).flex_none().overflow_hidden()).flex().items_center().gap(s(8.0)).child(div().flex_none().size(s(icon_size)).child(pic))
+                    .child(self.rename_box(self.tabs.pane(p).id, &e.rel).unwrap_or_else(|| text(e.name().to_string()).min_w_0()))
+                    .when(flat && fit.place.is_none(), |d| d.child(place(&e.rel).flex_1().text_size(s(t.size_small)).quiet(if on { t.faint_on } else { t.faint })))
+                    .when(self.marks.is_favorite(&e.rel), |d| d.child(icon("star-on", 11.0, t.warn)))
+                    .when(e.online, |d| d.child(icon("cloud", 12.0, if on { t.dim_on } else { t.dim }))),
+            );
+            let mut folder = fit.place.map(|w| place(&e.rel).w(s(w)).flex_none().quiet(if on { t.dim_on } else { t.dim }));
+            let cells: Vec<_> = fit.cells.iter().flat_map(|&(id, w)| if id == NAME { [name.take(), folder.take()] } else { [Some(match id {
+                "tags" | "dims" | "kind" => dim(self.cell_text(id, &e), w),
+                "time" | "added" => mono(self.cell_text(id, &e), w),
+                "path" => place(&e.rel).w(s(w)).flex_none().quiet(if on { t.dim_on } else { t.dim }),
+                _ => mono(self.cell_text(id, &e), w).text_right(),
+            }), None] }).flatten().collect();
             Some(
                 self.item(p, &e, i, cx)
                     .w_full()
@@ -287,24 +467,12 @@ impl Main {
                     .px(s(12.0))
                     .flex()
                     .items_center()
-                    .gap(s(8.0))
+                    .gap(s(BETWEEN))
                     .text_size(s(t.size_list))
                     .text_color(rgb(t.item))
                     .when(on, |d| d.bg(rgb(t.selected)))
-                    .when(!on, |d| d.hover(|x| x.bg(rgb(t.band))))
-                    .child(
-                        div().flex_1().min_w_0().flex().items_center().gap(s(8.0)).child(div().flex_none().size(s(icon_size)).child(pic))
-                            .child(self.rename_box(self.tabs.pane(p).id, &e.rel).unwrap_or_else(|| text(e.name().to_string()).min_w_0()))
-                            .when(flat && !fit.place, |d| d.child(place(&e.rel).flex_1().text_size(s(t.size_small)).text_color(rgb(t.faint))))
-                            .when(self.marks.is_favorite(&e.rel), |d| d.child(icon("star-on", 11.0, t.warn)))
-                            .when(e.online, |d| d.child(icon("cloud", 12.0, t.dim))),
-                    )
-                    .when(fit.place, |d| d.child(place(&e.rel).w(s(132.0)).flex_none().text_color(rgb(t.dim))))
-                    .when(fit.tags, |d| d.child(dim(self.marks.tags(&e.rel).collect::<Vec<_>>().join(", "), 110.0)))
-                    .when(fit.dims, |d| d.child(dim(summary(&e), 110.0)))
-                    .when(fit.kind, |d| d.child(dim(kind, 76.0)))
-                    .when(fit.time, |d| d.child(mono(time, 116.0)))
-                    .child(mono(size, 64.0).text_right()),
+                    .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.band))))
+                    .children(cells),
             )
         })
         .collect()
@@ -313,21 +481,30 @@ impl Main {
     /// In place of the panes while no project is open.
     pub(super) fn welcome(&self, cx: &mut Context<Self>) -> Div {
         let hint = if self.opening > 0 && self.error.is_none() { "開いています…" } else { "プロジェクトのフォルダを選んでください" };
-        div().size_full().flex().flex_col().gap(s(12.0)).items_center().justify_center().bg(rgb(th().pane)).text_color(rgb(th().dim)).child(hint)
+        div().size_full().flex().flex_col().gap(s(12.0)).items_center().justify_center().bg(rgb(th().pane)).quiet(th().dim).child(hint)
             .child(button("pick", "フォルダを開く…").on_click(cx.listener(|m, _, w, cx| m.pick_folder(w, cx))))
     }
 
     pub(super) fn pane(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = th();
         let (w, h) = self.pane_size(i, window);
-        let pane = div().id(("pane", self.tabs.pane(i).id)).flex_none().w(s(w)).h(s(h)).flex().flex_col().bg(rgb(t.pane)).border_1().border_color(rgb(t.pane_edge)).rounded(s(t.r_pane)).overflow_hidden()
+        let mut frame = div().w(s(w));
+        if self.tabs.tab().vertical && self.tabs.tab().panes.len() > 1 {
+            // A share of the height that is there: the editor of the bars takes some of it.
+            frame.style().flex_grow = Some(h);
+            frame.style().flex_shrink = Some(1.0);
+            frame = frame.flex_basis(px(0.0)).min_h_0();
+        } else {
+            frame = frame.flex_none().h_full();
+        }
+        let pane = frame.id(("pane", self.tabs.pane(i).id)).flex().flex_col().bg(rgb(if i == self.tabs.tab().at { t.pane } else { t.pane_off })).border_1().border_color(rgb(if t.frame && i == self.tabs.tab().at { t.accent } else { t.pane_edge })).rounded(s(t.r_pane)).overflow_hidden()
             // Before anything inside reacts to the click.
             .capture_any_mouse_down(cx.listener(move |m, _, _, cx| m.activate(i, cx)));
         let at = self.pane_at[i].clone();
         let folder = self.tabs.pane(i).p.folder.clone();
         let files = div().flex_1().min_h_0().relative().child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full()).children(self.zone(&folder, cx));
         let files = if self.tabs.pane(i).items.is_empty() {
-            let hint = match (self.loaded, self.tabs.pane(i).filter.active()) {
+            let hint = match (self.loaded, self.tabs.pane(i).narrowed()) {
                 (false, _) => "読み込み中…",
                 (true, true) => "条件に合うファイルがありません",
                 (true, false) => match coll_of(&folder) {
@@ -337,17 +514,32 @@ impl Main {
                 },
             };
             let (hint, again) = self.outside_hint(i, cx).unwrap_or((hint.into(), None));
-            let clear = self.tabs.pane(i).filter.active().then(|| button("clear2", "条件をクリア").on_click(cx.listener(|m, _, _, cx| m.clear_filter(cx))));
-            files.flex().flex_col().gap(s(12.0)).items_center().justify_center().text_color(rgb(t.dim)).child(div().px(s(16.0)).text_center().child(hint)).children(again).children(clear)
+            let clear = self.tabs.pane(i).narrowed().then(|| {
+                let search = self.tabs.pane(i).searching();
+                button("clear2", if search { "検索をやめる" } else { "フィルタを解除" }).on_click(cx.listener(move |m, _, _, cx| if search { m.stop_search(cx) } else { m.clear_filter(cx) }))
+            });
+            files.flex().flex_col().gap(s(12.0)).items_center().justify_center().quiet(t.dim).child(div().px(s(16.0)).text_center().child(hint)).children(again).children(clear)
         } else {
             match self.tabs.pane(i).p.view {
                 ViewMode::Tile => {
                     let rows = self.tabs.pane(i).items.len().div_ceil(self.grid(i, window).0);
                     files.child(uniform_list("tiles", rows, cx.processor(move |m, r, w, cx| m.tile_rows(i, r, w, cx))).track_scroll(&self.tabs.pane(i).scroll).size_full())
                 }
-                ViewMode::List => files.flex().flex_col().child(self.list_head(i, window, cx)).child(
-                    div().flex_1().min_h_0().child(uniform_list("list", self.tabs.pane(i).items.len(), cx.processor(move |m, r, w, cx| m.list_rows(i, r, w, cx))).track_scroll(&self.tabs.pane(i).scroll).size_full()),
-                ),
+                ViewMode::List => {
+                    let width = self.columns_that_fit(i, window).width;
+                    let list = div().h_full().flex().flex_col().when_some(width, |d, w| d.w(s(w))).when(width.is_none(), |d| d.w_full()).child(self.list_head(i, window, cx)).child(
+                        div().flex_1().min_h_0().child(uniform_list("list", self.tabs.pane(i).items.len(), cx.processor(move |m, r, w, cx| m.list_rows(i, r, w, cx))).track_scroll(&self.tabs.pane(i).scroll).size_full()),
+                    );
+                    // The heads and the rows move together. The wheel stays with the rows, and goes sideways with Shift.
+                    let handle = self.sideways[i].clone();
+                    if width.is_none() {
+                        handle.set_offset(Point::default());
+                    }
+                    files.child(div().id("sideways").size_full().overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&handle).child(list)).children(width.map(|all| {
+                        let (seen, off) = (self.pane_width(i, window), -f32::from(handle.offset().x) / t.scale);
+                        div().absolute().bottom(px(0.0)).left(s(off * seen / all)).w(s(seen * seen / all)).h(s(3.0)).rounded(s(1.5)).bg(rgb(t.mute))
+                    }))
+                }
             }
         };
         let files = files.on_mouse_down(MouseButton::Left, cx.listener(|m, _, _, cx| {
@@ -363,12 +555,8 @@ impl Main {
 
     fn toolbar(&self, p: usize, width: f32, cx: &mut Context<Self>) -> Div {
         let t = th();
-        let tab = self.tabs.tab();
-        let (two, active) = (tab.panes.len() > 1, tab.at == p);
-        // With little room some things shrink, and then the buttons get a row of their own.
-        let (short, rows) = (width < 500.0, width < 370.0);
+        let active = self.tabs.tab().at == p;
         let folder = &self.tabs.pane(p).p.folder;
-        let here = self.marks.is_favorite(folder);
         // The whole way down to this folder; every part leads there.
         let mut crumbs: Vec<(String, String)> = vec![];
         let base = self.external.root_of(folder).map(str::to_string);
@@ -388,89 +576,35 @@ impl Main {
         }
         let last = crumbs.len().saturating_sub(1);
         let crumbs: Vec<_> = crumbs.into_iter().enumerate().flat_map(|(i, (name, rel))| {
-            let slash = (i > 0).then(|| div().flex_none().text_color(rgb(0x6a6a6a)).child(if self.prefs.full_paths || base.is_some() { "\\" } else { "/" }).into_any_element());
+            let slash = (i > 0).then(|| div().flex_none().text_color(rgb(t.mute)).child(if self.prefs.full_paths || base.is_some() { "\\" } else { "/" }).into_any_element());
+            let link = ((!outside(&rel) || self.can_link(&rel)) && coll_of(&rel).is_none()).then(|| rel.clone());
             let part = div().id(("crumb", i)).relative().children(self.zone(&rel, cx)).min_w(s(12.0)).child(text(name)).text_color(rgb(if i == last { t.strong } else { t.dim })).cursor_pointer()
                 .hover(|x| x.text_color(rgb(t.strong)))
                 .when(i == last, |d| d.flex_none().max_w_full().font_weight(FontWeight::SEMIBOLD))
+                .on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(rel.clone()), cx))
+                .when_some(link, |d, rel| d.on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.link_press = Some((e.position, rel.clone())))))
                 .on_click(cx.listener(move |m, _, _, cx| m.go(rel.clone(), cx)));
             slash.into_iter().chain([part.into_any_element()])
         }).collect();
-        let n = self.tabs.pane(p).filter.count();
-        let filter = icon_button("filters", "filter", "フィルタを出す／隠す", self.tabs.pane(p).filters_open)
-            .when(n > 0, |b| b.w_auto().px(s(4.0)).gap(s(3.0)).child(
-                div().min_w(s(14.0)).h(s(14.0)).px(s(3.0)).rounded(s(7.0)).bg(rgb(t.accent)).text_color(rgb(t.on_accent)).text_size(s(t.size_tiny)).line_height(s(14.0)).text_center().child(n.to_string()),
-            ))
-            .on_click(cx.listener(|m, _, _, cx| {
-                let v = m.tabs.cur_mut();
-                v.filters_open = !v.filters_open;
-                m.count_kinds(m.tabs.tab().at);
-                cx.notify();
-            }));
-        let step = |id: &'static str, help: &'static str, can: bool| icon_button(id, id, help, false).when(!can, |b| b.opacity(0.35));
-        let ways = div().flex_none().flex().gap(s(2.0))
-            .child(step("back", "戻る（Alt+←）", self.can_travel(p, true)).on_click(cx.listener(|m, _, _, cx| m.travel(true, cx))))
-            .child(step("forward", "進む（Alt+→）", self.can_travel(p, false)).on_click(cx.listener(|m, _, _, cx| m.travel(false, cx))))
-            .child(step("up", "上のフォルダへ（Alt+↑）", self.can_go_up(folder)).on_click(cx.listener(|m, _, _, cx| m.up(cx))));
         let path = div().flex_1().min_w_0().h(s(24.0)).flex().items_center().gap(s(3.0)).px(s(8.0)).rounded(s(t.r_button)).bg(rgb(t.field)).text_size(s(t.size_list))
             .child(div().flex_1().min_w_0().flex().items_center().gap(s(3.0)).overflow_hidden().children(crumbs))
+            .on_mouse_down(MouseButton::Left, cx.listener(|m, e: &MouseDownEvent, _, _| m.hold_pane(e.position)))
             .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| {
                 cx.stop_propagation();
                 m.open_context(On::Path, vec![], e.position, w, cx)
             }));
-        let star = (!folder.is_empty() && coll_of(folder).is_none() && !outside(folder)).then(|| {
-            icon_button("star", if here { "star-on" } else { "star" }, if here { "このフォルダをお気に入りから外す" } else { "このフォルダをお気に入りに追加" }, false)
-                .on_click(cx.listener(|m, _, _, cx| m.toggle_folder_favorite(cx)))
-        });
-        let split = |vertical: bool, cx: &mut Context<Self>| {
-            let (name, help) = if vertical { ("split-v", "上下に分割") } else { ("split-h", "左右に分割") };
-            icon_button(name, name, help, two && tab.vertical == vertical).on_click(cx.listener(move |m, _, _, cx| m.split(vertical, cx)))
-        };
-        let buttons = div().flex_none().flex().items_center().justify_end().gap(s(4.0))
-            .children(star)
-            .child(filter)
-            .child(self.sort_menu(p, short, cx))
-            .child(div().w(px(1.0)).h(s(16.0)).bg(rgb(t.raised_edge)))
-            .child(split(false, cx))
-            .child(split(true, cx))
-            .when(two, |d| d.child(icon_button("close-pane", "close", "このペインを閉じる", false).on_click(cx.listener(|m, _, _, cx| m.close_pane(cx)))));
-        let bar = div().flex_none().flex().gap(s(4.0)).px(s(6.0)).py(s(4.0)).bg(rgb(t.band)).rounded_t(s(t.r_pane)).border_t(s(2.0))
-            .border_color(rgb(if active { t.accent } else { t.band }));
-        let first = div().flex_1().min_w_0().flex().items_center().gap(s(4.0)).child(ways).child(path);
-        if rows { bar.flex_col().child(div().flex().child(first)).child(buttons) } else { bar.child(first).child(buttons) }
+        div().flex_none().px(s(6.0)).py(s(4.0)).bg(rgb(t.band)).rounded_t(s(t.r_pane)).border_t(s(2.0))
+            .border_color(rgb(if active && !t.frame { t.accent } else { t.band }))
+            .child(self.tools(p, width, path, cx))
     }
 
     fn bottom_bar(&self, p: usize, width: f32, cx: &mut Context<Self>) -> Div {
         let t = th();
         let n = listing::thousands(self.tabs.pane(p).items.len() as u64);
-        let mut left = if self.tabs.pane(p).filter.active() { format!("{n} 件が一致") } else { format!("{n} 個の項目") };
+        let mut left = if self.tabs.pane(p).narrowed() { format!("{n} 件が一致") } else { format!("{n} 個の項目") };
         if !self.tabs.pane(p).selected.is_empty() {
             left += &format!("（{} 個を選択）", listing::thousands(self.tabs.pane(p).selected.len() as u64));
         }
-        let tile = self.tabs.pane(p).p.view == ViewMode::Tile;
-        let view = |id: &'static str, help: &'static str, v: ViewMode, on: bool, cx: &mut Context<Self>| {
-            icon_button(id, id, help, on).on_click(cx.listener(move |m, _, _, cx| {
-                m.tabs.cur_mut().p.view = v;
-                m.tabs.cur().to_top();
-                cx.notify();
-            }))
-        };
-        let at = (self.tabs.pane(p).p.tile_size - MIN_TILE) / (MAX_TILE - MIN_TILE) * (SLIDER_W - 10.0);
-        let track = self.tabs.pane(p).slider.clone();
-        let slider = div()
-            .id("slider")
-            .w(s(SLIDER_W))
-            .h(s(24.0))
-            .flex_none()
-            .relative()
-            .cursor_pointer()
-            .child(canvas(move |b, _, _| track.set(b), |_, _, _, _| {}).absolute().size_full())
-            .child(div().absolute().top(s(11.0)).w_full().h(s(3.0)).rounded(px(2.0)).bg(rgb(t.raised_edge)))
-            .child(div().absolute().top(s(11.0)).w(s(at + 5.0)).h(s(3.0)).rounded(px(2.0)).bg(rgb(t.accent)))
-            .child(div().absolute().top(s(7.0)).left(s(at)).size(s(10.0)).rounded(s(5.0)).bg(rgb(t.accent)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|m, e: &MouseDownEvent, _, cx| {
-                m.drag = Some(Drag::Slider);
-                m.slide(e.position.x, cx);
-            }));
         div()
             .flex_none()
             .h(s(30.0))
@@ -483,14 +617,8 @@ impl Main {
             .border_t_1()
             .border_color(rgb(t.edge))
             .text_size(s(t.size_small))
-            .text_color(rgb(t.faint))
+            .quiet(t.faint)
             .child(text(left).flex_1().min_w_0())
-            .child(
-                div().flex_none().flex().gap(s(2.0)).child(view("grid", "タイル表示", ViewMode::Tile, tile, cx)).child(view("list", "リスト表示", ViewMode::List, !tile, cx)),
-            )
-            .when(tile && width > 280.0, |d| {
-                d.child(div().w(px(1.0)).h(s(14.0)).bg(rgb(t.raised_edge)))
-                    .child(div().flex_none().flex().items_center().gap(s(6.0)).child(icon("small", 10.0, t.dim)).child(slider).child(icon("large", 15.0, t.dim)))
-            })
+            .children(self.low_tools(p, width, cx))
     }
 }

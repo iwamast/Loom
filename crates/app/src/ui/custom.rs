@@ -20,7 +20,7 @@ const OFFERED: usize = 8;
 /// The two ways to compare, what the box asks for, and what stands behind it.
 fn words(l: Look) -> ([&'static str; 2], &'static str, &'static str) {
     match l {
-        Look::Name => (["を含む", "を含まない"], "文字", ""),
+        Look::Name => (["を含む", "を含まない"], "文字（*.fbx のような書き方も）", ""),
         Look::Kind => (["のどれか", "以外"], "", ""),
         Look::Tag => (["が付いている", "が付いていない"], "タグ（空ならどれでも）", ""),
         Look::Size => (["以上", "以下"], "数字", "MB"),
@@ -149,7 +149,7 @@ impl Main {
     fn form_changed(&mut self, cx: &mut Context<Self>) {
         let Some(f) = &self.form else { return };
         let my = f.filter(cx);
-        let hits = Check::new(&my).map(|_| filter::count_my(&self.seen_by(self.tabs.cur(), true).0, &self.marks, &my));
+        let hits = Check::new(&my).map(|_| filter::count_my(&self.seen_by(&self.tabs.cur().p.folder, self.tabs.cur().row_scope()).0, &self.marks, &my));
         if let Some(f) = &mut self.form {
             (f.hits, f.error) = (hits, None);
         }
@@ -177,10 +177,9 @@ impl Main {
         let my = MyFilter { id, ..my };
         if new {
             // It would not be seen where the folder says which ones to show.
-            if let Some((at, mut shown)) = self.folders.shown(&self.tabs.cur().p.folder).map(|(d, v)| (d.to_string(), v.to_vec())) {
+            if let Some((at, mut shown)) = self.shown_in(&self.tabs.cur().p.folder).map(|(d, v)| (d.to_string(), v.to_vec())) {
                 shown.push(my_id(id));
-                let r = self.folders.edit(|f| f.set_shown(&at, Some(shown)));
-                self.kept(r, cx);
+                self.set_offers(&at, Some(shown), cx);
             }
             self.tabs.cur_mut().filter.my.push(my);
         } else {
@@ -199,10 +198,9 @@ impl Main {
             Some(new)
         });
         let Some(new) = self.kept(r, cx) else { return };
-        if let Some((at, mut shown)) = self.folders.shown(&self.tabs.cur().p.folder).map(|(d, v)| (d.to_string(), v.to_vec())) {
+        if let Some((at, mut shown)) = self.shown_in(&self.tabs.cur().p.folder).map(|(d, v)| (d.to_string(), v.to_vec())) {
             shown.push(my_id(new));
-            let r = self.folders.edit(|f| f.set_shown(&at, Some(shown)));
-            self.kept(r, cx);
+            self.set_offers(&at, Some(shown), cx);
         }
         self.relist();
     }
@@ -243,31 +241,39 @@ impl Main {
     // ---- which ones a folder offers ----
 
     pub(super) fn offers_kind(&self, folder: &str, kind: usize) -> bool {
-        self.folders.shown(folder).is_none_or(|x| x.1.iter().any(|f| f == KIND_IDS[kind]))
+        self.shown_in(folder).is_none_or(|x| x.1.iter().any(|f| f == KIND_IDS[kind]))
     }
 
     pub(super) fn offers_my(&self, folder: &str, id: u64) -> bool {
-        self.folders.shown(folder).is_none_or(|x| x.1.contains(&my_id(id)))
+        self.shown_in(folder).is_none_or(|x| x.1.contains(&my_id(id)))
     }
 
     /// Everything that can be offered: id, name, colour, and whether it is one of the user's.
     pub(super) fn all_filters(&self) -> Vec<(String, String, u32, bool)> {
         let t = th();
-        let std = KINDS.iter().zip([t.mesh, t.texture, t.hda, t.sbsar, 0x7a7a7a]).zip(KIND_IDS).map(|((n, c), id)| (id.to_string(), n.to_string(), c, false));
+        let std = KINDS.iter().zip([t.mesh, t.texture, t.hda, t.sbsar, t.kind_other]).zip(KIND_IDS).map(|((n, c), id)| (id.to_string(), n.to_string(), c, false));
         std.chain(self.mine.list.iter().map(|f| (my_id(f.id), f.name.clone(), f.color, true))).collect()
     }
 
     /// From here on down this folder has a setting of its own.
     pub(super) fn offer(&mut self, folder: &str, id: &str, cx: &mut Context<Self>) {
         let all: Vec<String> = self.all_filters().into_iter().map(|f| f.0).collect();
-        let mut v = self.folders.shown(folder).map_or_else(|| all.clone(), |x| x.1.to_vec());
+        let mut v = self.shown_in(folder).map_or_else(|| all.clone(), |x| x.1.to_vec());
         v.retain(|f| all.contains(f));
         if v.iter().any(|f| f == id) { v.retain(|f| f != id) } else { v.push(id.into()) }
         self.set_offers(folder, Some(v), cx);
     }
 
     pub(super) fn set_offers(&mut self, folder: &str, v: Option<Vec<String>>, cx: &mut Context<Self>) {
-        let r = self.folders.edit(|f| f.set_shown(folder, v));
+        // Each folder has its own, or all have the same.
+        let own = self.set.remember.filters;
+        let r = self.folders.edit(|f| {
+            if own {
+                return f.set_shown(folder, v);
+            }
+            f.common_filters = v;
+            Some(())
+        });
         self.kept(r, cx);
     }
 
@@ -377,7 +383,7 @@ impl Main {
             let on = i.read(cx).focus.is_focused(window);
             div().flex_1().min_w(s(80.0)).h(s(24.0)).px(s(6.0)).rounded(s(t.r_button)).bg(rgb(t.field)).border_1().border_color(rgb(if on { t.focus } else { t.raised_edge })).child(i.clone())
         };
-        let label = |x: &'static str| div().flex_none().w(s(36.0)).text_color(rgb(t.dim)).child(x);
+        let label = |x: &'static str| div().flex_none().w(s(36.0)).quiet(t.dim).child(x);
         let swatches: Vec<_> = COLORS.iter().enumerate().map(|(i, c)| {
             let c = *c;
             div().id(("swatch", i)).flex_none().size(s(24.0)).flex().items_center().justify_center().rounded(s(4.0)).border_1().border_color(if f.color == c { ring(Spot::Color, t.strong) } else { rgba(0) }).cursor_pointer()
@@ -425,7 +431,7 @@ impl Main {
                     button(("form-kind", i * 8 + k), KINDS[k]).when(on, |b| b.bg(rgb(t.selected)).text_color(rgb(t.strong))).border_color(ring(Spot::Kind(i, k), if on { t.accent } else { t.raised_edge })).on_click(press(Spot::Kind(i, k)))
                 }).collect::<Vec<_>>())
             } else {
-                field(&l.value, cx).when(!unit.is_empty(), |d| d.flex().items_center().gap(s(4.0)).child(div().flex_none().text_color(rgb(t.faint)).child(unit)))
+                field(&l.value, cx).when(!unit.is_empty(), |d| d.flex().items_center().gap(s(4.0)).child(div().flex_none().quiet(t.faint).child(unit)))
             };
             rows.push(div().flex().items_center().gap(s(6.0)).child(look).child(value)
                 .child(button(("other", i), ops[l.other as usize]).border_color(ring(Spot::Other(i), t.raised_edge)).tooltip(tip(format!("クリックで「{}」に変える", ops[!l.other as usize]))).on_click(press(Spot::Other(i))))
@@ -446,7 +452,7 @@ impl Main {
         }
         let say = match (f.error, &f.hits) {
             (Some(e), _) => (e.to_string(), t.warn),
-            (None, Ok(n)) => (format!("いまの検索場所で {} 件が一致", listing::thousands(*n as u64)), t.dim),
+            (None, Ok(n)) => (format!("{}で {} 件が一致", if self.tabs.cur().p.below { "サブフォルダも含めて" } else { "この場所" }, listing::thousands(*n as u64)), t.dim),
             (None, Err(e)) => (e.to_string(), t.dim),
         };
         let room = (f32::from(window.viewport_size().height) / t.scale - 330.0 - self.shelf_h()).clamp(60.0, 240.0);
@@ -470,12 +476,13 @@ impl Main {
 
     /// Right end of the row of filters.
     pub(super) fn offer_button(&self, folder: &str, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (own, from) = match self.folders.shown(folder) {
+        let (own, from) = match self.shown_in(folder) {
             Some((d, _)) => (d == folder, Some(d)),
             None => (false, None),
         };
         let help = match from {
             Some(_) if own => "このフォルダに表示するフィルタを選ぶ（このフォルダの設定）".to_string(),
+            Some(memory::EVERYWHERE) => "表示するフィルタを選ぶ（すべてのフォルダで共通）".into(),
             Some(d) => format!("このフォルダに表示するフィルタを選ぶ（「{}」の設定を引き継ぎ中）", self.place_name(d)),
             None => "このフォルダに表示するフィルタを選ぶ".into(),
         };

@@ -1,4 +1,5 @@
 //! Dragging files: between panes, onto folders, tabs, favourites, the shelf and collections, out to other programs and in from them.
+use super::splits::Spot;
 use super::places::{TO_COLL, TO_OUTSIDE, TO_SHELF, coll_of};
 use super::*;
 
@@ -12,6 +13,8 @@ pub(super) struct Carry {
     pub keys: (bool, bool),
     /// Picked up from this tab of the shelf.
     pub shelf: Option<(u64, String)>,
+    /// A folder from the tree or a path: only the shelf takes it, so that no slip moves a whole project.
+    pub link: bool,
 }
 
 /// What happens when they are let go now.
@@ -22,6 +25,8 @@ pub(super) struct Aim {
     pub no: Option<&'static str>,
     /// For places that are no folders: what happens there.
     pub what: Option<String>,
+    /// The bounds are those of a line between two things.
+    pub line: bool,
 }
 
 /// Same drive moves, another one copies; Ctrl always copies, Shift always moves.
@@ -54,13 +59,19 @@ impl Main {
             let away = first.as_ref().is_some_and(|r| outside(r));
             let file = first.as_ref().and_then(|r| self.entries.get(r)).is_some_and(|e| e.kind != Kind::Dir) || c.paths.len() > 1;
             let n = c.paths.len();
-            let mut aim = Aim { to: to.clone(), copy: false, bounds: *bounds, no: None, what: None };
+            let mut aim = Aim { to: to.clone(), copy: false, bounds: *bounds, no: None, what: None, line: false };
             if to.starts_with(TO_SHELF) {
-                if to == TO_SHELF {
-                    aim.bounds = self.shelf_gap(c.at).1;
+                let spot = Spot::of(to);
+                let empty = matches!(spot, Some(Spot::Part(p)) if self.shown_shelf(p).is_none());
+                if let Some(Spot::Part(p)) = spot.filter(|_| !empty) {
+                    aim.bounds = self.shelf_gap(p, c.at).1;
+                    aim.line = true;
                 }
-                aim.no = (c.shelf.is_none() && away).then_some("シェルフに置けるのは、プロジェクトの中のものだけです");
-                aim.what = Some(if c.shelf.is_some() { "ここへ移す".into() } else { format!("{n} 件をシェルフに置く（ファイルは動きません）") });
+                let fits = |r: String| !outside(&r) || clio_catalog::is_program(&r) || self.can_link(&r);
+                aim.no = (c.shelf.is_none() && !c.paths.iter().any(|p| fits(o.project.rel(p)))).then_some(shelf::ONLY);
+                aim.what = Some(if empty { "新しいシェルフを作って置く".into() } else if c.shelf.is_some() { "ここへ移す".into() } else { format!("{n} 件をシェルフに置く（ファイルは動きません）") });
+            } else if c.link {
+                aim.no = Some("フォルダツリーやパスからは、シェルフにだけ置けます");
             } else if to == TO_OUTSIDE {
                 aim.no = (!away).then_some("プロジェクトの中のフォルダです");
                 aim.what = Some("外部フォルダに登録".into());
@@ -82,6 +93,9 @@ impl Main {
             }
             return Some(aim);
         }
+        if c.link {
+            return Some(Aim { to: to.clone(), copy: false, bounds: *bounds, no: Some("フォルダツリーやパスからは、シェルフにだけ置けます"), what: None, line: false });
+        }
         let dir = o.project.abs(to);
         let copy = copies(c.paths.first()?, &dir, c.keys);
         let no = if c.shelf.is_some() {
@@ -93,7 +107,7 @@ impl Main {
         } else {
             None
         };
-        Some(Aim { to: to.clone(), copy, bounds: *bounds, no, what: None })
+        Some(Aim { to: to.clone(), copy, bounds: *bounds, no, what: None, line: false })
     }
 
     /// Starts carrying what was pressed.
@@ -101,7 +115,13 @@ impl Main {
         let Some(o) = &self.open else { return };
         let v = self.tabs.cur();
         let paths = if v.selected.contains(rel) { v.selected.iter().map(|r| o.project.abs(r)).collect() } else { vec![o.project.abs(rel)] };
-        self.carry = Some(Carry { paths, at: e.position, outside: false, keys: (e.modifiers.control, e.modifiers.shift), shelf: None });
+        self.carry = Some(Carry { paths, at: e.position, outside: false, keys: (e.modifiers.control, e.modifiers.shift), shelf: None, link: false });
+        cx.notify();
+    }
+
+    pub(super) fn pick_up_link(&mut self, rel: &str, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else { return };
+        self.carry = Some(Carry { paths: vec![o.project.abs(rel)], at: e.position, outside: false, keys: (false, false), shelf: None, link: true });
         cx.notify();
     }
 
@@ -114,7 +134,7 @@ impl Main {
         let k = window.scale_factor();
         let out = !Bounds::new(Point::default(), window.viewport_size()).contains(&e.position)
             || hwnd != 0 && win::covered(hwnd, f32::from(e.position.x) * k, f32::from(e.position.y) * k);
-        if !out {
+        if !out || c.link {
             return;
         }
         let Some(Carry { paths, .. }) = self.carry.take() else { return };
@@ -141,7 +161,7 @@ impl Main {
     pub(super) fn carried_in(&mut self, paths: &ExternalPaths, at: Point<Pixels>, keys: (bool, bool), cx: &mut Context<Self>) {
         if self.dialogs.is_empty() && self.open.is_some() {
             self.close_quick(cx);
-            self.carry = Some(Carry { paths: paths.paths().to_vec(), at, outside: true, keys, shelf: None });
+            self.carry = Some(Carry { paths: paths.paths().to_vec(), at, outside: true, keys, shelf: None, link: false });
             cx.notify();
         }
     }
@@ -175,6 +195,13 @@ impl Main {
         };
         let good = aim.as_ref().is_some_and(|a| a.no.is_none());
         let frame = aim.filter(|a| a.no.is_none()).map(|a| {
+            if a.line {
+                // Those of the shelf make room instead.
+                if c.shelf.is_some() {
+                    return div().into_any_element();
+                }
+                return div().absolute().left(a.bounds.left()).top(a.bounds.top()).w(a.bounds.size.width).h(a.bounds.size.height).bg(rgb(t.accent)).into_any_element();
+            }
             div().absolute().left(a.bounds.left()).top(a.bounds.top()).w(a.bounds.size.width).h(a.bounds.size.height).border_2().border_color(rgb(t.focus)).rounded(s(t.r_button)).into_any_element()
         });
         let tag = div().px(s(8.0)).py(s(4.0)).max_w(s(420.0)).rounded(s(t.r_button)).bg(rgb(t.raised)).border_1().border_color(rgb(if good { t.focus } else { t.raised_edge })).shadow_md()

@@ -3,7 +3,7 @@ use super::frame::{button, choice, icon_button, tip};
 use super::*;
 use clio_catalog::{Scope, SortKey};
 
-const SORTS: [(SortKey, &str); 6] = [
+pub(super) const SORTS: [(SortKey, &str); 6] = [
     (SortKey::Name, "名前"),
     (SortKey::Modified, "更新日時"),
     (SortKey::Size, "サイズ"),
@@ -14,13 +14,16 @@ const SORTS: [(SortKey, &str); 6] = [
 
 impl Main {
     pub(super) fn refilter(&mut self, cx: &mut Context<Self>) {
+        self.leave_setup();
         self.tabs.cur().to_top();
         self.list_pane(self.tabs.tab().at);
         cx.notify();
     }
 
+    /// The search and the filters.
     pub(super) fn clear_filter(&mut self, cx: &mut Context<Self>) {
-        let on = std::mem::take(&mut self.tabs.cur_mut().filter).active();
+        let v = self.tabs.cur_mut();
+        let on = std::mem::take(&mut v.query).active() | std::mem::take(&mut v.filter).active();
         self.sync_search(cx);
         // Listing many files twice on the way to another folder would be felt.
         if on {
@@ -28,9 +31,16 @@ impl Main {
         }
     }
 
+    /// Back to what the filters show.
+    pub(super) fn stop_search(&mut self, cx: &mut Context<Self>) {
+        self.tabs.cur_mut().query = Filter::default();
+        self.sync_search(cx);
+        self.refilter(cx);
+    }
+
     /// Lists again when files got properties that the filter or the order depends on.
     pub(super) fn relist_soon(&mut self, cx: &mut Context<Self>) {
-        let needed = self.tabs.tab().panes.iter().any(|v| v.filter.waits() || places::coll_of(&v.p.folder).is_some_and(|c| c.parse::<u64>().is_ok() && self.is_auto(c)) || v.filters_open && self.mine.list.iter().any(filter::by_meta) || matches!(v.p.sort, SortKey::Resolution | SortKey::Triangles));
+        let needed = self.tabs.tab().panes.iter().any(|v| v.asks().0.waits() || places::coll_of(&v.p.folder).is_some_and(|c| c.parse::<u64>().is_ok() && self.is_auto(c)) || v.filters_open && self.mine.list.iter().any(filter::by_meta) || matches!(v.p.sort, SortKey::Resolution | SortKey::Triangles));
         if !std::mem::take(&mut self.meta_changed) || !needed || self.relisting {
             return;
         }
@@ -60,7 +70,7 @@ impl Main {
             return;
         }
         match e.keystroke.key.as_str() {
-            "escape" if !self.tabs.cur().filter.text.is_empty() => self.search.update(cx, |s, cx| s.set_text("", cx)),
+            "escape" if !self.tabs.cur().query.text.is_empty() => self.search.update(cx, |s, cx| s.set_text("", cx)),
             "tab" => self.enter_finder(e.keystroke.modifiers.shift, window, cx),
             "escape" => {
                 self.close_finder(cx);
@@ -78,9 +88,10 @@ impl Main {
         cx.stop_propagation();
     }
 
+    /// Tags are searched for: they lead to files anywhere, while the filters are about the folder.
     pub(super) fn toggle_tag_filter(&mut self, tag: &str, cx: &mut Context<Self>) {
-        if !self.tabs.cur_mut().filter.tags.remove(tag) {
-            self.tabs.cur_mut().filter.tags.insert(tag.to_string());
+        if !self.tabs.cur_mut().query.tags.remove(tag) {
+            self.tabs.cur_mut().query.tags.insert(tag.to_string());
         }
         self.refilter(cx);
     }
@@ -88,24 +99,26 @@ impl Main {
     /// Clicking the current key again turns the order around.
     pub(super) fn sort_by(&mut self, key: SortKey, cx: &mut Context<Self>) {
         // Newest and largest first is what one usually looks for.
-        self.tabs.cur_mut().p.descending = if self.tabs.cur().p.sort == key { !self.tabs.cur().p.descending } else { !matches!(key, SortKey::Name | SortKey::Type) };
-        self.tabs.cur_mut().p.sort = key;
-        self.refilter(cx);
+        let down = if self.tabs.cur().p.sort == key { !self.tabs.cur().p.descending } else { !matches!(key, SortKey::Name | SortKey::Type) };
+        self.sort_now(key, down, cx);
     }
 
     pub(super) fn search_box(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = th();
         let folder = self.place_name(&self.tabs.cur().p.folder);
         let hint = match self.tabs.cur().p.scope() {
-            Scope::Folder => format!("{folder} を検索 (Ctrl+F)"),
-            Scope::Below => format!("{folder} とサブフォルダを検索 (Ctrl+Shift+F)"),
-            Scope::Project => "ライブラリ全体を検索 (Ctrl+K)".into(),
+            Scope::Folder => self.set.keys.hint(&format!("{folder} を検索"), "search-folder"),
+            Scope::Below => self.set.keys.hint(&format!("{folder} とサブフォルダを検索"), "search-below"),
+            Scope::Project => self.set.keys.hint("ライブラリ全体を検索", "search-all"),
         };
         self.search.update(cx, |x, _| x.placeholder = hint.into());
         let focused = self.search.read(cx).focus.is_focused(window);
-        let found = (!self.tabs.cur().filter.text.is_empty()).then(|| {
-            div().flex_none().flex().items_center().text_size(s(t.size_small)).text_color(rgb(t.dim)).child(format!("{} 件", listing::thousands(self.tabs.cur().items.len() as u64)))
-                .child(icon_button("clear-text", "close", "検索をやめる（Esc）", false).on_click(cx.listener(|m, _, _, cx| m.search.update(cx, |x, cx| x.set_text("", cx)))))
+        let v = self.tabs.cur();
+        let found = v.searching().then(|| {
+            let more = finder::conditions(&v.query);
+            let more = (!more.is_empty()).then(|| div().id("asked").px(s(6.0)).rounded(s(3.0)).bg(rgb(t.selected)).text_color(rgb(t.dim_on)).tooltip(tip(more.join("、"))).child(format!("条件 {}", v.query.count())));
+            div().flex_none().flex().items_center().text_size(s(t.size_small)).gap(s(6.0)).quiet(t.dim).children(more).child(format!("{} 件", listing::thousands(self.tabs.cur().items.len() as u64)))
+                .child(icon_button("clear-text", "close", "検索をやめる", false).on_click(cx.listener(|m, _, _, cx| m.stop_search(cx))))
         });
         let (at, open) = (self.search_at.clone(), self.finder.open);
         let field = div()
@@ -151,15 +164,14 @@ impl Main {
             rows.push(div().h(px(1.0)).my(s(4.0)).bg(rgb(th().raised_edge)).into_any_element());
             for (i, (name, d)) in [("昇順 ▴", false), ("降順 ▾", true)].into_iter().enumerate() {
                 rows.push(choice(("direction", i), name, down == d).on_click(cx.listener(move |m, _, _, cx| {
-                    m.tabs.cur_mut().p.descending = d;
                     m.menu = Menu::None;
-                    m.refilter(cx);
+                    m.sort_now(m.tabs.cur().p.sort, d, cx);
                 })).into_any_element());
             }
             rows
         }, cx);
         let title = format!("{name} {}", if down { "▾" } else { "▴" });
-        let b = if short { icon_button("sort-by", "sort", format!("並び順: {title}"), false) } else { button("sort-by", title).tooltip(tip("並び順")) };
+        let b = if short { icon_button("sort-by", "sort", format!("並び順: {title}"), false) } else { button("sort-by", title).tooltip(tip(self.set.keys.hint("並び順", "sort"))) };
         let b = b.on_click(cx.listener(|m, _, _, cx| m.toggle_menu(Menu::Sort, cx)));
         div().relative().flex_none().child(b).children(list)
     }
