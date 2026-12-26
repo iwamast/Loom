@@ -2157,7 +2157,7 @@ fn tools_in_another_order(cx: &mut TestAppContext) {
     assert_eq!(top(&mut u), first);
     u.main.update_in(u.cx, |m, w, cx| {
         m.mouse_up(w, cx);
-        ["sort", "filter", "view", "back"].iter().for_each(|x| m.set.bars.take(x));
+        ["filter", "view", "back"].iter().for_each(|x| m.set.bars.take(x));
         cx.notify();
     });
     u.settle();
@@ -3052,4 +3052,75 @@ fn looks_of_the_model_window(cx: &mut TestAppContext) {
     let s = stage(&mut u);
     assert_eq!((s.look, s.view, s.grid, s.numbers), (Look::Uv, View::Side, true, false));
     assert_eq!((s.ground, s.font), (crate::theme::th().quick, crate::theme::th().font.family.to_string()));
+}
+
+#[gpui::test]
+fn the_name_gives_way_to_the_details(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.png"]);
+    let wide = |u: &mut Ui, id: &str| u.main.read_with(u.cx, |m, _| f32::from(m.head_places(0).into_iter().find(|h| h.0 == id).unwrap().1.size.width));
+    let details = |u: &mut Ui, open: bool| {
+        u.main.update(u.cx, |m, cx| {
+            m.layout.details_open = open;
+            cx.notify();
+        });
+        u.settle();
+    };
+    let drag = |u: &mut Ui, id: &str, by: f32| {
+        let b = u.main.read_with(u.cx, |m, _| m.head_places(0).into_iter().find(|h| h.0 == id).unwrap().1);
+        let from = point(b.right() + px(8.0), b.center().y);
+        u.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        for x in [2.0, by] {
+            u.cx.simulate_mouse_move(from + point(px(x), px(0.0)), MouseButton::Left, Modifiers::default());
+            u.settle();
+        }
+        u.drop(from + point(px(by), px(0.0)));
+    };
+    details(&mut u, false);
+    // The name gets a width of its own that just fits.
+    drag(&mut u, "name", -10.0);
+    let (name, time) = (wide(&mut u, "name"), wide(&mut u, "time"));
+    details(&mut u, true);
+    let less = wide(&mut u, "name");
+    assert!(less < name - 50.0, "{less} {name}");
+    assert_eq!(wide(&mut u, "time"), time);
+    let ends = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.head_places(0).last().unwrap().1.right(), m.pane_at[0].get().right()));
+    let (end, pane) = ends(&mut u);
+    assert!(end <= pane, "{end:?} {pane:?}");
+    // It comes back with the room.
+    details(&mut u, false);
+    assert_eq!(wide(&mut u, "name"), name);
+    // Another border is moved while it gives way: the name stays where it is seen.
+    details(&mut u, true);
+    drag(&mut u, "time", 60.0);
+    assert_eq!((wide(&mut u, "name"), wide(&mut u, "time")), (less.round(), time + 60.0));
+    // What was made wider than the pane stays so.
+    let (end, pane) = ends(&mut u);
+    assert!(end > pane, "{end:?} {pane:?}");
+}
+
+#[gpui::test]
+fn no_gap_behind_the_tabs(cx: &mut TestAppContext) {
+    let long = "A folder with quite a long name that no tab has room for";
+    let mut u = ui(cx, &[&format!("{long}/a.png"), "B/b.png"]);
+    u.go(long);
+    u.main.update(u.cx, |m, cx| m.split(false, cx));
+    u.settle();
+    u.main.update(u.cx, |m, cx| m.open_tab(long.into(), cx));
+    u.settle();
+    u.main.read_with(u.cx, |m, _| {
+        let (row, last) = (m.tab_scroll.bounds(), m.tab_scroll.bounds_for_item(1).unwrap());
+        assert!((row.right() - last.right()).abs() < px(1.0), "{row:?} {last:?}");
+        assert_eq!(last.size.width, px(200.0));
+    });
+}
+
+#[gpui::test]
+fn long_names_of_tiles_go_on_below(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.png", "T_Bld_PlasterWall_Damaged_01_BaseColor.png", "D/b.png"]);
+    let lines = |u: &mut Ui| u.main.update_in(u.cx, |m, w, _| m.name_lines(0, 130.0, w));
+    assert!(lines(&mut u) > 1);
+    u.keys("ctrl-1");
+    u.settle();
+    u.go("D");
+    assert_eq!(lines(&mut u), 1);
 }

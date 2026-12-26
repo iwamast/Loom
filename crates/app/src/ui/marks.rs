@@ -330,7 +330,7 @@ impl Main {
         if self.tabs.cur().selected.iter().any(|r| outside(r)) {
             let star = self.star(&self.tabs.cur().selected.iter().filter(|r| self.can_link(r)).cloned().collect::<Vec<_>>(), cx);
             return div().flex_none().child(band("タグ").mx(s(6.0)).pl(s(12.0)).pr(s(4.0)).child(star)).child(
-                div().px(s(12.0)).pt(s(8.0)).quiet(th().dim).text_size(s(th().size_small)).child("外部フォルダのファイルには、タグとコレクションは使えません（プロジェクトに入れると使えます）"),
+                div().px(s(12.0)).pt(s(8.0)).quiet(th().dim).text_size(s(th().size_small)).child("外部フォルダのファイルには付けられません"),
             );
         }
         let sel: Vec<String> = self.tabs.cur().selected.iter().filter(|r| self.entries.contains_key(*r)).cloned().collect();

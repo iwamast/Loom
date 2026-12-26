@@ -454,16 +454,20 @@ impl Main {
         });
         let open = self.open.is_some();
         let tabs = if open { tabs } else { vec![] };
+        // Said outright: from long names the row would reckon a width that its tabs do not take, and leave a gap.
+        let wide = tabs.len() as f32 * (TAB_W + 2.0) - 2.0;
         div().flex_none().w_full().h(s(TABS_H)).pt(s(4.0)).px(s(6.0)).flex().gap(s(2.0))
-            .child(div().id("tabs").min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs))
+            .child(div().id("tabs").flex_basis(s(wide.max(0.0))).flex_grow_0().flex_shrink(1.0).min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs))
             .children(setup)
             .children(open.then_some(add))
     }
 }
 
+const TAB_W: f32 = 200.0;
+
 /// All tabs are as wide as each other, and get narrower when there are many.
 fn tab_size(d: Stateful<Div>) -> Stateful<Div> {
-    d.h(s(30.0)).flex_basis(s(200.0)).flex_grow_0().flex_shrink(1.0).min_w(s(110.0))
+    d.h(s(30.0)).flex_basis(s(TAB_W)).flex_grow_0().flex_shrink(1.0).min_w(s(110.0))
 }
 
 #[cfg(test)]

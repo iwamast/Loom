@@ -12,7 +12,7 @@ fn name_of(id: &str) -> &'static str {
 
 impl Main {
     /// Everything of the upper bar but the path. None: it has no use right now.
-    pub(super) fn tool(&self, id: &str, p: usize, short: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn tool(&self, id: &str, p: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         let t = th();
         let tab = self.tabs.tab();
         let (two, folder) = (tab.panes.len() > 1, &self.tabs.pane(p).p.folder);
@@ -42,7 +42,6 @@ impl Main {
                     ))
                     .on_click(cx.listener(|m, _, _, cx| m.toggle_filters(cx))).into_any_element()
             }
-            "sort" => self.sort_menu(p, short, cx).into_any_element(),
             "split-h" => split(false, cx).into_any_element(),
             "split-v" => split(true, cx).into_any_element(),
             "apart" if two => icon_button("apart", "apart", keys.hint("別々のタブに分ける", "apart"), false).on_click(cx.listener(|m, _, _, cx| m.apart(m.tabs.tab().id, cx))).into_any_element(),
@@ -54,7 +53,7 @@ impl Main {
     /// The upper bar: with little room some things shrink, and then the path and what leads there get a row of their own.
     pub(super) fn tools(&self, p: usize, width: f32, path: Div, cx: &mut Context<Self>) -> Div {
         let t = th();
-        let (short, rows) = (width < 500.0, width < 370.0);
+        let rows = width < 370.0;
         let ways = |id: &str| ["back", "forward", "up"].contains(&id);
         let row = || div().flex().items_center().gap(s(4.0)).min_w_0();
         let (mut first, mut second, mut path, mut before) = (row(), row().justify_end(), Some(path), "");
@@ -68,7 +67,7 @@ impl Main {
             if id == "apart" && width < 240.0 {
                 continue;
             }
-            let Some(e) = self.tool(id, p, short, cx) else { continue };
+            let Some(e) = self.tool(id, p, cx) else { continue };
             // Splitting is something else than what comes before it.
             let gap = id.starts_with("split") && !before.is_empty() && !before.starts_with("split");
             let gap = gap.then(|| div().flex_none().w(px(1.0)).h(s(16.0)).bg(rgb(t.raised_edge)));

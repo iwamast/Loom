@@ -578,12 +578,12 @@ impl Main {
             return None;
         }
         let dir = v.p.folder.clone();
-        let walk = self.outside.walk(&dir).filter(|_| v.looks_below());
+        // Its path says already that it is outside.
+        let walk = self.outside.walk(&dir).filter(|w| v.looks_below() && (!w.over || w.stopped || w.entries.len() >= crate::outside::MOST))?;
         let (help, busy) = match walk {
-            Some(w) if !w.over && !w.stopped => (format!("サブフォルダを探しています… {} 個を確認", listing::thousands(w.entries.len() as u64)), true),
-            Some(w) if w.stopped => (format!("途中で中止しました（{} 個まで確認）", listing::thousands(w.entries.len() as u64)), false),
-            Some(w) if w.entries.len() >= crate::outside::MOST => (format!("多すぎるため、{} 個で止めました。フォルダを絞ってください", listing::thousands(w.entries.len() as u64)), false),
-            _ => ("プロジェクトの外のフォルダ".into(), false),
+            w if !w.over && !w.stopped => (format!("サブフォルダを探しています… {} 個を確認", listing::thousands(w.entries.len() as u64)), true),
+            w if w.stopped => (format!("途中で中止しました（{} 個まで確認）", listing::thousands(w.entries.len() as u64)), false),
+            w => (format!("多すぎるため、{} 個で止めました。フォルダを絞ってください", listing::thousands(w.entries.len() as u64)), false),
         };
         let about = self.help_in(["outside-help", "outside-help-2"][p], "外部フォルダ", &["プロジェクトの外のフォルダでは、タグ・コレクションは使えません。お気に入りとシェルフには置けます。"], 320.0, true, cx);
         Some(bar().child(icon("folder-line", 12.0, t.dim)).child(text(help).flex_1().min_w_0()).when(busy, |d| {

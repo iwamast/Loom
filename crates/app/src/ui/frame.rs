@@ -351,8 +351,10 @@ impl Main {
             format!("{}　·　プロジェクト全体 {} アセット", self.place_text(&self.tabs.cur().p.folder), listing::thousands(self.assets as u64))
         });
         let right = self.open.as_ref().map(|_| {
-            let index = if self.indexed { "読み込み済み ✓" } else { "読み込み中…" };
-            format!("{index}　·　サムネイル生成 {} 件待ち", listing::thousands(self.pending as u64))
+            // Nothing to say once all is done.
+            let index = (!self.indexed).then(|| "読み込み中…".to_string());
+            let pictures = (self.pending > 0).then(|| format!("サムネイル生成 残り {} 件", listing::thousands(self.pending as u64)));
+            index.into_iter().chain(pictures).collect::<Vec<_>>().join("　·　")
         });
         let (message, color) = match (&self.error, &self.note) {
             (Some(e), _) => (e.clone(), t.warn),

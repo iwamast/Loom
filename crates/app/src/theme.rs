@@ -5,17 +5,17 @@ use std::cell::{Cell, RefCell};
 
 /// Id, name, hue and saturation that greys get. How bright they are stays.
 pub const TINTS: [(&str, &str, f32, f32); 8] = [
-    ("gray", "既定（グレー）", 220.0, 0.0), ("bluegray", "ブルーグレー", 215.0, 0.13), ("navy", "ネイビー", 225.0, 0.24), ("teal", "ティール", 180.0, 0.15),
+    ("gray", "グレー", 220.0, 0.0), ("bluegray", "ブルーグレー", 215.0, 0.13), ("navy", "ネイビー", 225.0, 0.24), ("teal", "ティール", 180.0, 0.15),
     ("green", "グリーン", 140.0, 0.13), ("purple", "パープル", 270.0, 0.15), ("rose", "ローズ", 340.0, 0.14), ("brown", "ブラウン", 30.0, 0.15),
 ];
 
 pub const ACCENTS: [(u32, &str); 10] = [
-    (ACCENT, "ブルー（既定）"), (0x3b82d6, "ビビッドブルー"), (0x7b83d8, "インディゴ"), (0x9a6fd0, "パープル"), (0xd0609a, "ピンク"),
+    (ACCENT, "ブルー"), (0x3b82d6, "ビビッドブルー"), (0x7b83d8, "インディゴ"), (0x9a6fd0, "パープル"), (0xd0609a, "ピンク"),
     (0xd0585a, "レッド"), (0xd28a3a, "オレンジ"), (0x5d9a63, "グリーン"), (0x3f9a98, "ティール"), (0x8a9099, "グレー"),
 ];
 
 /// Id, name, corners of panes and of panels.
-pub const CORNERS: [(&str, &str, f32, f32); 3] = [("small", "小", 3.0, 4.0), ("medium", "中（既定）", 6.0, 8.0), ("large", "大", 10.0, 12.0)];
+pub const CORNERS: [(&str, &str, f32, f32); 3] = [("small", "小", 3.0, 4.0), ("medium", "中", 6.0, 8.0), ("large", "大", 10.0, 12.0)];
 
 /// Id, name, note, height of rows in the side bar, space above and below in lists.
 pub const DENSITIES: [(&str, &str, &str, f32, f32); 3] = [("compact", "コンパクト", "行間を詰める", 22.0, 3.0), ("standard", "標準", "既定", 24.0, 4.0), ("loose", "ゆったり", "行間を広げる", 30.0, 8.0)];
@@ -24,7 +24,7 @@ pub const SCALES: [u32; 6] = [80, 90, 100, 110, 125, 150];
 
 /// Id, name, and what Windows may call it. None is shipped with the app.
 pub const FONTS: [(&str, &str, &[&str]); 6] = [
-    ("default", "既定（Inter／Noto Sans JP）", &["Inter", "Segoe UI"]),
+    ("default", "Inter／Noto Sans JP", &["Inter", "Segoe UI"]),
     ("noto", "Noto Sans JP", &["Noto Sans JP"]),
     ("biz", "BIZ UDPゴシック", &["BIZ UDPGothic", "BIZ UDPゴシック"]),
     ("mplus", "M PLUS Rounded 1c（丸ゴシック）", &["M PLUS Rounded 1c", "Rounded Mplus 1c"]),

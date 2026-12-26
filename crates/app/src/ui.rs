@@ -65,7 +65,6 @@ const MAX_TILE: f32 = 180.0;
 enum Menu {
     None,
     Project,
-    Sort,
 }
 
 struct Open {

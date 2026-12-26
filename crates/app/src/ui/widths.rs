@@ -13,6 +13,8 @@ const STEP: f32 = 8.0;
 const LEAST: f32 = 40.0;
 pub(super) const LEAST_NAME: f32 = 120.0;
 const MOST: f32 = 2000.0;
+/// Kept among the widths: how much wider than its pane the user has made the list.
+const OVER: &str = "over";
 /// Fitting to the content stops here.
 const MOST_FIT: f32 = 1000.0;
 /// So many texts, the longest by their number of letters, are measured exactly.
@@ -33,7 +35,7 @@ pub(super) fn least(id: &str) -> f32 {
 }
 
 /// About how wide a text is, in halves of a wide letter.
-fn letters(s: &str) -> usize {
+pub(super) fn letters(s: &str) -> usize {
     s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum()
 }
 
@@ -50,6 +52,10 @@ impl Main {
         self.widths_in(p).get(id).copied().filter(|w| w.is_finite()).map(|w| w.clamp(least(id), MOST))
     }
 
+    pub(super) fn over(&self, p: &PanePref) -> f32 {
+        self.widths_in(p).get(OVER).copied().filter(|w| w.is_finite()).unwrap_or(0.0)
+    }
+
     /// Without one the name takes what is left.
     pub(super) fn width_of(&self, p: &PanePref, id: &str) -> Option<f32> {
         // The folder beside the name, where it is no column of its own.
@@ -61,6 +67,14 @@ impl Main {
         let p = &self.tabs.pane(pane).p;
         let (columns, mut widths) = (self.columns_in(p), self.own_widths(p));
         widths.insert(id.into(), w.clamp(least(id), MOST).round());
+        let all = f32::from(self.pane_at[pane].get().size.width) / th().scale;
+        let beside = widths.get("path").copied().filter(|_| self.tabs.pane(pane).flat() && !columns.contains(&"path"));
+        let cells = columns.iter().map(|c| widths.get(*c).copied().unwrap_or(if *c == NAME { LEAST_NAME } else { column_width(c) }));
+        let over = pane::need(cells.chain(beside)) - all;
+        widths.remove(OVER);
+        if over >= 1.0 {
+            widths.insert(OVER.into(), over.round());
+        }
         let p = &mut self.tabs.pane_mut(pane).p;
         (p.columns, p.widths) = (Some(columns.into_iter().map(str::to_string).collect()), widths);
     }
@@ -70,12 +84,10 @@ impl Main {
         self.head_at[pane].borrow().iter().find(|c| c.0 == id).map(|c| f32::from(c.1.size.width) / th().scale).or_else(|| self.width_of(&self.tabs.pane(pane).p, id))
     }
 
-    /// The name stops filling the pane, or the border would not stay with the mouse.
+    /// The name stops filling the pane or giving way, or the border would not stay with the mouse.
     fn fix_name(&mut self, pane: usize) {
-        if self.width_of(&self.tabs.pane(pane).p, NAME).is_none() {
-            if let Some(w) = self.drawn(pane, NAME) {
-                self.write_width(pane, NAME, w);
-            }
+        if let Some(w) = self.drawn(pane, NAME).filter(|w| self.width_of(&self.tabs.pane(pane).p, NAME) != Some(w.round())) {
+            self.write_width(pane, NAME, w);
         }
     }
 
@@ -205,6 +217,9 @@ impl Main {
         let head = measure(&format!("{} ▾", column_name(id)), &Font { weight: FontWeight::BOLD, ..t.font.clone() }, t.size_small);
         let w = widest.max(head).ceil() + 2.0;
         log(|| format!("fitted {id} to {w} of {} in {:.1} ms", v.items.len(), begun.elapsed().as_secs_f64() * 1e3));
+        if self.width_of(&self.tabs.pane(pane).p, NAME).is_some() {
+            self.fix_name(pane);
+        }
         self.write_width(pane, id, w.min(MOST_FIT));
         self.keep_view(Seen::Columns, cx);
         cx.notify();

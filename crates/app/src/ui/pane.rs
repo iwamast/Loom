@@ -14,6 +14,9 @@ const PAD: f32 = 8.0;
 const GAP: f32 = 6.0;
 /// Below the picture: strip, name and one more line.
 const LABEL_H: f32 = 43.0;
+/// Each further line of a long name, and how many there can be in all.
+const NAME_H: f32 = 17.0;
+const NAME_LINES: usize = 3;
 /// One more line for the folder a search result is in.
 const PLACE_H: f32 = 14.0;
 /// Width of the folder beside a name in the list.
@@ -73,6 +76,11 @@ pub(super) struct HeadDrag {
     moved: bool,
     /// The column that it would come before, or none for the end. Nothing while it would stay where it is.
     pub(super) to: Option<Option<&'static str>>,
+}
+
+/// Width of a list with columns of these widths.
+pub(super) fn need(cells: impl Iterator<Item = f32>) -> f32 {
+    24.0 + cells.map(|w| w + BETWEEN).sum::<f32>() - BETWEEN
 }
 
 /// The picture of a folder, `w` pixels wide.
@@ -236,6 +244,23 @@ impl Main {
         }
     }
 
+    /// Lines that the longest name needs in tiles of this width. All rows are equally high, so it counts for all of them.
+    pub(super) fn name_lines(&self, p: usize, w: f32, window: &Window) -> usize {
+        let mut longest = (0, "");
+        for rel in self.tabs.pane(p).items.iter() {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            // A letter takes half a wide one for each of its bytes at most.
+            if name.len() > longest.0 {
+                longest = longest.max((widths::letters(name), name));
+            }
+        }
+        let t = th();
+        let run = TextRun { len: longest.1.len(), font: Font { weight: FontWeight::MEDIUM, ..t.font.clone() }, color: rgb(0).into(), background_color: None, underline: None, strikethrough: None };
+        // A little less than there is: others of that length may have wider letters.
+        let lines = window.text_system().shape_text(longest.1.to_string().into(), s(t.size_list), &[run], Some(s((w - 16.0) * 0.95)), None);
+        lines.map_or(1, |l| l.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>()).clamp(1, NAME_LINES)
+    }
+
     fn tile_rows(&mut self, p: usize, rows: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
         let t = th();
         let ((cols, w), n, scale) = (self.grid(p, window), self.tabs.pane(p).items.len(), window.scale_factor());
@@ -244,7 +269,8 @@ impl Main {
         let flat = self.tabs.pane(p).flat();
         let ground = if p == self.tabs.tab().at { t.pane } else { t.pane_off };
         let what = self.tile_line();
-        let label_h = LABEL_H - if what == "none" { PLACE_H } else { 0.0 } + if flat { PLACE_H } else { 0.0 };
+        let lines = self.name_lines(p, w, window);
+        let label_h = LABEL_H + (lines - 1) as f32 * NAME_H - if what == "none" { PLACE_H } else { 0.0 } + if flat { PLACE_H } else { 0.0 };
         // The list asks for one row to measure it before it asks for what is on screen: the last call counts.
         self.asks[p] = Some((rows.start * cols..rows.end * cols, px_side));
         rows.map(|r| {
@@ -265,7 +291,7 @@ impl Main {
                 let ring = if on { t.accent } else if dir { ground } else { t.raised };
                 let faint = if on { t.faint_on } else { t.faint };
                 let name = self.rename_box(self.tabs.pane(p).id, &e.rel)
-                    .unwrap_or_else(|| text(e.name().to_string()).text_size(s(t.size_list)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.item)).when(dir, |d| d.text_center()));
+                    .unwrap_or_else(|| div().whitespace_normal().text_ellipsis().line_clamp(lines).child(e.name().to_string()).text_size(s(t.size_list)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.item)).when(dir, |d| d.text_center()));
                 let label = div().px(s(6.0)).pt(s(4.0)).child(name)
                     .when(what != "none", |d| d.child(text(more).text_size(s(t.size_tiny)).quiet(faint)))
                     .when(flat, |d| d.child(place(&e.rel).text_size(s(t.size_tiny)).quiet(faint)));
@@ -294,15 +320,23 @@ impl Main {
     fn columns_that_fit(&self, p: usize, window: &Window) -> Fit {
         let v = self.tabs.pane(p);
         let ids = self.columns_in(&v.p);
-        let cells: Vec<_> = ids.iter().map(|c| (*c, self.width_of(&v.p, c).unwrap_or(LEAST_NAME))).collect();
-        let need = 24.0 + cells.iter().map(|c| c.1 + BETWEEN).sum::<f32>() - BETWEEN;
+        let mut cells: Vec<_> = ids.iter().map(|c| (*c, self.width_of(&v.p, c).unwrap_or(LEAST_NAME))).collect();
+        let need = need(cells.iter().map(|c| c.1));
         let all = self.pane_width(p, window);
         // Where files of several folders are listed, their folder stands beside the name if there is room and no column for it.
         // Once it was given a width it stays, and the list scrolls sideways.
         let own = self.own_width(&v.p, "path");
         let place = own.or(Some(PLACE_W).filter(|w| need + w + BETWEEN <= all)).filter(|_| v.flat() && !ids.contains(&"path"));
-        let need = need + place.map_or(0.0, |w| w + BETWEEN);
-        Fit { place, cells, width: (need > all).then_some(need), grow: self.width_of(&v.p, NAME).is_none() }
+        let mut need = need + place.map_or(0.0, |w| w + BETWEEN);
+        // A name with a width of its own gives way when the pane gets narrower than it was then, and is as wide as before
+        // when there is room again. What the user made wider than the pane stays so.
+        let grow = self.width_of(&v.p, NAME).is_none();
+        if let Some(name) = cells.iter_mut().find(|c| c.0 == NAME).filter(|_| !grow) {
+            let give = (need - all - self.over(&v.p)).clamp(0.0, name.1 - LEAST_NAME);
+            name.1 -= give;
+            need -= give;
+        }
+        Fit { place, cells, width: (need > all).then_some(need), grow }
     }
 
     /// The mouse moves with a head pressed. Whether it is about that.

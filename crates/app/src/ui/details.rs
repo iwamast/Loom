@@ -2,6 +2,9 @@
 use super::frame::{band, button, icon_button, tip};
 use super::*;
 
+/// Side of the icon of a file that has no preview.
+const ICON: f32 = 96.0;
+
 impl Main {
     fn fold_details(&mut self, open: bool, cx: &mut Context<Self>) {
         self.layout.details_open = open;
@@ -63,9 +66,16 @@ impl Main {
         let rel = e.rel.clone();
         let open = button("locate", "フォルダを開く").flex_1().justify_center().h(s(28.0)).on_click(cx.listener(move |m, _, w, cx| m.show_in_folder(rel.clone(), w, cx)));
         let open = (self.tabs.cur().flat() && e.kind != Kind::Dir).then_some(open);
-        let reveal = button("reveal", "エクスプローラーで表示").flex_1().justify_center().h(s(28.0)).on_click(move |_, _, cx| cx.reveal_path(&abs));
+        let shown = abs.clone();
+        let reveal = button("reveal", "エクスプローラーで表示").flex_1().justify_center().h(s(28.0)).on_click(move |_, _, cx| cx.reveal_path(&shown));
         let height = (width - 2.0) * 0.75;
-        let pic = self.picture(&e, f32::from(s(height)), window.scale_factor());
+        let pic = if e.kind == Kind::Other {
+            // As Explorer shows it: there is no picture of what is in it.
+            let side = f32::from(s(ICON));
+            div().size_full().flex().items_center().justify_center().child(div().size(px(side)).child(self.file_icon(&abs, e.key, !e.online, side, window.scale_factor()))).into_any_element()
+        } else {
+            self.picture(&e, f32::from(s(height)), window.scale_factor())
+        };
         let mut rows = facts(&e);
         rows.push(("場所", path));
         let rows = rows.into_iter().map(|(k, v)| {
@@ -78,7 +88,8 @@ impl Main {
             .child(
                 div().flex_none().px(s(12.0)).pt(s(10.0)).pb(s(4.0))
                     .child(div().text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(e.name().to_string()))
-                    .child(div().quiet(t.dim).child(kind_name(&e))),
+                    // The first line below says it already.
+                    .when(e.kind != Kind::Other, |d| d.child(div().quiet(t.dim).child(kind_name(&e)))),
             )
             .child(band("情報").mx(s(6.0)).mt(s(4.0)).px(s(12.0)))
             .child(div().flex_none().flex().flex_col().gap(s(5.0)).px(s(12.0)).py(s(8.0)).children(rows))

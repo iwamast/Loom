@@ -1,5 +1,5 @@
 //! Search box, filters and sorting.
-use super::frame::{button, choice, icon_button, tip};
+use super::frame::{icon_button, tip};
 use super::*;
 use clio_catalog::{Scope, SortKey};
 
@@ -145,39 +145,5 @@ impl Main {
             .child(div().flex_1().min_w_0().h_full().child(self.search.clone()))
             .children(found);
         div().w_full().max_w(s(520.0)).relative().child(field).children(self.finder_panel(window, cx))
-    }
-
-    /// `short` leaves out the name for want of room.
-    pub(super) fn sort_menu(&self, i: usize, short: bool, cx: &mut Context<Self>) -> Div {
-        let (key, down) = (self.tabs.pane(i).p.sort, self.tabs.pane(i).p.descending);
-        let name = SORTS.iter().find(|x| x.0 == key).map_or("", |x| x.1);
-        let list = self.popup(self.menu_in(i, Menu::Sort), true, 170.0, |cx| {
-            let mut rows: Vec<_> = SORTS.iter().enumerate().map(|(i, &(k, name))| {
-                choice(("sort", i), name, k == key).on_click(cx.listener(move |m, _, _, cx| {
-                    m.menu = Menu::None;
-                    if m.tabs.cur().p.sort != k {
-                        m.sort_by(k, cx);
-                    }
-                    cx.notify();
-                })).into_any_element()
-            }).collect();
-            rows.push(div().h(px(1.0)).my(s(4.0)).bg(rgb(th().raised_edge)).into_any_element());
-            for (i, (name, d)) in [("昇順 ▴", false), ("降順 ▾", true)].into_iter().enumerate() {
-                rows.push(choice(("direction", i), name, down == d).on_click(cx.listener(move |m, _, _, cx| {
-                    m.menu = Menu::None;
-                    m.sort_now(m.tabs.cur().p.sort, d, cx);
-                })).into_any_element());
-            }
-            rows
-        }, cx);
-        let title = format!("{name} {}", if down { "▾" } else { "▴" });
-        let b = if short { icon_button("sort-by", "sort", format!("並び順: {title}"), false) } else { button("sort-by", title).tooltip(tip(self.set.keys.hint("並び順", "sort"))) };
-        let b = b.on_click(cx.listener(|m, _, _, cx| m.toggle_menu(Menu::Sort, cx)));
-        div().relative().flex_none().child(b).children(list)
-    }
-
-    /// Menus of a pane open only in the one being worked in.
-    fn menu_in(&self, pane: usize, menu: Menu) -> bool {
-        self.menu == menu && pane == self.tabs.tab().at
     }
 }

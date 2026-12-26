@@ -161,7 +161,7 @@ impl Main {
                 i
             };
             let ext = new("例: glb", cx);
-            let (name, variable, skip) = (new("フォルダの名前", cx), new("例: TEST_PROJ", cx), new("例: backup（同じ名前のファイルとフォルダすべて）", cx));
+            let (name, variable, skip) = (new("フォルダの名前", cx), new("例: TEST_PROJ", cx), new("例: backup", cx));
             let group = new("グループの名前", cx);
             let focus = group.read(cx).focus.clone();
             cx.on_blur(&focus, window, |m, _, cx| m.finish_group(true, cx)).detach();
@@ -428,8 +428,8 @@ impl Main {
         let accent = ACCENTS.iter().find(|a| a.0 == look.accent).map_or(String::new(), |a| a.1.to_string());
         let pick = |id: &'static str, on: bool, name: &'static str, f: fn(&mut Look), cx: &mut Context<Self>| named(id, on, name, None).on_click(cx.listener(move |m, _, w, cx| m.restyle(f, w, cx)));
         let corners = CORNERS.iter().map(|x| named(("corner", x.2 as usize), look.corners == x.0, x.1, None).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.corners = x.0.into(), w, cx)))).collect::<Vec<_>>();
-        let density = DENSITIES.iter().map(|x| named(("density", x.3 as usize), look.density == x.0, if x.0 == "standard" { "標準（既定）" } else { x.1 }, None).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.density = x.0.into(), w, cx)))).collect::<Vec<_>>();
-        let scales = SCALES.iter().map(|&v| named(("scale", v as usize), look.scale == v, format!("{v}%{}", if v == 100 { "（既定）" } else { "" }), None).min_w(s(80.0)).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.scale = v, w, cx)))).collect::<Vec<_>>();
+        let density = DENSITIES.iter().map(|x| named(("density", x.3 as usize), look.density == x.0, x.1, None).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.density = x.0.into(), w, cx)))).collect::<Vec<_>>();
+        let scales = SCALES.iter().map(|&v| named(("scale", v as usize), look.scale == v, format!("{v}%"), None).min_w(s(80.0)).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.scale = v, w, cx)))).collect::<Vec<_>>();
         let fonts = FONTS.iter().map(|x| {
             let (on, face) = (look.font == x.0, theme::installed(x.0));
             let d = named_in(x.0, on, face.is_some(), x.1, Some(if face.is_some() { "Cliotheca あア亜 Aa 123" } else { "未インストール" }.into())).w(s(248.0)).flex_none();
@@ -442,10 +442,10 @@ impl Main {
             .child(head("背景の色")).child(cards().children(tints))
             .child(head("アクセントの色")).child(div().flex().flex_wrap().items_center().gap(s(4.0)).children(accents).child(div().pl(s(8.0)).quiet(t.dim).child(accent)))
             .child(self.head_help("ウィンドウの背景", "ground-help", &["単色は、ふつうの塗りつぶしです。", "グラデーションにすると、サイドバーが背景になじみます。"], cx)).child(cards()
-                .child(pick("solid", !look.gradient, "単色（既定）", |l| l.gradient = false, cx))
+                .child(pick("solid", !look.gradient, "単色", |l| l.gradient = false, cx))
                 .child(pick("gradient", look.gradient, "グラデーション", |l| l.gradient = true, cx)))
             .child(self.head_help("操作中のペイン", "mark-help", &["2 つに分けたとき、キーボードで操作している方のペインにつける印です。", "上辺の線は、ペインの上部に色の線を出します。枠は、ペイン全体を色の枠で囲みます。"], cx)).child(cards()
-                .child(pick("mark-top", !look.frame, "上辺の線（既定）", |l| l.frame = false, cx))
+                .child(pick("mark-top", !look.frame, "上辺の線", |l| l.frame = false, cx))
                 .child(pick("mark-frame", look.frame, "枠", |l| l.frame = true, cx)))
             .child(head("角の丸み")).child(cards().children(corners))
             .child(self.head_help("フォント", "font-help", &["「未インストール」のフォントは、Windows に入れてからアプリを起動し直すと選べます。"], cx)).child(cards().children(fonts))
@@ -461,7 +461,7 @@ impl Main {
                     cx.notify();
                 }))))
             .child(div().pt(s(10.0)).flex().flex_wrap().items_center().gap(s(8.0))
-                .child(plain("look-reset", "初期設定に戻す（レイアウトを除く）").on_click(cx.listener(|m, _, w, cx| m.restyle(|l| *l = Look::default(), w, cx)))))
+                .child(plain("look-reset", "テーマを初期設定に戻す").on_click(cx.listener(|m, _, w, cx| m.restyle(|l| *l = Look::default(), w, cx)))))
     }
 
     pub(super) fn part_memory(&self, cx: &mut Context<Self>) -> Div {
@@ -472,7 +472,7 @@ impl Main {
         let now = self.open.as_ref().map(|_| {
             // The same words on every line would say nothing.
             let none = kinds.iter().all(|x| self.set.remember.has(x.0) && self.folders.view_from(&dir, x.0).is_none());
-            let first = none.then(|| div().px(s(8.0)).quiet(t.dim).child("まだ何も変えていないので、初期状態で表示しています"));
+            let first = none.then(|| div().px(s(8.0)).quiet(t.dim).child("初期状態"));
             let rows = kinds.iter().enumerate().filter(|_| !none).map(|(i, &(k, name))| {
                 let from = self.folders.view_from(&dir, k);
                 let (own, each) = (from == Some(dir.as_str()), self.set.remember.has(k));
@@ -488,7 +488,8 @@ impl Main {
             div().flex().flex_col().gap(s(4.0)).child(div().px(s(8.0)).pt(s(4.0)).flex().gap(s(8.0)).child(div().flex_none().quiet(t.dim).child("いま開いているフォルダ")).child(div().flex_1().min_w_0().text_color(rgb(t.strong)).child(self.place_text(&dir)))).children(first).children(rows)
         });
         div()
-            .child(self.head_help("フォルダごとに記憶する（チェックを外すと全フォルダ共通）", "memory-help", &[
+            .child(self.head_help("フォルダごとに記憶する項目", "memory-help", &[
+                "チェックを外したものは、全フォルダ共通になります。",
                 "設定していないフォルダは、いちばん近い親フォルダの設定を使います。リストの列は、リストの見出しの右クリックでも選べます。",
                 "記憶は、フォルダを開いたときに使います。すでに開いているほかのペインやタブの表示は変わりません（同じフォルダを、左右で別の見せ方にできます）。",
                 "いつも初期状態に戻るもの: 選択中のフィルタ、検索の語、選択中のアセット、スクロール位置",
@@ -534,7 +535,7 @@ impl Main {
                 });
             }
         }
-        out = out.child(head("いつも同じキー（変更できません）"));
+        out = out.child(head("変更できないキー"));
         for (name, keys) in FIXED {
             out = out.child(row(name).children(keys.split(' ').map(key).collect::<Vec<_>>()));
         }
