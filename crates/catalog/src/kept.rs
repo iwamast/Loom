@@ -15,7 +15,7 @@ const VERSION: u32 = 1;
 /// A file or folder that is kept hold of when it moves.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Place {
-    /// Relative to the root.
+    /// Relative to the root, or as `outside` tells.
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     print: Print,
@@ -51,6 +51,8 @@ pub trait Kept: Clone + Default + PartialEq + Serialize + DeserializeOwned {
     fn places(&mut self, _: &mut dyn FnMut(&mut Place)) {}
     /// After places changed: two of them may be the same now.
     fn tidy(&mut self) {}
+    /// Whether it can hold what lies outside of the project.
+    const FAR: bool = false;
 }
 
 /// Every edit is on disk when the call returns, and never undoes what another window has written.
@@ -168,7 +170,7 @@ impl<D: Kept> Store<D> {
                 for x in done {
                     match x {
                         // What lies in the bin keeps its old path, where something else may be by now.
-                        Done::Moved(a, b) if p.bin.is_none() => {
+                        Done::Moved(a, b) if p.bin.is_none() && (D::FAR || !outside(b)) => {
                             if let Some(k) = below(&p.path, a) {
                                 p.path = format!("{b}{k}");
                                 any = true;
@@ -314,6 +316,7 @@ pub struct Shelves {
 impl Kept for Shelves {
     const FILE: &'static str = "shelves";
     const WHAT: &'static str = "シェルフ";
+    const FAR: bool = true;
     fn places(&mut self, f: &mut dyn FnMut(&mut Place)) {
         self.tabs.iter_mut().flat_map(|t| &mut t.items).for_each(|i| f(&mut i.place));
     }

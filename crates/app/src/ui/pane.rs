@@ -214,6 +214,9 @@ impl Main {
         for e in self.shelf_files() {
             if e.thumb == ThumbState::Pending {
                 seen.push(e.rel.clone());
+                if outside(&e.rel) && !away.iter().any(|a| a.rel == e.rel) {
+                    away.push(e);
+                }
             } else if e.thumb == ThumbState::Ready && !self.images.has((e.key, false)) {
                 near.push(want(e, false));
             }
@@ -574,7 +577,7 @@ impl Main {
         let last = crumbs.len().saturating_sub(1);
         let crumbs: Vec<_> = crumbs.into_iter().enumerate().flat_map(|(i, (name, rel))| {
             let slash = (i > 0).then(|| div().flex_none().text_color(rgb(t.mute)).child(if self.prefs.full_paths || base.is_some() { "\\" } else { "/" }).into_any_element());
-            let link = (!outside(&rel) && coll_of(&rel).is_none()).then(|| rel.clone());
+            let link = ((!outside(&rel) || self.can_link(&rel)) && coll_of(&rel).is_none()).then(|| rel.clone());
             let part = div().id(("crumb", i)).relative().children(self.zone(&rel, cx)).min_w(s(12.0)).child(text(name)).text_color(rgb(if i == last { t.strong } else { t.dim })).cursor_pointer()
                 .hover(|x| x.text_color(rgb(t.strong)))
                 .when(i == last, |d| d.flex_none().max_w_full().font_weight(FontWeight::SEMIBOLD))

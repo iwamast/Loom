@@ -1,6 +1,7 @@
 //! Windows inside the window: questions, lists of failures, and the progress of running operations.
 use super::files::SHOW_AFTER;
 use super::frame::{band, button, text};
+use super::places::Trouble;
 use super::*;
 use clio_files::{Answer, Choice, Clash, Failure};
 use std::path::Path;
@@ -106,6 +107,17 @@ impl Main {
         self.find_lost(link, path, window, cx);
     }
 
+    /// Registers the folder that a link leads to, and shows it.
+    pub(super) fn register_lost(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialog(window, cx);
+        if let Some(o) = &self.open {
+            self.add_outside(&[o.project.abs(&path)], cx);
+            if self.external.root_of(&path).is_some() {
+                self.open_place(path, cx);
+            }
+        }
+    }
+
     fn drop_shelf_now(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dialog(window, cx);
         self.drop_shelf(id, cx);
@@ -154,6 +166,8 @@ impl Main {
         let (title, width, body): (_, f32, _) = match self.dialogs.front()? {
             Dialog::Clash { clash, all, .. } => ("同じ名前のものがあります", 520.0, self.clash_body(clash, *all, cx)),
             Dialog::Failed { title, list } => ("できなかったものがあります", 620.0, self.failed_body(title, list, cx)),
+            Dialog::Lost { link, path } if self.trouble(path) == Some(Trouble::Loose) => ("外部フォルダの登録が外れています", 480.0, self.lost_body(*link, path, cx)),
+            Dialog::Lost { link, path } if self.trouble(path) == Some(Trouble::Away) => ("今は開けません", 480.0, self.lost_body(*link, path, cx)),
             Dialog::Lost { link, path } => (if *link == Link::Favorite { "お気に入りの場所が見つかりません" } else { "シェルフの項目が見つかりません" }, 440.0, self.lost_body(*link, path, cx)),
             Dialog::Many { rels } => ("まとめて開く", 440.0, self.many_body(rels, cx)),
             Dialog::DropShelf { id } => ("シェルフを削除", 440.0, self.drop_shelf_body(*id, cx)),
@@ -252,9 +266,15 @@ impl Main {
         let label = label.unwrap_or(path.to_string());
         let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(path, self.prefs.full_paths));
         let (gone, find) = (path.to_string(), path.to_string());
+        let (head, why) = match self.trouble(path) {
+            Some(Trouble::Loose) => (format!("「{label}」は、登録した外部フォルダの中にありません"), "フォルダはそのまま残っています。外部フォルダに登録すると、また中を開けます。"),
+            Some(Trouble::Away) => (format!("「{label}」を、今は確かめられません"), "ドライブやネットワークにつながっていないようです。登録は残っていて、つながると、そのまま使えるようになります。"),
+            _ => (format!("「{label}」が見つかりません"), "移動か削除された可能性があります。登録は残っています。"),
+        };
+        let loose = self.trouble(path) == Some(Trouble::Loose);
         div().flex().flex_col()
-            .child(div().flex().gap(s(8.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(div().flex_none().text_color(rgb(t.warn)).child("⚠")).child(div().min_w_0().child(format!("「{label}」が見つかりません"))))
-            .child("移動か削除された可能性があります。登録は残っています。")
+            .child(div().flex().gap(s(8.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(div().flex_none().text_color(rgb(t.warn)).child("⚠")).child(div().min_w_0().child(head)))
+            .child(why)
             .child(div().px(s(10.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(t.field)).quiet(t.dim).font(t.mono.clone()).text_size(s(t.size_small)).child(full))
             .child(div().flex().flex_wrap().justify_end().gap(s(6.0))
                 .child(button("lost-remove", if link == Link::Favorite { "お気に入りから外す" } else { "シェルフから外す" }).h(s(28.0)).px(s(12.0)).on_click(cx.listener(move |m, _, w, cx| {
@@ -265,7 +285,11 @@ impl Main {
                     }
                 })))
                 .child(button("lost-close", "閉じる").h(s(28.0)).px(s(12.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
-                .child(main_button("lost-find", "場所を指定し直す…").on_click(cx.listener(move |m, _, w, cx| m.relocate(link, find.clone(), w, cx)))))
+                .child(if loose {
+                    main_button("lost-add", "登録して開く").on_click(cx.listener(move |m, _, w, cx| m.register_lost(find.clone(), w, cx)))
+                } else {
+                    main_button("lost-find", "場所を指定し直す…").on_click(cx.listener(move |m, _, w, cx| m.relocate(link, find.clone(), w, cx)))
+                }))
     }
 
     fn merge_now(&mut self, from: String, to: String, window: &mut Window, cx: &mut Context<Self>) {

@@ -1,7 +1,7 @@
 //! Folders outside of the project. They are not catalogued: only folders that are open are read, each in a
 //! thread of its own, since a sleeping disk or a dead network drive may take minutes to answer.
 use crate::listing::Entries;
-use clio_catalog::{Entry, ThumbState, look, watch};
+use clio_catalog::{Entry, ThumbState, entry_at, look, watch};
 use futures::channel::mpsc::UnboundedSender;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,9 +16,23 @@ pub enum News {
     Read { dir: String, ticket: u64, found: Result<Vec<Entry>, String>, watch: Option<Box<dyn Send>> },
     /// Files in this folder changed.
     Changed(String),
+    /// Favourites and things on the shelf that lie on one drive.
+    Seen { drive: String, found: Vec<(String, Seen)> },
     /// More from a search in sub-folders; none when it is over.
     Walked { dir: String, ticket: u64, found: Vec<Entry>, over: bool },
 }
+
+/// What is known of a single thing that the user keeps a link to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Seen {
+    Here(Box<Entry>),
+    Gone,
+    /// Nothing can be told: the drive is not there, or does not let us look.
+    Away,
+}
+
+/// Single things are looked for again after this long, while they are on screen.
+const LOOK_AGAIN: Duration = Duration::from_secs(5);
 
 struct Dir {
     ticket: u64,
@@ -48,6 +62,9 @@ pub struct Outside {
     entries: Entries,
     dirs: HashMap<String, Dir>,
     walks: HashMap<String, Walk>,
+    seen: HashMap<String, Seen>,
+    /// When things on a drive were looked for, and whether that goes on still.
+    asked: HashMap<String, (Option<Instant>, bool)>,
     /// Files that may only be online, but that the user asked to see.
     fetched: HashSet<String>,
     /// Hidden files are shown.
@@ -67,13 +84,52 @@ fn mute(p: &Path) -> bool {
     ok && name.contains("google") && (name.contains("drive") || name.contains("ドライブ"))
 }
 
+/// `D:`, or `//server/share`.
+fn drive(rel: &str) -> &str {
+    let end = if rel.starts_with("//") { rel.match_indices('/').nth(3).map(|x| x.0) } else { rel.find('/') };
+    &rel[..end.unwrap_or(rel.len())]
+}
+
+/// Asks the folder about it, as a listing does: the thing itself is not opened, so nothing is downloaded.
+fn see(path: &Path, rel: &str, online: bool) -> Seen {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME};
+    use windows::Win32::Storage::FileSystem::{FindClose, FindFirstFileW, WIN32_FIND_DATAW};
+    use windows::core::HSTRING;
+    if path.parent().is_none() {
+        // A whole drive, and we know that it is there.
+        return Seen::Here(Box::new(entry_at(rel, 0x10, 0, (0, 0), false)));
+    }
+    let mut d = WIN32_FIND_DATAW::default();
+    match unsafe { FindFirstFileW(&HSTRING::from(path.as_os_str()), &mut d) } {
+        Ok(h) => {
+            let _ = unsafe { FindClose(h) };
+            let long = |a: u32, b: u32| (a as u64) << 32 | b as u64;
+            let time = |t: FILETIME| (long(t.dwHighDateTime, t.dwLowDateTime) as i64 - 116_444_736_000_000_000).max(0);
+            Seen::Here(Box::new(entry_at(rel, d.dwFileAttributes, long(d.nFileSizeHigh, d.nFileSizeLow), (time(d.ftLastWriteTime), time(d.ftCreationTime)), online)))
+        }
+        Err(e) if [ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND].iter().any(|c| c.to_hresult() == e.code()) => Seen::Gone,
+        Err(_) => Seen::Away,
+    }
+}
+
+/// All of these are on one drive. May take long.
+pub fn see_all(v: Vec<(String, PathBuf)>) -> Vec<(String, Seen)> {
+    let Some(root) = v.first().and_then(|x| x.1.ancestors().last()) else { return vec![] };
+    let there = std::fs::metadata(root).is_ok();
+    let online = there && mute(root);
+    v.into_iter().map(|(rel, p)| {
+        let s = if there { see(&p, &rel, online) } else { Seen::Away };
+        (rel, s)
+    }).collect()
+}
+
 fn parent(rel: &str) -> &str {
     rel.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
 impl Outside {
     pub fn new(tx: UnboundedSender<News>) -> Self {
-        Self { entries: Entries::new(), dirs: HashMap::new(), walks: HashMap::new(), fetched: HashSet::new(), hidden: false, tickets: 0, tx }
+        Self { entries: Entries::new(), dirs: HashMap::new(), walks: HashMap::new(), seen: HashMap::new(), asked: HashMap::new(), fetched: HashSet::new(), hidden: false, tickets: 0, tx }
     }
 
     pub fn entries(&self) -> &Entries {
@@ -81,7 +137,56 @@ impl Outside {
     }
 
     pub fn get(&self, rel: &str) -> Option<&Entry> {
-        self.entries.get(rel).or_else(|| self.walks.values().find_map(|w| w.entries.get(rel)))
+        self.entries.get(rel).or_else(|| self.walks.values().find_map(|w| w.entries.get(rel))).or_else(|| match self.seen.get(rel) {
+            Some(Seen::Here(e)) => Some(e),
+            _ => None,
+        })
+    }
+
+    pub fn seen(&self, rel: &str) -> Option<&Seen> {
+        self.seen.get(rel)
+    }
+
+    /// Looks for single things now and then, each drive in a thread of its own: one that sleeps holds up no other.
+    pub fn look_for(&mut self, rels: Vec<String>, abs: impl Fn(&str) -> PathBuf) {
+        let mut by: HashMap<String, Vec<String>> = HashMap::new();
+        for r in rels {
+            by.entry(drive(&r).into()).or_default().push(r);
+        }
+        for (drive, v) in by {
+            let a = self.asked.entry(drive.clone()).or_default();
+            if a.1 || a.0.is_some_and(|t| t.elapsed() < LOOK_AGAIN) && v.iter().all(|r| self.seen.contains_key(r)) {
+                continue;
+            }
+            *a = (Some(Instant::now()), true);
+            let v: Vec<_> = v.into_iter().map(|r| (abs(&r), r)).map(|(p, r)| (r, p)).collect();
+            let tx = self.tx.clone();
+            std::thread::spawn(move || drop(tx.unbounded_send(News::Seen { drive, found: see_all(v) })));
+        }
+    }
+
+    /// Something may have changed: looks again the next time.
+    pub fn look_again(&mut self) {
+        self.asked.values_mut().for_each(|a| a.0 = None);
+    }
+
+    /// Tells whether that is news.
+    pub fn take_seen(&mut self, found: Vec<(String, Seen)>) -> bool {
+        let mut new = false;
+        for (r, s) in found {
+            let s = if let Seen::Here(e) = s { Seen::Here(Box::new(self.known(*e))) } else { s };
+            if self.seen.get(&r) != Some(&s) {
+                self.seen.insert(r, s);
+                new = true;
+            }
+        }
+        new
+    }
+
+    /// Another project: it has links of its own.
+    pub fn forget_seen(&mut self) {
+        self.seen.clear();
+        self.look_again();
     }
 
     pub fn state(&self, dir: &str) -> State {
@@ -252,6 +357,13 @@ impl Outside {
                 w.over = over;
                 Some(dir)
             }
+            News::Seen { drive, found } => {
+                if let Some(a) = self.asked.get_mut(&drive) {
+                    a.1 = false;
+                }
+                self.take_seen(found);
+                None
+            }
             News::Changed(dir) => Some(dir),
         }
     }
@@ -261,6 +373,9 @@ impl Outside {
             if let Some(o) = m.get_mut(&e.rel).filter(|o| o.key == e.key) {
                 *o = e.clone();
             }
+        }
+        if let Some(Seen::Here(o)) = self.seen.get_mut(&e.rel).filter(|o| matches!(o, Seen::Here(o) if o.key == e.key)) {
+            **o = e;
         }
     }
 
@@ -313,6 +428,27 @@ mod tests {
         o.tend(&set(&["X:/gone"]), &set(&[]), &abs);
         next(&mut o);
         assert!(o.entries().is_empty() && o.walk("X:").is_none() && matches!(o.state("X:/gone"), State::Failed(_)));
+    }
+
+    #[test]
+    fn single_things_as_in_a_list() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a.png"), "xyz").unwrap();
+        fs::create_dir(d.path().join("S")).unwrap();
+        let v = look(d.path(), "X:/d", false, false).unwrap();
+        let one = |n: &str| see_all(vec![(format!("X:/d/{n}"), d.path().join(n))]).remove(0).1;
+        for e in v {
+            let n = e.name().to_string();
+            assert_eq!(one(&n), Seen::Here(Box::new(e)));
+        }
+        assert_eq!((one("b.png"), one("no/b.png")), (Seen::Gone, Seen::Gone));
+        let free = (b'D'..=b'Z').rev().map(|c| format!("{}:", c as char)).find(|r| fs::metadata(format!("{r}\\")).is_err()).unwrap();
+        assert_eq!(see_all(vec![(format!("{free}/a"), PathBuf::from(format!("{free}\\a")))]).remove(0).1, Seen::Away);
+        assert!(matches!(&see_all(vec![("C:".into(), PathBuf::from("C:\\"))])[0].1, Seen::Here(e) if e.kind == clio_catalog::Kind::Dir && e.rel == "C:"));
+        assert_eq!([drive("D:"), drive("D:/a/b"), drive("//s/x/a/b"), drive("//s/x")], ["D:", "D:", "//s/x", "//s/x"]);
+        // Only online: known, and never read.
+        let e = entry_at("X:/a.png", 0x40_0000, 3, (1, 1), false);
+        assert!(e.online && e.thumb == ThumbState::None);
     }
 
     #[test]

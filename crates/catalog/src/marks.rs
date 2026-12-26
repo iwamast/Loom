@@ -1,5 +1,5 @@
 //! Tags and favourites: the only data here that cannot be made again, so it is written with care.
-use crate::project::{read_json, write_json};
+use crate::project::{outside, read_json, write_json};
 use crate::{Entry, Kind, Project};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -28,15 +28,33 @@ pub struct Favorite {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     print: Print,
+    /// A file outside of the project. It has no print: earlier versions would take a copy in the project for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    far_file: bool,
 }
 
 impl Favorite {
+    fn new(e: &Entry, name: Option<String>) -> Self {
+        let mut f = Self { path: e.rel.clone(), name, print: print(e), far_file: false };
+        f.settle();
+        f
+    }
+
+    /// After its path changed.
+    fn settle(&mut self) {
+        if outside(&self.path) {
+            (self.far_file, self.print) = (self.is_file(), None);
+        } else if self.print.is_some() {
+            self.far_file = false;
+        }
+    }
+
     pub fn label(&self) -> &str {
         self.name.as_deref().unwrap_or(self.path.rsplit('/').next().unwrap())
     }
 
     pub fn is_file(&self) -> bool {
-        self.print.is_some()
+        self.print.is_some() || self.far_file
     }
 }
 
@@ -71,7 +89,7 @@ pub struct Marks {
     binned: HashMap<PathBuf, Binned>,
 }
 
-/// What a file operation of the app itself did. Paths are relative to the root.
+/// What a file operation of the app itself did. Paths are relative to the root, or as `outside` tells.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Done {
     Moved(String, String),
@@ -317,7 +335,7 @@ impl Marks {
         }
         self.edit(|d| {
             let Some(f) = d.favorites.iter_mut().find(|f| f.path == path) else { return false };
-            (f.path, f.print) = (to.rel.clone(), print(to));
+            *f = Favorite::new(to, f.name.take());
             true
         })
     }
@@ -328,7 +346,7 @@ impl Marks {
             if on {
                 for e in of {
                     if !d.favorites.iter().any(|f| f.path == e.rel) {
-                        d.favorites.push(Favorite { path: e.rel.clone(), name: None, print: print(e) });
+                        d.favorites.push(Favorite::new(e, None));
                     }
                 }
             } else {
@@ -338,10 +356,10 @@ impl Marks {
         })
     }
 
-    pub fn remove_favorite(&mut self, path: &str) -> Result<bool> {
+    pub fn remove_favorites(&mut self, paths: &[String]) -> Result<bool> {
         self.edit(|d| {
             let before = d.favorites.len();
-            d.favorites.retain(|f| f.path != path);
+            d.favorites.retain(|f| !paths.contains(&f.path));
             d.favorites.len() != before
         })
     }
@@ -425,7 +443,8 @@ impl<'a> Trail<'a> {
 
     /// The new place of what is gone from `rel`. `taken` tells which places are pointed at already.
     pub(crate) fn find(&self, rel: &str, print: Print, mut taken: impl FnMut(&str) -> bool) -> Option<String> {
-        if rel.is_empty() || self.all.contains_key(rel) {
+        // What lies elsewhere is no part of the catalog: a file of the same size and time is a copy, not the thing.
+        if rel.is_empty() || outside(rel) || self.all.contains_key(rel) {
             return None;
         }
         if let Some(n) = self.known.get(rel) {
@@ -461,7 +480,8 @@ impl Data {
     }
 
     fn relocate(&mut self, a: &str, b: &str) {
-        for (k, i) in self.shot(a).items {
+        // Tags end at the border of the project: they wait where the file was, should it come back.
+        for (k, i) in self.shot(a).items.into_iter().filter(|_| !outside(b)) {
             self.items.remove(&format!("{a}{k}"));
             let at = self.items.entry(format!("{b}{k}")).or_default();
             at.tags.extend(i.tags);
@@ -470,6 +490,7 @@ impl Data {
         for f in &mut self.favorites {
             if let Some(k) = below(&f.path, a) {
                 f.path = format!("{b}{k}");
+                f.settle();
             }
         }
         let mut seen = BTreeSet::new();
@@ -529,7 +550,7 @@ impl Data {
                 i.print = print(e);
             }
             for f in self.favorites.iter_mut().filter(|f| f.path == e.rel) {
-                f.print = print(e);
+                (f.print, f.far_file) = (print(e), false);
             }
         }
         *self != old
@@ -600,7 +621,7 @@ mod tests {
         assert_eq!(t.m.all_tags().iter().collect::<Vec<_>>(), ["Rock"]);
         assert_eq!(t.favs(), [("Tex", "素材"), ("Tex/b.png", "b.png")]);
         t.m.rename_favorite("Tex", "").unwrap();
-        t.m.remove_favorite("Tex/b.png").unwrap();
+        t.m.remove_favorites(&["Tex/b.png".into()]).unwrap();
         assert_eq!(t.favs(), [("Tex", "Tex")]);
     }
 
@@ -761,5 +782,32 @@ mod tests {
         assert!(t.m.repoint_favorite("c", &e("b")).is_err());
         assert!(t.m.repoint_favorite("c", &e("d/n")).unwrap());
         assert_eq!((order(&t.m).as_str(), t.m.favorites()[1].label()), ("ad/nb", "名"));
+    }
+
+    #[test]
+    fn favourites_out_of_the_project() {
+        let mut t = setup();
+        let far = |rel: &str| Entry { rel: rel.into(), ..t.e(&["Tex/a.png"]).remove(0) };
+        let (a, b) = (far("D:/Lib/a.png"), Entry { kind: Kind::Dir, ..far("D:/Lib/S") });
+        t.m.set_favorite(&[a, b], true).unwrap();
+        t.m.set_favorite(&t.e(&["Tex/b.png"]), true).unwrap();
+        let on = |m: &Marks| m.favorites().iter().map(|f| (f.path.clone(), f.is_file())).collect::<Vec<_>>();
+        let all = [("D:/Lib/a.png".to_string(), true), ("D:/Lib/S".into(), false), ("Tex/b.png".into(), true)];
+        assert_eq!(on(&t.m), all);
+        // A copy in the project has its size and time. Earlier versions go by the print alone, so there is none.
+        let text = fs::read_to_string(t.p.pref_dir.join("marks.json")).unwrap();
+        assert_eq!(text.matches("print").count(), 1);
+        let (fresh, cat) = (t.e(&["Tex/a.png"]), t.c.entries().clone());
+        t.m.follow(&Trail::new(&[], &fresh, &cat)).unwrap();
+        assert_eq!(on(&Marks::load(&t.p).0), all);
+        // Along with what the app does itself, over the border too; tags stay on this side.
+        t.m.add_tag(&t.e(&["Tex/b.png"]), "x").unwrap();
+        let go = |m: &mut Marks, a: &str, b: &str| m.apply(&[Done::Moved(a.into(), b.into())]).unwrap();
+        go(&mut t.m, "D:/Lib", "D:/New");
+        go(&mut t.m, "Tex/b.png", "D:/New/b.png");
+        assert_eq!(on(&t.m), [("D:/New/a.png".to_string(), true), ("D:/New/S".into(), false), ("D:/New/b.png".into(), true)]);
+        assert!(t.m.has_tag("Tex/b.png", "x") && !t.m.has_tag("D:/New/b.png", "x"));
+        go(&mut t.m, "D:/New/b.png", "Tex/b.png");
+        assert_eq!(on(&t.m)[2], all[2]);
     }
 }

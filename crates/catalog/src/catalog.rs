@@ -11,6 +11,7 @@ const SCHEMA: i32 = 2;
 /// Files whose content is only fetched when it is read.
 const ONLINE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 const HIDDEN: u32 = 0x2;
+const DIRECTORY: u32 = 0x10;
 const SYSTEM: u32 = 0x4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,14 +182,25 @@ fn scan(dir: &Path, rel: &str, skip: &Skip) -> std::io::Result<Vec<Found>> {
 /// `hidden`: with the hidden files.
 pub fn look(dir: &Path, rel: &str, online: bool, hidden: bool) -> std::io::Result<Vec<Entry>> {
     let found = scan(dir, rel, &Skip { hidden, ..Skip::default() })?;
-    Ok(found.into_iter().map(|f| {
-        let on = (f.online || online) && f.kind != Kind::Dir;
-        let mut e = Entry::new(f);
-        if on {
-            (e.online, e.thumb) = (true, ThumbState::None);
-        }
-        e
-    }).collect())
+    Ok(found.into_iter().map(|f| told(f, online)).collect())
+}
+
+fn told(f: Found, online: bool) -> Entry {
+    let on = (f.online || online) && f.kind != Kind::Dir;
+    let mut e = Entry::new(f);
+    if on {
+        (e.online, e.thumb) = (true, ThumbState::None);
+    }
+    e
+}
+
+/// One thing outside of the project, from what its folder tells about it. Equal to what `look` finds there.
+/// `times`: changed and made, in steps of 100 ns since 1970.
+pub fn entry_at(rel: &str, attributes: u32, size: u64, times: (i64, i64), online: bool) -> Entry {
+    let dir = attributes & DIRECTORY != 0;
+    let kind = if dir { Kind::Dir } else { Kind::of(rel.rsplit('/').next().unwrap()) };
+    let (size, times) = if dir { (0, (0, 0)) } else { (size, times) };
+    told(Found { rel: rel.into(), kind, size, mtime: times.0, created: times.1, online: !dir && attributes & ONLINE != 0 }, online)
 }
 
 /// Folders carry no identity of their own: judge by where their files went.

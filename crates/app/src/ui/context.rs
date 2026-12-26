@@ -235,7 +235,7 @@ impl Main {
             shown(&self.menu_set.shelf, |id| self.offered(id, on, rels, kinds))
         };
         let first: &[&str] = match on {
-            On::Shelf(_) if !kinds.is_empty() && kinds[0].0 != Kind::Dir => &["goto", "label", "bar-here", "gap-here", "unshelve"],
+            On::Shelf(_) if !kinds.is_empty() && kinds[0].0 != Kind::Dir && self.can_link(one) && !(outside(one) && is_program(one)) => &["goto", "label", "bar-here", "gap-here", "unshelve"],
             On::Shelf(_) => &["label", "bar-here", "gap-here", "unshelve"],
             On::Items if self.own_coll().is_some() => &["uncollect"],
             On::Coll if self.lost_in(one) > 0 => &["coll-lost"],
@@ -487,8 +487,20 @@ impl Main {
                 return ["open", "copy-path", "windows", "reveal"].contains(&id);
             }
         }
+        // Its folder is registered no longer: only what needs no place in the app.
+        if link && outside(first) && self.external.root_of(first).is_none() {
+            return match id {
+                "open" | "copy-path" => true,
+                "unfavorite" | "label" => on == On::Favorite,
+                "windows" => movable && matches!(on, On::Shelf(_)),
+                "open-with" => movable && !dir,
+                "copy" | "reveal" => movable,
+                _ => false,
+            };
+        }
         // The folder on screen, where there is nothing else.
-        let here = blank && !folder.is_empty() && !outside(folder);
+        let here = blank && !folder.is_empty();
+        let linked = movable && rels.iter().all(|r| self.can_link(r));
         match id {
             "open" => one && (dir || movable) || on == On::Items && kinds.iter().any(|k| k.0 != Kind::Dir),
             "open-tab" | "open-split" => dir,
@@ -499,15 +511,15 @@ impl Main {
             "copy" | "zip" => movable,
             "paste" => blank || dir || on == On::Items && one && real_folder,
             "copy-path" => true,
-            "copy-var" => matches!(on, On::Shelf(_)) || !out && !(blank && outside(folder)),
+            "copy-var" => !out && !(blank && outside(folder)),
             "rename" => movable && one && !link && !root,
             "new-folder" => blank || dir && matches!(on, On::Tree | On::Items),
             "unpack" | "unpack-here" => movable && !dir && rels.iter().zip(kinds).all(|(r, k)| k.0 != Kind::Dir && is_archive(r.as_ref())),
             "tag" => mine && on == On::Items,
-            "favorite" => mine && on != On::Favorite || here,
+            "favorite" => linked && on != On::Favorite || here,
             "unfavorite" | "label" => on == On::Favorite,
-            // From outside only programs can be put there.
-            "shelf" => (mine || on == On::Items && movable && rels.iter().all(|r| outside(r) && is_program(r)) || on == On::Tree && first.is_empty()) && !matches!(on, On::Shelf(_)) || here,
+            // From elsewhere only programs can be put there.
+            "shelf" => (linked || on == On::Items && movable && rels.iter().all(|r| outside(r) && is_program(r)) || on == On::Tree && first.is_empty()) && !matches!(on, On::Shelf(_)) || here,
             "collect" => mine && kinds.iter().any(|k| k.0 != Kind::Dir),
             "color" => mine && kinds.iter().all(|k| k.0 == Kind::Dir) && on != On::Favorite,
             "to-copy" => movable && !link && self.tabs.tab().panes.len() > 1,
@@ -577,7 +589,7 @@ impl Main {
                     row("filters", "フィルタを表示", key("filters"), Some(v.filters_open)),
                 ]
             }
-            On::Path => vec![row("full-paths", "絶対パスを表示", "", Some(self.prefs.full_paths)), row("copy-path", "パスをコピー", "", Some(false)), off(!outside(folder) && coll_of(folder).is_none(), row("copy-var", "変数つきパスをコピー", "", Some(false))), off(!outside(folder) && coll_of(folder).is_none(), row("shelf-here", "このフォルダをシェルフに追加", "", Some(false)))],
+            On::Path => vec![row("full-paths", "絶対パスを表示", "", Some(self.prefs.full_paths)), row("copy-path", "パスをコピー", "", Some(false)), off(!outside(folder) && coll_of(folder).is_none(), row("copy-var", "変数つきパスをコピー", "", Some(false))), off(coll_of(folder).is_none(), row("shelf-here", "このフォルダをシェルフに追加", "", Some(false)))],
             On::ShelfTab => [row("name", "名前を変更", rename.clone(), None), row("shelf-close", "閉じる（保存は残ります）", "中クリック", None), line()].into_iter()
                 .chain(self.part_rows()).chain([line(), row("shelf-new", "新しいシェルフを作る", "", None), line(), row("drop", "削除…", "", None)]).collect(),
             On::Tab => vec![row("apart", "別々のタブに分ける", self.set.keys.of("apart").to_string(), None)],
@@ -591,7 +603,7 @@ impl Main {
             }
             On::ShelfAdd => vec![
                 off(!v.selected.is_empty(), row("shelf-selected", "選択中のものを追加", "", None)),
-                off(coll_of(folder).is_none() && !outside(folder), row("shelf-here", "開いているフォルダを追加", "", None)),
+                off(coll_of(folder).is_none(), row("shelf-here", "開いているフォルダを追加", "", None)),
                 line(),
                 row("shelf-dirs", "フォルダを選んで追加…", "", None),
                 row("shelf-files", "アセットを選んで追加…", "", None),
@@ -856,7 +868,7 @@ impl Main {
         let own = c.rels.first().cloned().unwrap_or_default();
         let one = real(&own).to_string();
         let rels: Vec<String> = c.rels.iter().map(|r| real(r).to_string()).collect();
-        let dir = one.is_empty() || self.entry(&one).is_some_and(|e| e.kind == Kind::Dir);
+        let dir = one.is_empty() || self.is_root(&one) || self.entry(&one).is_some_and(|e| e.kind == Kind::Dir);
         let number = one.parse::<u64>().unwrap_or(0);
         if let Some((what, x)) = id.split_once(':').filter(|x| x.0 != "tool") {
             match what {
@@ -884,6 +896,10 @@ impl Main {
             return;
         }
         match id {
+            "open" if self.trouble(&one).is_some() && matches!(c.on, On::Favorite | On::Shelf(_)) => match c.on {
+                On::Shelf(t) => self.open_shelved(t, one, window, cx),
+                _ => self.open_favorite(one, window, cx),
+            },
             "open" if dir => self.open_place(one, cx),
             "open" => self.open_files(&rels, false, window, cx),
             "open-split" => self.open_beside_pane(one, cx),

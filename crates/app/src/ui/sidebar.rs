@@ -4,6 +4,7 @@ use super::tabs::Middle;
 use super::context::On;
 use super::frame::{band, icon_button, text, tip};
 use super::places::{AUTO, COLL, TO_COLL, TO_OUTSIDE, coll_of};
+use super::places::Trouble;
 use super::*;
 use clio_catalog::outside;
 
@@ -593,15 +594,18 @@ impl Main {
         let on = self.side_at.as_ref() == Some(&self.side[i]);
         let row = row.border_1().border_color(if on && here { rgb(t.focus) } else { rgba(0) }).when(on && !here, |d| d.bg(rgb(t.raised)));
         let label = self.marks.favorites().iter().find(|f| f.path == path).map_or(String::new(), |f| f.label().to_string());
-        let e = self.entries.get(path);
-        let lost = self.loaded && e.is_none();
+        let (e, away) = (self.entry(path), outside(path));
+        let trouble = self.trouble(path);
+        let lost = if away { trouble.is_some() } else { self.loaded && e.is_none() };
         let mark = match e.map(|e| e.kind) {
+            Some(Kind::Dir) if trouble.is_some() => icon("folder-line", 14.0, t.dim),
             Some(Kind::Dir) => icon("folder", 15.0, self.tint(path)),
+            None if away && !self.marks.favorites().iter().any(|f| f.path == path && f.is_file()) => icon("folder", 15.0, t.dim),
             _ => icon("file", 14.0, t.dim),
         };
         let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(path, self.prefs.full_paths));
         let (this, remove, ask) = (path.to_string(), path.to_string(), path.to_string());
-        let zone = e.filter(|e| e.kind == Kind::Dir).and_then(|_| self.zone(path, cx));
+        let zone = e.filter(|e| e.kind == Kind::Dir && !lost).and_then(|_| self.zone(path, cx));
         row.group(LIT)
             .on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(path.into()), cx))
             .children(zone)
@@ -609,10 +613,10 @@ impl Main {
                 cx.stop_propagation();
                 m.open_context(On::Favorite, vec![ask.clone()], e.position, w, cx)
             }))
-            .tooltip(tip(if lost { format!("見つかりません: {full}") } else { full }))
+            .tooltip(tip(if lost { format!("{}: {full}", trouble.map_or("見つかりません", Trouble::text)) } else { full }))
             .child(mark)
             .child(text(label).flex_1().min_w_0().when(lost, |d| d.quiet(t.faint)))
-            .when(lost, |d| d.child(div().flex_none().text_color(rgb(t.warn)).child("⚠")))
+            .when(lost && trouble != Some(Trouble::Loose), |d| d.child(div().flex_none().text_color(rgb(if trouble == Some(Trouble::Away) { t.faint } else { t.warn })).child("⚠")))
             .child(
                 div().id("unfav").flex_none().size(s(24.0)).flex().items_center().justify_center().invisible().group_hover(LIT, |x| x.visible())
                     .child(icon("close", 10.0, t.dim))

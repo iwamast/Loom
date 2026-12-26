@@ -27,7 +27,7 @@ impl Main {
             "forward" => step("forward", "進む", self.can_travel(p, false)).on_click(cx.listener(|m, _, _, cx| m.travel(false, cx))).into_any_element(),
             "up" => step("up", "上のフォルダへ", self.can_go_up(folder)).on_click(cx.listener(|m, _, _, cx| m.up(cx))).into_any_element(),
             "star" => {
-                if folder.is_empty() || coll_of(folder).is_some() || outside(folder) {
+                if folder.is_empty() || coll_of(folder).is_some() {
                     return None;
                 }
                 let here = self.marks.is_favorite(folder);

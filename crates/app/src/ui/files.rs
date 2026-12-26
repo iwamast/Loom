@@ -69,8 +69,13 @@ pub(super) fn relative(root: &Path, p: &Path) -> Option<String> {
 }
 
 impl Shared {
-    fn note(&self, d: Option<Done>) {
-        self.notes.lock().unwrap().extend(d);
+    fn note(&self, d: Done) {
+        self.notes.lock().unwrap().push(d);
+    }
+
+    /// As the lists of the user write it, in the project or outside.
+    fn rel(&self, p: &Path) -> String {
+        relative(&self.root, p).unwrap_or_else(|| p.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/"))
     }
 }
 
@@ -93,13 +98,13 @@ impl Host for Shared {
         rx.recv().unwrap_or(Answer { choice: Choice::Cancel, all: true })
     }
     fn moved(&self, from: &Path, to: &Path) {
-        self.note(relative(&self.root, from).zip(relative(&self.root, to)).map(|(a, b)| Done::Moved(a, b)));
+        self.note(Done::Moved(self.rel(from), self.rel(to)));
     }
     fn binned(&self, path: &Path, bin: &Path) {
-        self.note(relative(&self.root, path).map(|p| Done::Binned(p, bin.into())));
+        self.note(Done::Binned(self.rel(path), bin.into()));
     }
     fn restored(&self, bin: &Path, path: &Path) {
-        self.note(relative(&self.root, path).map(|p| Done::Restored(bin.into(), p)));
+        self.note(Done::Restored(bin.into(), self.rel(path)));
     }
 }
 
@@ -261,6 +266,7 @@ impl Main {
         self.count_soon(cx);
         if let Some(o) = &self.open {
             self.outside.refresh(|r| o.project.abs(r));
+            self.outside.look_again();
         }
         let verb = match j.what {
             What::New => String::new(),

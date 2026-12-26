@@ -5,8 +5,8 @@ use super::files::{Act, Back};
 use super::frame::{button, text};
 use super::sidebar::SideRow;
 use super::*;
-use crate::outside::{News, State};
-use clio_catalog::{Collections, External, Kept, Place, Rule, Store, outside};
+use crate::outside::{News, Seen, State};
+use clio_catalog::{Collections, External, Kept, Place, Rule, Store, is_program, outside};
 
 pub(super) const COLL: &str = "::";
 /// Places to drop files on that are no folders.
@@ -16,6 +16,26 @@ pub(super) const TO_OUTSIDE: &str = "::+outside";
 /// Collections that are always there.
 pub(super) const AUTO: [(&str, &str); 2] = [("recent", "最近追加"), ("untagged", "未タグ")];
 const NEW_DAYS: i64 = 7;
+/// Why a link to something outside of the project is not like others.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Trouble {
+    Gone,
+    /// Its drive is not there.
+    Away,
+    /// A folder that is there, but in none that is registered.
+    Loose,
+}
+
+impl Trouble {
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::Gone => "見つかりません",
+            Self::Away => "今は確かめられません（ドライブやネットワークにつながっていないようです）",
+            Self::Loose => "外部フォルダの登録が外れています（開くと、登録し直せます）",
+        }
+    }
+}
+
 /// Colours offered for folders, after those of Unreal Engine.
 pub(super) const COLORS: [(&str, u32); 9] = [
     ("青", 0x0047a0), ("水色", 0x0089a0), ("緑", 0x375603), ("黄", 0xb59b1c), ("橙", 0xe1750b), ("赤", 0xa02c2c), ("ピンク", 0xb0527f), ("紫", 0x6b4aa0), ("灰", 0x4e534d),
@@ -45,6 +65,67 @@ pub(super) fn shades(c: u32) -> [u32; 4] {
 impl Main {
     pub(super) fn entry(&self, rel: &str) -> Option<&Entry> {
         if outside(rel) { self.outside.get(rel) } else { self.entries.get(rel) }
+    }
+
+    /// Whether it can be a favourite or go onto the shelf as what it is.
+    pub(super) fn can_link(&self, rel: &str) -> bool {
+        if outside(rel) { self.external.root_of(rel).is_some() } else { self.entries.contains_key(rel) }
+    }
+
+    /// What keeps a link to something outside of the project from working like one into it.
+    pub(super) fn trouble(&self, rel: &str) -> Option<Trouble> {
+        if !outside(rel) {
+            return None;
+        }
+        match (self.entry(rel), self.outside.seen(rel)) {
+            (Some(e), _) => (e.kind == Kind::Dir && self.external.root_of(rel).is_none()).then_some(Trouble::Loose),
+            (None, Some(Seen::Gone)) => Some(Trouble::Gone),
+            // A program is started, not looked into: for it both are the same.
+            (None, Some(Seen::Away)) => Some(if is_program(rel) { Trouble::Gone } else { Trouble::Away }),
+            _ => None,
+        }
+    }
+
+    /// Asks the disk about links that lead out of the project, now and then while they are on screen.
+    pub(super) fn look_for_links(&mut self, shelved: impl Iterator<Item = String>) {
+        let Some(o) = &self.open else { return };
+        let fav = self.marks.favorites().iter().map(|f| &f.path).filter(|p| outside(p)).cloned();
+        let v: HashSet<String> = shelved.filter(|p| outside(p)).chain(fav).collect();
+        if !v.is_empty() {
+            self.outside.look_for(v.into_iter().collect(), |r| o.project.abs(r));
+        }
+    }
+
+    /// Finds out in the background what those outside of the project are that no list has. Then `f` gets all that are
+    /// known. Tells whether that was needed.
+    pub(super) fn learn(&mut self, rels: &[String], cx: &mut Context<Self>, f: impl FnOnce(&mut Self, Vec<String>, &mut Context<Self>) + 'static) -> bool {
+        let Some(o) = &self.open else { return false };
+        let ask: Vec<_> = rels.iter().filter(|r| outside(r) && !is_program(r) && self.entry(r).is_none()).map(|r| (r.clone(), o.project.abs(r))).collect();
+        if ask.is_empty() {
+            return false;
+        }
+        let (rels, root) = (rels.to_vec(), o.project.root.clone());
+        let (tx, rx) = futures::channel::oneshot::channel();
+        // They may be on several drives.
+        std::thread::spawn(move || drop(tx.send(ask.into_iter().flat_map(|x| crate::outside::see_all(vec![x])).collect::<Vec<_>>())));
+        cx.spawn(async move |this, cx| {
+            let Ok(found) = rx.await else { return };
+            let _ = this.update(cx, |m, cx| {
+                if m.open.as_ref().is_none_or(|o| o.project.root != root) {
+                    return;
+                }
+                m.outside.take_seen(found);
+                let v: Vec<_> = rels.into_iter().filter(|r| !outside(r) || is_program(r) || m.entry(r).is_some()).collect();
+                if v.is_empty() {
+                    m.note = Some("見つからないか、今は開けない場所です".into());
+                } else {
+                    f(m, v, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
     }
 
     pub(super) fn tint(&self, dir: &str) -> u32 {
@@ -83,6 +164,7 @@ impl Main {
         let mut all = self.error.take().into_iter().chain(notes).collect::<Vec<_>>();
         self.error = (!all.is_empty()).then(|| if all.len() == 1 { all.remove(0) } else { all.join("　") });
         self.outside.tend(&HashSet::new(), &HashSet::new(), |_| PathBuf::new());
+        self.outside.forget_seen();
         (self.shelf.at, self.counts, self.counting) = (None, HashMap::new(), false);
     }
 
@@ -367,8 +449,13 @@ impl Main {
     }
 
     fn outside_news(&mut self, n: News, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = matches!(n, News::Changed(_));
-        let Some(dir) = self.outside.take(n) else { return };
+        let (changed, single) = (matches!(n, News::Changed(_)), matches!(n, News::Seen { .. }));
+        let Some(dir) = self.outside.take(n) else {
+            if single {
+                cx.notify();
+            }
+            return;
+        };
         if changed {
             if self.outside_changed.insert(dir.clone()) {
                 cx.spawn(async move |this, cx| {
@@ -390,6 +477,8 @@ impl Main {
                 self.list_pane(i);
             }
         }
+        // What went from the list may be a favourite.
+        self.outside.look_again();
         self.build_tree();
         self.settle(window, cx);
         self.sync_quick(cx);
@@ -452,7 +541,7 @@ impl Main {
             Some(e.dirs.remove(i))
         });
         if self.kept(r, cx).is_some() {
-            self.note = Some("外部フォルダの登録を外しました（フォルダはそのままです）".into());
+            self.note = Some("外部フォルダの登録を外しました（フォルダはそのままです。お気に入りとシェルフの項目も残ります）".into());
             self.expanded.retain(|d| !outside(d) || self.external.root_of(d).is_some());
             self.relist();
         }
@@ -492,7 +581,7 @@ impl Main {
             Some(w) if w.entries.len() >= crate::outside::MOST => (format!("多すぎるため、{} 個で止めました。フォルダを絞ってください", listing::thousands(w.entries.len() as u64)), false),
             _ => ("プロジェクトの外のフォルダ".into(), false),
         };
-        let about = self.help_in(["outside-help", "outside-help-2"][p], "外部フォルダ", &["プロジェクトの外のフォルダでは、タグ・お気に入り・シェルフ・コレクションは使えません。"], 320.0, true, cx);
+        let about = self.help_in(["outside-help", "outside-help-2"][p], "外部フォルダ", &["プロジェクトの外のフォルダでは、タグ・コレクションは使えません。お気に入りとシェルフには置けます。"], 320.0, true, cx);
         Some(bar().child(icon("folder-line", 12.0, t.dim)).child(text(help).flex_1().min_w_0()).when(busy, |d| {
             d.child(button("stop-walk", "中止").on_click(cx.listener(move |m, _, _, cx| {
                 m.outside.stop(&dir);

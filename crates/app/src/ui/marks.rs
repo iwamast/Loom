@@ -117,30 +117,41 @@ impl Main {
     }
 
     pub(super) fn toggle_favorite_of(&mut self, rels: &[String], cx: &mut Context<Self>) {
-        let mut of = self.entries_of(rels);
+        let of = self.linkable(rels);
         if of.is_empty() {
-            of.extend(self.entries.get(&self.tabs.cur().p.folder).cloned());
-        }
-        if of.is_empty() {
-            self.note = Some("お気に入りにできるのは、プロジェクトの中のファイルとフォルダだけです".into());
+            self.note = Some("お気に入りにできるのは、プロジェクトか、登録した外部フォルダの中のファイルとフォルダだけです".into());
             return cx.notify();
         }
-        let on = !of.iter().all(|e| self.marks.is_favorite(&e.rel));
-        let r = self.marks.set_favorite(&of, on);
+        if of.iter().all(|r| self.marks.is_favorite(r)) {
+            let r = self.marks.remove_favorites(&of);
+            return self.marked(r, cx);
+        }
+        self.make_favorites(&of, cx);
+    }
+
+    /// Those that can be favourites, or else the folder on screen.
+    fn linkable(&self, rels: &[String]) -> Vec<String> {
+        let v: Vec<_> = rels.iter().filter(|r| self.can_link(r)).cloned().collect();
+        if v.is_empty() { Some(self.tabs.cur().p.folder.clone()).filter(|r| self.can_link(r)).into_iter().collect() } else { v }
+    }
+
+    fn make_favorites(&mut self, of: &[String], cx: &mut Context<Self>) {
+        // Programs, too: `learn` leaves them out.
+        let (of, own): (Vec<_>, _) = (of.iter().filter_map(|r| self.entry(r)).cloned().collect(), of);
+        if of.len() < own.len() && self.learn(own, cx, |m, v, cx| m.make_favorites(&v, cx)) {
+            return;
+        }
+        let r = self.marks.set_favorite(&of, true);
         self.marked(r, cx);
     }
 
     pub(super) fn add_favorite(&mut self, cx: &mut Context<Self>) {
-        let mut of = self.chosen();
-        if of.is_empty() {
-            of.extend(self.entries.get(&self.tabs.cur().p.folder).cloned());
-        }
+        let of = self.linkable(&self.selection());
         if of.is_empty() {
             self.note = Some("お気に入りに入れるファイルかフォルダを選んでください".into());
             return cx.notify();
         }
-        let r = self.marks.set_favorite(&of, true);
-        self.marked(r, cx);
+        self.make_favorites(&of, cx);
     }
 
     /// Where the keyboard goes after a name was typed.
@@ -149,10 +160,10 @@ impl Main {
     }
 
     pub(super) fn toggle_folder_favorite(&mut self, cx: &mut Context<Self>) {
-        let Some(e) = self.entries.get(&self.tabs.cur().p.folder).cloned() else { return };
-        let on = !self.marks.is_favorite(&e.rel);
-        let r = self.marks.set_favorite(&[e], on);
-        self.marked(r, cx);
+        let folder = self.tabs.cur().p.folder.clone();
+        if self.can_link(&folder) {
+            self.toggle_favorite_of(&[folder], cx);
+        }
     }
 
     /// The name of a favourite as it is shown here, or a tag of all files that have it.
@@ -211,7 +222,7 @@ impl Main {
     }
 
     pub(super) fn unfavorite(&mut self, path: &str, cx: &mut Context<Self>) {
-        let r = self.marks.remove_favorite(path);
+        let r = self.marks.remove_favorites(&[path.into()]);
         if r.as_ref().is_ok_and(|x| *x) {
             self.note = Some("お気に入りから外しました（ファイルはそのままです）".into());
         }
@@ -224,7 +235,7 @@ impl Main {
             Link::Favorite => self.marks.favorites().iter().any(|f| f.path == path && f.is_file()),
             Link::Shelf(t) => self.shelves.tab(t).is_some_and(|t| t.items.iter().any(|i| i.place.path == path && i.place.is_file())),
         };
-        if outside(&path) {
+        if outside(&path) && clio_catalog::is_program(&path) {
             let hwnd = self.hwnd;
             let job = cx.background_executor().spawn(async move { win::pick_files(hwnd, "新しい場所を選ぶ", true) });
             return cx.spawn_in(window, async move |this, cx| {
@@ -246,18 +257,24 @@ impl Main {
     }
 
     pub(super) fn repoint(&mut self, link: Link, path: &str, to: &std::path::Path, cx: &mut Context<Self>) {
-        if let (Link::Shelf(t), true, Some(o)) = (link, outside(path), &self.open) {
-            let new = o.project.rel(to);
-            if outside(&new) {
+        let new = self.open.as_ref().map_or(String::new(), |o| o.project.rel(to));
+        if let Link::Shelf(t) = link {
+            if outside(&new) && clio_catalog::is_program(&new) {
                 let r = self.shelves.edit(|x| x.repoint(t, path, clio_catalog::Place::at(&new)));
                 self.kept(r, cx);
                 return cx.notify();
             }
         }
+        if self.can_link(&new) {
+            let (path, to) = (path.to_string(), to.to_path_buf());
+            if self.learn(&[new.clone()], cx, move |m, _, cx| m.repoint(link, &path, &to, cx)) {
+                return;
+            }
+        }
         let rel = self.open.as_ref().and_then(|o| files::relative(&o.project.root, to));
-        let entry = rel.and_then(|r| self.entries.get(&r).or_else(|| self.entries.values().find(|e| e.rel.to_lowercase() == r.to_lowercase())).cloned());
+        let entry = self.entry(&new).filter(|_| self.can_link(&new)).cloned().or_else(|| rel.and_then(|r| self.entries.get(&r).or_else(|| self.entries.values().find(|e| e.rel.to_lowercase() == r.to_lowercase())).cloned()));
         let Some(e) = entry else {
-            self.error = Some("指定できるのは、開いているプロジェクトの中のものだけです".into());
+            self.error = Some("指定できるのは、開いているプロジェクトか、登録した外部フォルダの中のものだけです".into());
             return cx.notify();
         };
         match link {
@@ -288,9 +305,18 @@ impl Main {
     pub(super) fn open_link(&mut self, link: Link, path: String, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = Menu::None;
         window.focus(&self.focus, cx);
-        match self.entries.get(&path).map(|e| e.kind) {
+        let file = match link {
+            Link::Favorite => self.marks.favorites().iter().any(|f| f.path == path && f.is_file()),
+            Link::Shelf(t) => self.shelves.tab(t).is_some_and(|t| t.items.iter().any(|i| i.place.path == path && i.place.is_file())),
+        };
+        match self.entry(&path).map(|e| e.kind) {
             _ if path == clio_catalog::ROOT => self.open_place(String::new(), cx),
-            None if outside(&path) && !self.shelf_lost(&path) => self.open_files(&[path], false, window, cx),
+            _ if self.trouble(&path).is_some() => self.show_dialog(Dialog::Lost { link, path }, window, cx),
+            // Not looked at yet.
+            None if outside(&path) && (file || clio_catalog::is_program(&path)) => self.open_files(&[path], false, window, cx),
+            None if outside(&path) => {
+                self.learn(&[path.clone()], cx, move |m, v, cx| if m.external.root_of(&v[0]).is_some() { m.open_place(path, cx) });
+            }
             Some(Kind::Dir) => self.open_place(path, cx),
             Some(_) => self.open_files(&[path], false, window, cx),
             None if self.loaded => self.show_dialog(Dialog::Lost { link, path }, window, cx),
@@ -302,8 +328,9 @@ impl Main {
     /// Favourite button, tags of the selection, and a box to add more.
     pub(super) fn tag_panel(&mut self, cx: &mut Context<Self>) -> Div {
         if self.tabs.cur().selected.iter().any(|r| outside(r)) {
-            return div().flex_none().child(band("タグ").mx(s(6.0)).px(s(12.0))).child(
-                div().px(s(12.0)).pt(s(8.0)).quiet(th().dim).text_size(s(th().size_small)).child("外部フォルダのファイルには、タグ・お気に入り・シェルフ・コレクションは使えません（プロジェクトに入れると使えます）"),
+            let star = self.star(&self.tabs.cur().selected.iter().filter(|r| self.can_link(r)).cloned().collect::<Vec<_>>(), cx);
+            return div().flex_none().child(band("タグ").mx(s(6.0)).pl(s(12.0)).pr(s(4.0)).child(star)).child(
+                div().px(s(12.0)).pt(s(8.0)).quiet(th().dim).text_size(s(th().size_small)).child("外部フォルダのファイルには、タグとコレクションは使えません（プロジェクトに入れると使えます）"),
             );
         }
         let sel: Vec<String> = self.tabs.cur().selected.iter().filter(|r| self.entries.contains_key(*r)).cloned().collect();
@@ -333,9 +360,7 @@ impl Main {
                 m.tag_input.update(cx, |x, cx| x.set_text("", cx));
             }))
         }).collect();
-        let on = !sel.is_empty() && sel.iter().all(|r| self.marks.is_favorite(r));
-        let star = icon_button("favorite", if on { "star-on" } else { "star" }, self.set.keys.hint(if on { "お気に入りから外す" } else { "お気に入りに追加" }, "favorite"), false)
-            .on_click(cx.listener(|m, _, _, cx| m.toggle_favorite(cx)));
+        let star = self.star(&sel, cx);
         div()
             .flex_none()
             .child(band("タグ").mx(s(6.0)).pl(s(12.0)).pr(s(4.0)).child(star))
@@ -345,6 +370,12 @@ impl Main {
                     .child(div().h(s(24.0)).px(s(6.0)).rounded(s(t.r_button)).bg(rgb(t.field)).border_1().border_color(rgb(t.raised_edge)).child(self.tag_input.clone()))
                     .when(!offers.is_empty(), |d| d.child(div().flex().flex_wrap().gap(s(4.0)).children(offers))),
             )
+    }
+
+    fn star(&self, sel: &[String], cx: &mut Context<Self>) -> Stateful<Div> {
+        let on = !sel.is_empty() && sel.iter().all(|r| self.marks.is_favorite(r));
+        icon_button("favorite", if on { "star-on" } else { "star" }, self.set.keys.hint(if on { "お気に入りから外す" } else { "お気に入りに追加" }, "favorite"), false)
+            .on_click(cx.listener(|m, _, _, cx| m.toggle_favorite(cx)))
     }
 
     /// Small signs in the corner of a tile.

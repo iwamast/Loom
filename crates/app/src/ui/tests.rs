@@ -1374,13 +1374,13 @@ fn folders_outside(cx: &mut TestAppContext) {
     // Not above the registered folder.
     u.keys("alt-up");
     assert_eq!(u.folder(), rel(""));
-    // No tags, favourites, shelf or collections.
+    // No tags or collections.
     u.select(&[&rel("top.txt")]);
     u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
     u.keys("t");
     assert!(u.note().contains("タグ"));
     let v = u.menu_of_selection();
-    assert!(v.iter().any(|r| r.0 == "rename") && !v.iter().any(|r| ["shelf", "collect", "favorite", "color"].contains(&r.0.as_str())), "{v:?}");
+    assert!(v.iter().any(|r| r.0 == "rename") && !v.iter().any(|r| ["tag", "collect", "color"].contains(&r.0.as_str())), "{v:?}");
     u.keys("escape");
     // Changes made elsewhere are seen; files can be renamed here, and undone.
     put(&away.join("new.txt"), "n");
@@ -1420,6 +1420,128 @@ fn folders_outside(cx: &mut TestAppContext) {
     u.settle();
     assert_eq!(u.folder(), "");
     assert!(away.join("top.txt").exists() && u.main.read_with(u.cx, |m, _| m.external.dirs.is_empty() && m.outside.is_idle()));
+}
+
+#[gpui::test]
+fn links_out_of_the_project(cx: &mut TestAppContext) {
+    use super::dialog::Link;
+    use places::Trouble::*;
+    let mut u = ui(cx, &["in.txt"]);
+    let away = u.root.parent().unwrap().join("Lib");
+    for f in ["Rocks/r1.txt", "Rocks/Deep/r2.txt", "top.png", "x.txt"] {
+        put(&away.join(f), f);
+    }
+    let rel = |f: &str| format!("{}{}", away.to_string_lossy().replace('\\', "/"), if f.is_empty() { String::new() } else { format!("/{f}") });
+    let favs = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.marks.favorites().iter().map(|f| f.path.clone()).collect::<Vec<_>>());
+    let shelf = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.shelves.tabs.iter().flat_map(|t| &t.items).map(|i| i.place.path.clone()).collect::<Vec<_>>());
+    let look = |u: &mut Ui| {
+        u.main.update(u.cx, |m, cx| {
+            m.forget_programs();
+            cx.notify();
+        });
+        u.settle();
+    };
+    // Not from anywhere.
+    u.main.update(u.cx, |m, cx| m.add_to_shelf(&[rel("Rocks")], None, usize::MAX, cx));
+    assert!(u.note().contains("登録した外部フォルダ") && shelf(&mut u).is_empty());
+    u.main.update(u.cx, |m, cx| {
+        m.add_outside(&[away.clone()], cx);
+        m.open_place(rel(""), cx);
+    });
+    u.listed(&[&rel("Rocks"), &rel("top.png"), &rel("x.txt")]);
+    // Offered by the menu, and for a folder and a file at once.
+    u.select(&[&rel("Rocks")]);
+    let v = u.menu_of_selection();
+    assert!(["favorite", "shelf"].iter().all(|w| v.iter().any(|r| r.0 == *w && r.1)), "{v:?}");
+    u.keys("escape");
+    u.select(&[&rel("Rocks"), &rel("top.png")]);
+    u.main.update(u.cx, |m, cx| {
+        m.toggle_favorite(cx);
+        m.add_to_shelf(&[rel("Rocks"), rel("top.png")], None, usize::MAX, cx);
+    });
+    u.settle();
+    assert_eq!((favs(&mut u), shelf(&mut u)), (vec![rel("Rocks"), rel("top.png")], vec![rel("Rocks"), rel("top.png")]));
+    // The registered folder itself, and what no list has: they are looked up first.
+    u.main.update(u.cx, |m, cx| {
+        m.toggle_folder_favorite(cx);
+        m.add_to_shelf(&[rel("Rocks/Deep"), rel("none.txt")], None, 0, cx);
+    });
+    u.until("looked up", |m| m.marks.favorites().len() == 3 && m.shelves.tabs[0].items.len() == 3);
+    assert_eq!((favs(&mut u)[2].clone(), shelf(&mut u)[0].clone()), (rel(""), rel("Rocks/Deep")));
+    let tab = u.main.read_with(u.cx, |m, _| m.shelves.tabs[0].id);
+    let open = |u: &mut Ui, l: Link, p: &str| {
+        u.main.update_in(u.cx, |m, w, cx| m.open_link(l, p.into(), w, cx));
+        u.settle();
+    };
+    // They work while their folder is not on screen.
+    u.go("");
+    look(&mut u);
+    u.until("seen", |m| [rel("Rocks"), rel("top.png"), rel(""), rel("Rocks/Deep")].iter().all(|r| m.entry(r).is_some()));
+    open(&mut u, Link::Shelf(tab), &rel("Rocks"));
+    u.listed(&[&rel("Rocks/Deep"), &rel("Rocks/r1.txt")]);
+    u.go("");
+    open(&mut u, Link::Favorite, &rel("top.png"));
+    assert!(u.main.read_with(u.cx, |m, _| m.quick.is_open() && m.dialogs.is_empty()));
+    u.keys("escape");
+    let n = u.main.read_with(u.cx, |m, _| m.tabs.list.len());
+    u.main.update(u.cx, |m, cx| {
+        m.middle = Some((Point::default(), tabs::Middle::Folder(rel("Rocks/Deep"))));
+        m.middle_up(Point::default(), cx);
+    });
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.list.len()), n + 1);
+    // Carried like any other.
+    u.main.update(u.cx, |m, cx| m.pick_up_shelved(tab, rel("top.png"), &MouseMoveEvent::default(), cx));
+    assert_eq!(u.main.update(u.cx, |m, _| m.carry.take().unwrap().paths), [away.join("top.png")]);
+    // Renaming here takes them along, and so does taking that back.
+    u.main.update(u.cx, |m, cx| m.open_place(rel(""), cx));
+    u.listed(&[&rel("Rocks"), &rel("top.png"), &rel("x.txt")]);
+    u.select(&[&rel("Rocks")]);
+    u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
+    u.keys("f2");
+    u.cx.simulate_input("Stones");
+    u.keys("enter");
+    u.listed(&[&rel("Stones"), &rel("top.png"), &rel("x.txt")]);
+    assert_eq!((favs(&mut u)[0].clone(), shelf(&mut u)), (rel("Stones"), vec![rel("Stones/Deep"), rel("Stones"), rel("top.png")]));
+    u.keys("ctrl-z");
+    u.listed(&[&rel("Rocks"), &rel("top.png"), &rel("x.txt")]);
+    assert_eq!((favs(&mut u)[0].clone(), shelf(&mut u)[1].clone()), (rel("Rocks"), rel("Rocks")));
+    // Gone elsewhere: said so, and back by itself.
+    fs::rename(away.join("top.png"), away.join("other.png")).unwrap();
+    look(&mut u);
+    u.until("gone", |m| m.trouble(&rel("top.png")) == Some(Gone));
+    open(&mut u, Link::Favorite, &rel("top.png"));
+    assert!(u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Lost { .. }))));
+    u.keys("escape");
+    u.main.update(u.cx, |m, cx| m.repoint(Link::Favorite, &rel("top.png"), &away.join("other.png"), cx));
+    u.until("pointed at", |m| m.marks.is_favorite(&rel("other.png")));
+    fs::rename(away.join("other.png"), away.join("top.png")).unwrap();
+    look(&mut u);
+    u.until("back", |m| m.trouble(&rel("top.png")).is_none() && m.trouble(&rel("other.png")) == Some(Gone));
+    // Taken off the list of folders: all stays, files open, and a folder asks.
+    u.main.update(u.cx, |m, cx| m.drop_root(&rel(""), cx));
+    u.settle();
+    assert_eq!((u.folder(), favs(&mut u).len(), shelf(&mut u).len()), (String::new(), 3, 3));
+    look(&mut u);
+    u.until("loose", |m| m.trouble(&rel("Rocks")) == Some(Loose) && m.trouble(&rel("top.png")).is_none());
+    u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Shelf(tab), vec![rel("Rocks")], point(px(100.0), px(100.0)), w, cx));
+    let ids = u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).filter(|r| r != "-").collect::<Vec<_>>().join(" "));
+    assert_eq!(ids, "label bar-here gap-here unshelve open copy copy-path reveal windows edit");
+    u.keys("escape");
+    open(&mut u, Link::Shelf(tab), &rel("top.png"));
+    assert!(u.main.read_with(u.cx, |m, _| m.quick.is_open()));
+    u.keys("escape");
+    open(&mut u, Link::Shelf(tab), &rel("Rocks"));
+    assert!(u.folder().is_empty() && u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Lost { .. }))));
+    u.main.update_in(u.cx, |m, w, cx| m.register_lost(rel("Rocks"), w, cx));
+    u.listed(&[&rel("Rocks/Deep"), &rel("Rocks/r1.txt")]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.external.dirs.clone()), [rel("Rocks")]);
+    // No such drive.
+    let far = "//clio-no-such-host/share/a.png".to_string();
+    u.main.update(u.cx, |m, cx| {
+        m.outside.take_seen(vec![(far.clone(), crate::outside::Seen::Away)]);
+        cx.notify();
+        assert_eq!(m.trouble(&far), Some(Away));
+    });
 }
 
 #[gpui::test]
@@ -2361,7 +2483,7 @@ fn root_and_programs_on_the_shelf(cx: &mut TestAppContext) {
         m.forget_programs();
         cx.notify();
     });
-    u.until("lost", |m| m.shelf_lost(&exe));
+    u.until("lost", |m| m.trouble(&exe) == Some(places::Trouble::Gone));
     open(&mut u, &exe);
     assert!(u.main.read_with(u.cx, |m, _| m.launched.is_empty() && matches!(m.dialogs.front(), Some(Dialog::Lost { .. }))));
     u.keys("escape");

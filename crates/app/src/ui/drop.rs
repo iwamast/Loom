@@ -67,8 +67,8 @@ impl Main {
                     aim.bounds = self.shelf_gap(p, c.at).1;
                     aim.line = true;
                 }
-                let fits = |r: String| !outside(&r) || clio_catalog::is_program(&r);
-                aim.no = (c.shelf.is_none() && !c.paths.iter().any(|p| fits(o.project.rel(p)))).then_some("プロジェクトの外から置けるのは、アプリ（.exe）とショートカット（.lnk）だけです");
+                let fits = |r: String| !outside(&r) || clio_catalog::is_program(&r) || self.can_link(&r);
+                aim.no = (c.shelf.is_none() && !c.paths.iter().any(|p| fits(o.project.rel(p)))).then_some(shelf::ONLY);
                 aim.what = Some(if empty { "新しいシェルフを作って置く".into() } else if c.shelf.is_some() { "ここへ移す".into() } else { format!("{n} 件をシェルフに置く（ファイルは動きません）") });
             } else if c.link {
                 aim.no = Some("フォルダツリーやパスからは、シェルフにだけ置けます");

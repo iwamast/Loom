@@ -8,6 +8,7 @@ use super::files::Back;
 use super::frame::{Drag, MARGIN, icon_button, text, tip};
 use super::splits::{PARTS, Spot};
 use super::sidebar::SideRow;
+use super::places::Trouble;
 use super::*;
 use clio_catalog::{BAR, Place, ROOT, ShelfItem, is_bar, is_program, outside};
 
@@ -65,14 +66,9 @@ pub(super) struct Shelf {
     tab_from: Point<Pixels>,
     /// The edge that is dragged, where that began, and how wide the part left of it was.
     pub held: Option<(usize, Pixels, f32)>,
-    /// Programs outside of the project: whether they are there, and a number that changes with the file.
-    there: HashMap<String, Option<u64>>,
-    looked: Option<std::time::Instant>,
-    looking: bool,
 }
 
-/// Programs are looked for again after this long, while the shelf is on screen.
-const LOOK_AGAIN: Duration = Duration::from_secs(5);
+pub(super) const ONLY: &str = "プロジェクトの外から置けるのは、登録した外部フォルダの中のものと、アプリ（.exe）・ショートカット（.lnk）だけです";
 
 /// The path that everything else knows the thing by: the project's own folder has none.
 pub(super) fn real(path: &str) -> &str {
@@ -81,7 +77,7 @@ pub(super) fn real(path: &str) -> &str {
 
 impl Shelf {
     pub fn new(cx: &mut Context<Main>) -> Self {
-        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), long: Default::default(), low: false, fold: Fold::default(), moved: false, tab_to: None, tab_from: Point::default(), held: None, there: HashMap::new(), looked: None, looking: false }
+        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), long: Default::default(), low: false, fold: Fold::default(), moved: false, tab_to: None, tab_from: Point::default(), held: None }
     }
 
     pub fn see_window(&mut self, height: f32) {
@@ -188,13 +184,18 @@ impl Main {
 
     /// `at`: place in the tab; far off for the end.
     pub(super) fn add_to_shelf(&mut self, rels: &[String], tab: Option<u64>, at: usize, cx: &mut Context<Self>) {
+        let all = rels;
+        let rels: Vec<String> = all.iter().filter(|r| !outside(r) || is_program(r) || self.can_link(r)).cloned().collect();
+        if self.learn(&rels, cx, move |m, v, cx| m.add_to_shelf(&v, tab, at, cx)) {
+            return;
+        }
         let v: Vec<Place> = rels.iter().filter_map(|r| match r.as_str() {
             "" => Some(Place::at(ROOT)),
-            r if outside(r) => is_program(r).then(|| Place::at(r)),
-            r => self.entries.get(r).map(Place::of),
+            r if outside(r) && is_program(r) => Some(Place::at(r)),
+            r => self.entry(r).map(Place::of),
         }).collect();
         if v.is_empty() {
-            self.note = Some(if rels.iter().any(|r| outside(r)) { "プロジェクトの外から置けるのは、アプリ（.exe）とショートカット（.lnk）だけです" } else { "シェルフに置くフォルダやファイルを選んでください" }.into());
+            self.note = Some(if all.iter().any(|r| outside(r)) { ONLY } else { "シェルフに置くフォルダやファイルを選んでください" }.into());
             return cx.notify();
         }
         let tab = tab.or(self.shelf_for_new()).unwrap_or(0);
@@ -211,37 +212,6 @@ impl Main {
     /// What it is called on the shelf.
     pub(super) fn shelf_label(&self, i: &ShelfItem) -> String {
         if i.place.path == ROOT && i.name.is_none() { self.place_name("") } else { i.label().to_string() }
-    }
-
-    /// Whether something outside of the project is known to be gone.
-    pub(super) fn shelf_lost(&self, path: &str) -> bool {
-        self.shelf.there.get(path).is_some_and(|k| k.is_none())
-    }
-
-    /// Asks the disk now and then, away from the screen: a drive may sleep.
-    fn look_for_programs(&mut self, items: &[ShelfItem], cx: &mut Context<Self>) {
-        let v: Vec<String> = items.iter().map(|i| &i.place.path).filter(|p| outside(p)).cloned().collect();
-        let fresh = self.shelf.looked.is_some_and(|t| t.elapsed() < LOOK_AGAIN) && v.iter().all(|p| self.shelf.there.contains_key(p));
-        let Some(o) = self.open.as_ref().filter(|_| !v.is_empty() && !fresh && !self.shelf.looking) else { return };
-        self.shelf.looking = true;
-        let paths: Vec<_> = v.into_iter().map(|p| (o.project.abs(&p), p)).collect();
-        let job = cx.background_executor().spawn(async move {
-            paths.into_iter().map(|(at, p)| {
-                let time = std::fs::metadata(at).ok().map(|m| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as u64));
-                (p, time)
-            }).collect::<HashMap<_, _>>()
-        });
-        cx.spawn(async move |this, cx| {
-            let there = job.await;
-            let _ = this.update(cx, |m, cx| {
-                (m.shelf.looking, m.shelf.looked) = (false, Some(std::time::Instant::now()));
-                if m.shelf.there != there {
-                    m.shelf.there = there;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     pub(super) fn pick_apps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -359,7 +329,7 @@ impl Main {
 
     #[cfg(test)]
     pub(super) fn forget_programs(&mut self) {
-        self.shelf.looked = None;
+        self.outside.look_again();
     }
 
     #[cfg(test)]
@@ -583,7 +553,7 @@ impl Main {
     pub(super) fn pick_up_shelved(&mut self, tab: u64, path: String, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let Some(o) = &self.open else { return };
         // Even something lost can be put in order.
-        let paths = self.entries.get(&path).map(|e| o.project.abs(&e.rel)).into_iter().collect();
+        let paths = self.entry(&path).filter(|_| self.can_link(&path) && !(outside(&path) && is_program(&path))).map(|e| o.project.abs(&e.rel)).into_iter().collect();
         self.carry = Some(Carry { paths, at: e.position, outside: false, keys: (e.modifiers.control, e.modifiers.shift), shelf: Some((tab, path)), link: false });
         cx.notify();
     }
@@ -643,7 +613,7 @@ impl Main {
         self.tidy_splits();
         let (open, here) = (self.shelf_open(), self.shelf.focus.is_focused(window));
         let all: Vec<ShelfItem> = if open { (0..self.parts()).filter_map(|p| self.shelves.tab(self.shown_shelf(p)?)).flat_map(|t| t.items.clone()).collect() } else { vec![] };
-        self.look_for_programs(&all, cx);
+        self.look_for_links(all.into_iter().map(|i| i.place.path));
         let widths = self.part_widths(window);
         let mut row = div().flex_none().mx(s(MARGIN)).mt(s(MARGIN)).h(s(STRIP + if open { self.body_h() } else { 0.0 })).flex()
             .child(div().absolute().size_0().track_focus(&self.shelf.focus));
@@ -764,18 +734,20 @@ impl Main {
                         m.open_context(On::Shelf(tab), vec![p2.clone()], e.position, w, cx)
                     }));
             }
-            let e = self.entries.get(&path).cloned();
+            let e = self.entry(&path).cloned();
             let (root, away) = (path == ROOT, outside(&path));
-            let lost = if away { self.shelf_lost(&path) } else { self.loaded && e.is_none() && !root };
+            let trouble = self.trouble(&path);
+            let lost = if away { trouble.is_some() } else { self.loaded && e.is_none() && !root };
             let label = self.shelf_label(&it);
             let program = is_program(&path) && !lost && (away || e.as_ref().is_some_and(|e| e.kind != Kind::Dir && !e.online));
-            let key = e.as_ref().map(|e| e.key).or(self.shelf.there.get(&path).copied().flatten());
+            let key = e.as_ref().map(|e| e.key);
             let at = self.open.as_ref().map(|o| o.project.abs(real(&path)));
             let pic = match &e {
                 _ if root => icon("folder", 22.0, self.tint("")).into_any_element(),
                 // Windows has the icon once it is known that the program is there.
                 _ if program && key.is_some() => div().size(s(24.0)).flex_none().child(self.file_icon(&at.unwrap_or_default(), key.unwrap_or(0), true, f32::from(s(24.0)), scale)).into_any_element(),
-                _ if away => icon("file", 22.0, t.dim).into_any_element(),
+                _ if away && is_program(&path) => icon("file", 22.0, t.dim).into_any_element(),
+                Some(e) if e.kind == Kind::Dir && lost => icon("folder-line", 22.0, t.dim).into_any_element(),
                 Some(e) if e.kind == Kind::Dir => icon("folder", 22.0, self.tint(&path)).into_any_element(),
                 Some(e) => {
                     let e = e.clone();
@@ -783,21 +755,21 @@ impl Main {
                 }
                 None => icon(if it.place.is_file() { "file" } else { "folder" }, 22.0, t.dim).into_any_element(),
             };
-            let edge = if on && here { t.focus } else if lost { t.lost_edge } else if on { t.accent } else { t.item_edge };
+            let edge = if on && here { t.focus } else if lost && trouble != Some(Trouble::Loose) { t.lost_edge } else if on { t.accent } else { t.item_edge };
             let d = div().id(("shelved", i)).relative().flex_none().w(s(width_of(&path))).h(s(self.item_h())).flex().flex_col().items_center().justify_center().gap(s(3.0)).px(s(2.0)).rounded(s(t.r_button)).border_1().border_color(rgb(edge))
                 .bg(rgb(if on { t.selected } else { t.raised })).text_size(s(t.size_tiny)).line_height(s(14.0)).text_color(rgb(if lost && on { t.faint_on } else if lost { t.faint } else { t.text })).child(pic);
             if own && self.naming.as_ref() == Some(&row) {
                 return d.child(self.name_box().flex_none().w(s(60.0)).h(s(16.0)).px(px(1.0)));
             }
             let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(real(&path), self.prefs.full_paths || root));
-            let zone = e.filter(|e| e.kind == Kind::Dir && self.carry.as_ref().is_some_and(|c| c.shelf.is_none())).and_then(|_| self.zone(&path, cx));
+            let zone = e.filter(|e| e.kind == Kind::Dir && !lost && self.carry.as_ref().is_some_and(|c| c.shelf.is_none())).and_then(|_| self.zone(&path, cx));
             let (p1, p2, p3) = (path.clone(), path.clone(), real(&path).to_string());
             d.on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(p3), cx)).child(text(label).max_w(s(62.0)))
                 // Beside the middle it is put next to the folder, not into it.
                 .children(zone.map(|z| div().absolute().top_0().bottom_0().left(s(15.0)).right(s(15.0)).child(z)))
-                .when(lost, |d| d.child(div().absolute().top_0().right(s(3.0)).text_color(rgb(t.warn)).text_size(s(t.size_small)).child("⚠")))
+                .when(lost && trouble != Some(Trouble::Loose), |d| d.child(div().absolute().top_0().right(s(3.0)).text_color(rgb(if trouble == Some(Trouble::Away) { t.faint } else { t.warn })).text_size(s(t.size_small)).child("⚠")))
                 .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.hover))))
-                .tooltip(tip(if lost { format!("見つかりません: {full}") } else { format!("{full}　{}{}", if program { "ダブルクリックで起動" } else { "ダブルクリックで開く" }, self.rename_hint("表示名を変更")) }))
+                .tooltip(tip(if lost { format!("{}: {full}", trouble.map_or("見つかりません", Trouble::text)) } else { format!("{full}　{}{}", if program { "ダブルクリックで起動" } else { "ダブルクリックで開く" }, self.rename_hint("表示名を変更")) }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
                     if e.click_count == 2 {
@@ -860,7 +832,7 @@ impl Main {
     /// Pictures of files on the shelf.
     pub(super) fn shelf_files(&self) -> impl Iterator<Item = &Entry> {
         let parts = if self.shelf_open() { 0..self.parts() } else { 0..0 };
-        parts.filter_map(|p| self.shelves.tab(self.shown_shelf(p)?)).flat_map(|t| &t.items).filter_map(|i| self.entries.get(&i.place.path))
+        parts.filter_map(|p| self.shelves.tab(self.shown_shelf(p)?)).flat_map(|t| &t.items).filter_map(|i| self.entry(&i.place.path))
     }
 }
 
