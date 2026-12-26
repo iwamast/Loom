@@ -1534,6 +1534,16 @@ fn folders_remember_how_they_are_shown(cx: &mut TestAppContext) {
     // The other pane shows the same folder in its own way until it is opened again.
     u.keys("ctrl-shift-h ctrl-1");
     assert_eq!(u.main.read_with(u.cx, |m, _| [m.tabs.pane(0).p.view, m.tabs.pane(1).p.view]), [ViewMode::List, ViewMode::Tile]);
+    // The order too, with its direction, and only for this folder; the two panes each keep theirs.
+    let sorts = |u: &mut Ui| u.main.read_with(u.cx, |m, _| [0, 1].map(|i| (m.tabs.pane(i).p.sort, m.tabs.pane(i).p.descending)));
+    let old = sorts(&mut u)[0];
+    u.main.update(u.cx, |m, cx| m.sort_now(SortKey::Modified, true, cx));
+    assert_eq!(sorts(&mut u), [old, (SortKey::Modified, true)]);
+    u.go("B");
+    assert_eq!(sorts(&mut u)[1], (SortKey::Name, false));
+    u.go("A/x");
+    assert_eq!(sorts(&mut u)[1], (SortKey::Modified, true));
+    u.main.update(u.cx, |m, cx| m.sort_now(SortKey::Size, old.1, cx));
     // It goes along when a folder is renamed.
     u.keys("ctrl-shift-w");
     fs::rename(u.root.join("A"), u.root.join("Z")).unwrap();
