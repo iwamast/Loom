@@ -173,7 +173,8 @@ impl Main {
         let Some(of) = self.icons_dir().and_then(|d| source_of(icon, &d)) else { return plain };
         let n = shellicon::fitting(w * scale);
         match self.shell.get(of, n) {
-            Some(Some(i)) => div().size(px(w)).child(pane::sharp(i, n)),
+            // At the bottom, as the folder itself: its name follows right below.
+            Some(Some(i)) => div().size(px(w)).flex().flex_col().justify_end().child(div().w_full().h(px(n as f32 / scale)).child(pane::sharp(i, n))),
             Some(None) => plain,
             None => div().size(px(w)),
         }
@@ -301,7 +302,7 @@ impl Main {
     }
 
     fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(icons) = self.icons_dir() else { return };
+        let (Some(icons), Some(what)) = (self.icons_dir(), self.picker.as_ref().map(|p| p.what.clone())) else { return };
         let (hwnd, svg) = (self.hwnd, cx.svg_renderer());
         let job = cx.background_executor().spawn(async move {
             let f = win::pick_files(hwnd, "フォルダのアイコンにする画像を選ぶ", Some(("画像", "*.png;*.ico;*.svg;*.jpg;*.jpeg"))).into_iter().next()?;
@@ -310,7 +311,9 @@ impl Main {
         cx.spawn_in(window, async move |this, cx| {
             let Some(r) = job.await else { return };
             let _ = this.update_in(cx, |m, w, cx| match r {
-                Ok(i) => m.choose_icon(Some(&i), w, cx),
+                // A large one takes a while. The panel may be gone by now, or be there for another folder.
+                Ok(i) if m.picker.as_ref().is_some_and(|p| p.what == what) => m.choose_icon(Some(&i), w, cx),
+                Ok(_) => {}
                 Err(e) => {
                     m.error = Some(format!("画像を読めません: {e:#}"));
                     cx.notify();
@@ -523,8 +526,14 @@ impl Main {
             let w = f32::from(s(if icon.as_ref().is_some_and(|i| sign_of(i).is_none()) { 32.0 } else { 36.0 }));
             let art = self.folder_art(Some(color), icon.as_deref(), w, scale);
             let on = icon == now;
+            // There is nothing to see in some of those of Windows.
+            if let Some(of) = icon.as_deref().filter(|i| i.starts_with("dll:")).and_then(|i| source_of(i, Path::new(""))) {
+                if matches!(self.shell.get(of, shellicon::fitting(w * scale)), Some(None)) {
+                    return div().w(relative(1.0 / IN_ROW as f32)).h(s(CELL_H - 2.0)).into_any_element();
+                }
+            }
             way(div().id(("icon", first + i)).w(relative(1.0 / IN_ROW as f32)).h(s(CELL_H - 2.0)).flex().items_center().justify_center().rounded(s(t.r_band)).border_1().border_color(if on { rgb(t.accent) } else { rgba(0) }).cursor_pointer().when(on, |d| d.bg(rgb(t.selected))).hover(|x| x.bg(rgb(t.hover))).child(art))
-                .tooltip(tip(name)).on_click(cx.listener(move |m, _, w, cx| m.choose_icon(icon.as_deref(), w, cx)))
+                .tooltip(tip(name)).on_click(cx.listener(move |m, _, w, cx| m.choose_icon(icon.as_deref(), w, cx))).into_any_element()
         }).collect::<Vec<_>>().into_iter();
         rows.map(|_| div().w_full().h(s(CELL_H)).flex().children(cells.by_ref().take(IN_ROW))).collect()
     }

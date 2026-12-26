@@ -119,7 +119,8 @@ fn from_stock(dll: &str, i: i32, px: u32) -> Option<image::RgbaImage> {
         for b in [info.hbmColor, info.hbmMask] {
             let _ = DeleteObject(b.into());
         }
-        out
+        // Windows has some that show nothing at all. A folder must not vanish behind one.
+        out.filter(|i| i.pixels().any(|p| p.0[3] > 0))
     }
 }
 
@@ -223,6 +224,8 @@ mod tests {
         assert!(all.len() > 100 && all.iter().any(|i| i == "dll:shell32.dll,3"), "{}", all.len());
         let folder = make(&(Of::Stock("shell32.dll", 3), 48)).unwrap();
         assert!(folder.dimensions() == (48, 48) && folder.get_pixel(0, 0).0[3] == 0 && folder.get_pixel(24, 28).0[3] == 255);
+        // The first one of this file is empty.
+        assert!(make(&(Of::Stock("imageres.dll", 0), 48)).is_none() && make(&(Of::Stock("imageres.dll", 2), 48)).is_some());
         assert!(make(&(Of::Stock("shell32.dll", 99999), 48)).is_none() && make(&(Of::Image("none.png".into()), 48)).is_none());
     }
 
