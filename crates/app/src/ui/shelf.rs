@@ -88,6 +88,11 @@ impl Shelf {
         self.low = height < LOW;
     }
 
+    /// Of the window.
+    pub fn height(&self) -> f32 {
+        self.fold.height
+    }
+
     /// The parts are others now.
     pub fn reset_scroll(&mut self) {
         (self.scroll, self.tab_scroll, self.long) = Default::default();

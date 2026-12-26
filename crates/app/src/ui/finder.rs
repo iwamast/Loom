@@ -436,10 +436,17 @@ impl Main {
                     m.open_context(On::Chip, vec![id.to_string()], e.position, w, cx)
                 }))
         }).collect();
-        let gap = (!mine.is_empty() && !kinds.is_empty()).then(|| div().flex_none().w(px(1.0)).h(s(16.0)).bg(rgb(t.raised_edge)));
+        let bar = || div().flex_none().w(px(1.0)).h(s(16.0)).bg(rgb(t.raised_edge));
+        let gap = (!mine.is_empty() && !kinds.is_empty()).then(bar);
         let make = div().id("make").flex_none().h(s(24.0)).px(s(8.0)).flex().items_center().rounded(s(3.0)).border_1().border_dashed().border_color(rgb(t.popup_edge)).quiet(t.dim).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.raised)).text_color(rgb(t.dim_on)))
             .tooltip(tip("条件を組み合わせて、自分のフィルタを作る")).child("＋ 作成").on_click(cx.listener(|m, _, w, cx| m.open_form(0, w, cx)));
         let idle = v.searching();
+        // With little height some lines have to be scrolled to, or no file would be seen.
+        let rows = match self.shelf.height() {
+            h if h < 420.0 => 1.0,
+            h if h < 600.0 => 2.0,
+            _ => 4.0,
+        };
         let keep = v.narrowed().then(|| icon_button("save-rule", "auto", if idle { "いまの検索を「条件のコレクション」として保存" } else { "いまのフィルタを「条件のコレクション」として保存" }, false).on_click(cx.listener(|m, _, w, cx| m.save_rule(w, cx))));
         let coll = places::coll_of(&v.p.folder).is_some();
         let below = (!coll).then(|| {
@@ -459,9 +466,11 @@ impl Main {
             .child(make)
             .child(
                 div().flex_1().min_w_0().relative().flex().items_center().gap(s(6.0))
-                    .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap(s(4.0)).when(idle, |d| d.opacity(0.35)).children(below).children(none).children(kinds).children(gap).children(mine))
-                    .when(idle, |d| d.child(div().flex_none().quiet(t.dim).child("検索中は効きません")).child(
-                        div().id("idle").absolute().size_full().occlude().tooltip(tip("検索をやめると、このフィルタに戻ります")),
+                    .child(div().id("chips").max_h(s(rows * 28.0 - 4.0)).overflow_y_scroll().flex_1().min_w_0().flex().flex_wrap().items_center().gap(s(4.0)).when(idle, |d| d.opacity(0.35)).children(below.map(|b| div().flex().items_center().gap(s(6.0)).mr(s(2.0)).child(b).child(bar()))).children(none).children(kinds).children(gap).children(mine))
+                    .when(idle, |d| d.child(
+                        // On top of them, so that the row keeps its height.
+                        div().id("idle").absolute().size_full().occlude().flex().items_center().justify_center().tooltip(tip("検索をやめると、このフィルタに戻ります"))
+                            .child(div().px(s(10.0)).py(s(2.0)).rounded(s(3.0)).bg(rgb(t.side)).text_color(rgb(t.text)).child("検索中は効きません")),
                     )),
             )
             .children(clear.filter(|_| !idle))
