@@ -64,6 +64,10 @@ impl Main {
                 before = "";
                 continue;
             }
+            // No room for all of them: this one is in the menu of the tab, too.
+            if id == "apart" && width < 240.0 {
+                continue;
+            }
             let Some(e) = self.tool(id, p, short, cx) else { continue };
             // Splitting is something else than what comes before it.
             let gap = id.starts_with("split") && !before.is_empty() && !before.starts_with("split");
