@@ -486,11 +486,13 @@ pub struct Layout {
     pub hidden: Vec<String>,
     pub shelf_open: bool,
     pub window: Option<SavedWindow>,
+    /// The window of a model.
+    pub model: Option<SavedWindow>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None }
+        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None, model: None }
     }
 }
 
@@ -505,7 +507,8 @@ impl Layout {
         let d = Self::default();
         l.side = if l.side.is_finite() { l.side.clamp(160.0, 360.0) } else { d.side };
         l.details = if l.details.is_finite() { l.details.clamp(240.0, 520.0) } else { d.details };
-        l.window = l.window.filter(|w| [w.x, w.y, w.width, w.height].iter().all(|v| v.is_finite()) && w.width >= 300.0 && w.height >= 200.0);
+        let sane = |w: &SavedWindow| [w.x, w.y, w.width, w.height].iter().all(|v| v.is_finite()) && w.width >= 300.0 && w.height >= 200.0;
+        (l.window, l.model) = (l.window.filter(sane), l.model.filter(sane));
         l
     }
 

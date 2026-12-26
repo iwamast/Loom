@@ -485,6 +485,7 @@ impl Main {
         self.build_tree();
         self.settle(window, cx);
         self.sync_quick(cx);
+        self.sync_models(cx);
         cx.notify();
     }
 

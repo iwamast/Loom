@@ -72,6 +72,12 @@ pub(super) fn text(t: impl Into<SharedString>) -> Div {
     div().truncate().child(t.into())
 }
 
+/// To minimize, maximize or close.
+pub(super) fn window_button(name: &'static str, area: WindowControlArea, hover: u32) -> Stateful<Div> {
+    div().id(name).flex_none().w(s(44.0)).h_full().flex().items_center().justify_center().occlude().window_control_area(area)
+        .hover(move |x| x.bg(rgb(hover))).child(icon(name, 14.0, th().text))
+}
+
 pub(super) fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     let t = th();
     div()
@@ -295,10 +301,6 @@ impl Main {
 
     fn title_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = th();
-        let control = |name: &'static str, area, hover: u32| {
-            div().id(name).w(s(44.0)).h_full().flex().items_center().justify_center().occlude().window_control_area(area)
-                .hover(move |x| x.bg(rgb(hover))).child(icon(name, 14.0, t.text))
-        };
         let max = if window.is_maximized() { "restore" } else { "maximize" };
         let name = self.open.as_ref().map_or("プロジェクトなし".to_string(), |o| o.project.name.clone());
         let project = div().relative().flex_none().occlude()
@@ -322,9 +324,9 @@ impl Main {
             .children((f32::from(window.viewport_size().width) / t.scale >= LABEL_FROM).then(|| div().flex_none().pr(s(8.0)).text_size(s(t.size_list)).quiet(t.dim).child("プロジェクト")))
             .child(project)
             .child(div().w(s(8.0)).flex_none())
-            .child(control("minimize", WindowControlArea::Min, t.hover))
-            .child(control(max, WindowControlArea::Max, t.hover))
-            .child(control("close", WindowControlArea::Close, t.close))
+            .child(window_button("minimize", WindowControlArea::Min, t.hover))
+            .child(window_button(max, WindowControlArea::Max, t.hover))
+            .child(window_button("close", WindowControlArea::Close, t.close))
     }
 
     fn project_menu(&self, cx: &mut Context<Self>) -> Option<Div> {

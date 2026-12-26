@@ -32,6 +32,20 @@ pub fn log(msg: impl FnOnce() -> String) {
     }
 }
 
+/// A remembered place counts only while a screen still shows the title bar there. Or else in the middle, this large.
+pub fn place(old: Option<clio_catalog::SavedWindow>, new: (f32, f32), cx: &App) -> WindowBounds {
+    let old = old.map(|w| (Bounds::new(point(px(w.x), px(w.y)), size(px(w.width), px(w.height))), w.maximized));
+    let seen = |b: &Bounds<Pixels>| {
+        let bar = Bounds::new(b.origin + point(px(80.0), px(10.0)), size((b.size.width - px(260.0)).max(px(1.0)), px(20.0)));
+        cx.displays().iter().any(|d| d.bounds().intersects(&bar))
+    };
+    match old.filter(|(b, _)| seen(b)) {
+        Some((b, true)) => WindowBounds::Maximized(b),
+        Some((b, false)) => WindowBounds::Windowed(b),
+        None => WindowBounds::Windowed(Bounds::centered(None, size(px(new.0), px(new.1)), cx)),
+    }
+}
+
 fn main() {
     log(|| "main".into());
     let arg = std::env::args_os().nth(1).map(PathBuf::from);
@@ -39,17 +53,7 @@ fn main() {
         let settings = settings::Settings::load();
         theme::init(&settings.0.look, cx);
         let layout = clio_catalog::Layout::load();
-        // A remembered place counts only while a screen still shows the title bar there.
-        let old = layout.window.map(|w| (Bounds::new(point(px(w.x), px(w.y)), size(px(w.width), px(w.height))), w.maximized));
-        let seen = |b: &Bounds<Pixels>| {
-            let bar = Bounds::new(b.origin + point(px(80.0), px(10.0)), size((b.size.width - px(260.0)).max(px(1.0)), px(20.0)));
-            cx.displays().iter().any(|d| d.bounds().intersects(&bar))
-        };
-        let bounds = match old.filter(|(b, _)| seen(b)) {
-            Some((b, true)) => WindowBounds::Maximized(b),
-            Some((b, false)) => WindowBounds::Windowed(b),
-            None => WindowBounds::Windowed(Bounds::centered(None, size(px(1440.0), px(900.0)), cx)),
-        };
+        let bounds = place(layout.window, (1440.0, 900.0), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(bounds),
