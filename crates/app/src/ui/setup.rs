@@ -258,6 +258,27 @@ impl Main {
         cx.notify();
     }
 
+    /// Takes over what was changed in another window, before anything is changed in this one.
+    pub(super) fn take_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Not in the middle of something that goes by places in the old lists.
+        if self.homeless.is_some() || self.moving || self.arranging || self.context.is_some() {
+            return;
+        }
+        if let Some(m) = self.menu_set.news() {
+            self.menu_set = m;
+            if let Some(x) = &mut self.setup {
+                x.menus.forget();
+            }
+            cx.notify();
+        }
+        if let Some(s) = self.set.news() {
+            self.set = s;
+            filter::use_exts(&self.set.kinds);
+            self.look_changed(window, cx);
+            self.name_keys(cx);
+        }
+    }
+
     /// Texts that name a key and do not change otherwise.
     pub(super) fn name_keys(&mut self, cx: &mut Context<Self>) {
         let hint = self.set.keys.hint("タグを追加", "tag");

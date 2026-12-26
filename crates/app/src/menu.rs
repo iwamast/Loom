@@ -1,5 +1,5 @@
 //! What the context menus hold, and starting other programs from them. Only data, nothing about drawing.
-use clio_catalog::{Kind, config_dir, load_config, save_config};
+use clio_catalog::{Base, Kind, config_dir, load_config, save_config};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -317,6 +317,8 @@ pub struct Menu {
     /// For things on the shelf. The user does not put it in order.
     pub shelf: Vec<String>,
     pub tools: Vec<Tool>,
+    #[serde(skip)]
+    base: Base,
 }
 
 /// Up to version 4 there was one menu for files and folders, and one for the empty area.
@@ -405,13 +407,13 @@ impl From<Old> for Menu {
     fn from(o: Old) -> Self {
         let o = o.renewed();
         let scenes = Scene::ALL.into_iter().map(|s| (s.key().to_string(), o.set(s))).collect();
-        Self { version: VERSION, scenes, shelf: o.items, tools: o.tools }
+        Self { version: VERSION, scenes, shelf: o.items, tools: o.tools, base: Base::default() }
     }
 }
 
 impl Default for Menu {
     fn default() -> Self {
-        Self { version: VERSION, scenes: Scene::ALL.into_iter().map(|s| (s.key().to_string(), Set::first(s))).collect(), shelf: words(SHELF), tools: vec![] }
+        Self { version: VERSION, scenes: Scene::ALL.into_iter().map(|s| (s.key().to_string(), Set::first(s))).collect(), shelf: words(SHELF), tools: vec![], base: Base::default() }
     }
 }
 
@@ -431,15 +433,14 @@ impl Menu {
         let why = |e| Some(format!("右クリックメニューの設定を読めないため、初期状態で表示します: {e:#}"));
         match load_config::<Self>(FILE) {
             Ok(Some(mut m)) => {
-                for s in Scene::ALL {
-                    m.scenes.entry(s.key().into()).or_insert_with(|| Set::first(s));
-                }
+                m.base = Base::of(&m);
+                m.fill();
                 return (m, None);
             }
             Ok(None) => {}
             Err(e) => return (Self::default(), why(e)),
         }
-        let m = match load_config::<Old>(OLD_FILE) {
+        let mut m = match load_config::<Old>(OLD_FILE) {
             Ok(Some(o)) => o.into(),
             // Who has used an older version had these two in the menu without a file that says so.
             Ok(None) if config_dir().is_ok_and(|d| d.join("layout.json").is_file()) => {
@@ -457,8 +458,25 @@ impl Menu {
         (m, r.err().map(|e| format!("右クリックメニューの設定を保存できません: {e:#}")))
     }
 
-    pub fn save(&self) -> anyhow::Result<()> {
-        save_config(FILE, self)
+    /// Only what was changed here; what another window has changed since is taken over.
+    pub fn save(&mut self) -> anyhow::Result<()> {
+        let mut base = std::mem::take(&mut self.base);
+        let r = save_config(FILE, self, &mut base);
+        self.base = base;
+        self.fill();
+        r
+    }
+
+    /// A file of another version may lack some.
+    fn fill(&mut self) {
+        for s in Scene::ALL {
+            self.scenes.entry(s.key().into()).or_insert_with(|| Set::first(s));
+        }
+    }
+
+    /// What another window has made of it.
+    pub fn news(&self) -> Option<Self> {
+        self.base.is_old::<Self>(FILE).then(Self::load).and_then(|(m, e)| e.is_none().then_some(m))
     }
 
     pub fn set(&self, s: Scene) -> &Set {

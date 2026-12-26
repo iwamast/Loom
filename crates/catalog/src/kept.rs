@@ -1,7 +1,7 @@
 //! Lists the user puts together by hand: shelf, collections, colours and filters of folders,
 //! folders outside of the project, and own filters. Each is one small file that cannot be made again.
 use crate::marks::{Done, Print, Stamp, Trail, below, print, stamp};
-use crate::project::{SortKey, ViewMode, outside, read_json, write_json};
+use crate::project::{SortKey, ViewMode, outside, lock, read_json, write_json};
 use crate::Entry;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -134,6 +134,7 @@ impl<D: Kept> Store<D> {
         if let Some(l) = &self.locked {
             bail!("{l}");
         }
+        let _lock = lock(&self.file)?;
         if stamp(&self.file) != self.stamp {
             self.reload()?;
         }

@@ -41,6 +41,7 @@ fn put(p: &Path, s: &str) {
 }
 
 fn ui<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> Ui<'a> {
+    // For threads other than this one, so that nothing ever gets to the user's own data.
     static DATA: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     DATA.get_or_init(|| {
         let d = tempfile::Builder::new().prefix("clio-ui-data-").tempdir().unwrap();
@@ -49,6 +50,8 @@ fn ui<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> Ui<'a> {
     });
     cx.executor().allow_parking();
     let dir = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+    // Each test has settings of its own: they run side by side.
+    clio_catalog::use_data_dir(&dir.path().join("Data"));
     let root = PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\")).join("Proj");
     for (i, f) in files.iter().enumerate() {
         put(&root.join(f), &format!("{i}"));
@@ -2837,6 +2840,46 @@ fn entries_of_windows(cx: &mut TestAppContext) {
     }
     // What the stand-in was asked for.
     assert!(u.main.update(u.cx, |m, _| m.error.take()).unwrap().contains(r#"Find("git_shell", ["Git"])"#));
+}
+
+#[gpui::test]
+fn settings_of_two_windows(cx: &mut TestAppContext) {
+    use crate::menu::{Menu, Scene};
+    use crate::settings::Settings;
+    let u = ui(cx, &["a.txt"]);
+    let mine = clio_catalog::config_dir().unwrap();
+    assert!(mine.starts_with(u.dir.path()));
+    let gone = |m: &Menu, s: Scene, id: &str| m.hidden(s).contains(&id.to_string());
+    // As at the start of the app.
+    u.main.update(u.cx, |m, _| m.set = Settings::load().0);
+    // The other one changes something else, and this one has not seen it yet.
+    let (mut menu, mut set) = (Menu::load().0, Settings::load().0);
+    menu.set_mut(Scene::File).drop_all("zip");
+    menu.save().unwrap();
+    set.tree_order = !set.tree_order;
+    set.save().unwrap();
+    u.main.update(u.cx, |m, cx| {
+        m.menu_changed(|m| m.set_mut(Scene::Folder).drop_all("color"), cx);
+        m.set.hidden = true;
+        m.save_set(cx);
+        assert!(m.error.is_none());
+        assert_eq!(m.set.tree_order, set.tree_order);
+    });
+    let (now, all) = (Menu::load().0, Settings::load().0);
+    assert!(gone(&now, Scene::File, "zip") && gone(&now, Scene::Folder, "color") && !gone(&now, Scene::Folder, "zip"));
+    assert!(all.hidden && all.tree_order == set.tree_order);
+    // The same list: seen as soon as one turns to this window.
+    let mut menu = now;
+    menu.set_mut(Scene::File).drop_all("copy-path");
+    menu.save().unwrap();
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.take_settings(w, cx);
+        m.menu_changed(|m| m.set_mut(Scene::File).drop_all("reveal"), cx);
+    });
+    let now = Menu::load().0;
+    assert!(["zip", "copy-path", "reveal"].iter().all(|x| gone(&now, Scene::File, x)));
+    // Nothing is left beside the files.
+    assert!(fs::read_dir(mine).unwrap().flatten().all(|e| { let n = e.file_name(); let n = n.to_string_lossy(); !n.ends_with(".tmp") && !n.ends_with(".lock") }));
 }
 
 #[gpui::test]

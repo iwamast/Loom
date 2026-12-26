@@ -1,5 +1,5 @@
 //! Tags and favourites: the only data here that cannot be made again, so it is written with care.
-use crate::project::{outside, read_json, write_json};
+use crate::project::{outside, lock, read_json, write_json};
 use crate::{Entry, Kind, Project};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -205,6 +205,7 @@ impl Marks {
         if let Some(l) = &self.locked {
             bail!("{l}");
         }
+        let _lock = lock(&self.file)?;
         // Another window may have written in the meantime.
         if stamp(&self.file) != self.stamp {
             self.reload()?;

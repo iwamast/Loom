@@ -440,7 +440,10 @@ impl Main {
         })
         .detach();
         // Not every drive tells about changes.
-        cx.observe_window_activation(window, |m, w, _| {
+        cx.observe_window_activation(window, |m, w, cx| {
+            if w.is_window_active() {
+                m.take_settings(w, cx);
+            }
             if let (true, Some(o)) = (w.is_window_active(), &m.open) {
                 m.outside.retry(|r| o.project.abs(r));
             }
