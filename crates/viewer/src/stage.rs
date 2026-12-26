@@ -12,7 +12,7 @@ use std::ops::Range;
 use wgpu::util::DeviceExt;
 
 const CLAY: [f32; 3] = [0.62, 0.60, 0.57];
-const PERSON: [f32; 3] = [0.24, 0.33, 0.42];
+const PERSON: [f32; 3] = [0.30, 0.31, 0.32];
 /// X, Y and Z.
 const AXES: [[f32; 3]; 3] = [[0.78, 0.27, 0.29], [0.42, 0.68, 0.27], [0.27, 0.47, 0.86]];
 const LETTERS: &str = "0123456789.-";
@@ -62,7 +62,7 @@ impl GpuModel {
 
     /// Where the person stands: beside the model, on the height of its lowest point.
     pub fn person(&self, view: View) -> Vec3 {
-        let (c, gap) = (self.center(), self.radius().clamp(0.4, 4.0) * 0.25 + man::HALF);
+        let (c, gap) = (self.center(), self.radius().clamp(0.4, 4.0) * 0.25 + *man::HALF);
         // Seen from the side, beside it is somewhere else.
         if view == View::Side { Vec3::new(c.x, self.min.y, self.max.z + gap) } else { Vec3::new(self.max.x + gap, self.min.y, c.z) }
     }
