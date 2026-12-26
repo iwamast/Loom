@@ -40,6 +40,8 @@ pub(super) enum Page {
     Signs,
     /// The icons that come with Windows.
     Windows,
+    /// Those in a program that the user chose.
+    Inside,
 }
 
 pub(super) struct Picker {
@@ -59,6 +61,7 @@ pub(super) struct Picker {
     pub rgb: u32,
     start: u32,
     stock: Vec<String>,
+    inside: Vec<String>,
 }
 
 fn rgb_of([h, s, v]: [f32; 3]) -> u32 {
@@ -104,13 +107,15 @@ pub(super) fn source_of(icon: &str, icons: &Path) -> Option<Of> {
     if let Some(name) = icon.strip_prefix("image:") {
         return (!name.contains(['/', '\\', ':'])).then(|| Of::Image(icons.join(name)));
     }
+    if let Some((file, n)) = icon.strip_prefix("file:").and_then(|i| i.rsplit_once(',')) {
+        return Some(Of::Inside(file.into(), n.parse().ok()?));
+    }
     let (dll, n) = icon.strip_prefix("dll:")?.rsplit_once(',')?;
     Some(Of::Stock(shellicon::STOCK.into_iter().find(|s| *s == dll)?, n.parse().ok()?))
 }
 
 /// Makes a small copy of a picture, which stays when the picture itself is moved or deleted. The text that names it.
 fn take_image(from: &Path, icons: &Path, svg: &SvgRenderer) -> anyhow::Result<String> {
-    use std::hash::{DefaultHasher, Hash, Hasher};
     let bytes = std::fs::read(from)?;
     let small = if from.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
         let side = DevicePixels(LARGEST as i32);
@@ -123,12 +128,33 @@ fn take_image(from: &Path, icons: &Path, svg: &SvgRenderer) -> anyhow::Result<St
         image::load_from_memory(&bytes)?
     };
     let small = if small.width().max(small.height()) > LARGEST { small.resize(LARGEST, LARGEST, image::imageops::FilterType::Lanczos3) } else { small };
+    keep_image(&small.to_rgba8(), icons)
+}
+
+/// The name of an icon in a program is good for showing it. What is kept is a picture, as programs come and go.
+fn take_icon(icon: &str, icons: &Path) -> anyhow::Result<String> {
+    let made = match source_of(icon, icons) {
+        Some(Of::Inside(file, i)) => shellicon::take_from(&file, i),
+        _ => None,
+    };
+    keep_image(&made.ok_or_else(|| anyhow::anyhow!("アイコンを取り出せません"))?, icons)
+}
+
+fn keep_image(i: &image::RgbaImage, icons: &Path) -> anyhow::Result<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
     let mut h = DefaultHasher::new();
-    bytes.hash(&mut h);
+    (i.dimensions(), i.as_raw()).hash(&mut h);
     let name = format!("{:016x}.png", h.finish());
     std::fs::create_dir_all(icons)?;
-    small.to_rgba8().save(icons.join(&name))?;
+    i.save(icons.join(&name))?;
     Ok(format!("image:{name}"))
+}
+
+/// Those to choose from. The only one is taken at once.
+fn icons_in(file: &Path, icons: &Path) -> anyhow::Result<Vec<String>> {
+    let v: Vec<_> = (0..shellicon::count_in(file)).map(|i| format!("file:{},{i}", file.display())).collect();
+    anyhow::ensure!(!v.is_empty(), "このファイルにはアイコンが入っていません");
+    if v.len() == 1 { Ok(vec![take_icon(&v[0], icons)?]) } else { Ok(v) }
 }
 
 /// All hues around, white in the middle.
@@ -197,7 +223,7 @@ impl Main {
             cx.subscribe_in(&i, window, |m, i, _: &input::Changed, w, cx| if i.read(cx).focus.is_focused(w) { m.typed_color(w, cx) }).detach();
             i
         });
-        let p = Picker { what, at, page: Page::Color, root: cx.focus_handle(), ways: [way(0, cx), way(0, cx)], places: Default::default(), grab: None, inputs, hsv: hsv_of(start, 0.0), rgb: start, start, stock: vec![] };
+        let p = Picker { what, at, page: Page::Color, root: cx.focus_handle(), ways: [way(0, cx), way(0, cx)], places: Default::default(), grab: None, inputs, hsv: hsv_of(start, 0.0), rgb: start, start, stock: vec![], inside: vec![] };
         window.focus(&p.ways[0], cx);
         self.picker = Some(p);
         self.fill_picker(window, cx);
@@ -295,7 +321,14 @@ impl Main {
     fn choose_icon(&mut self, icon: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.picker else { return };
         let (For::Folders(dirs), changed, c) = (p.what.clone(), p.rgb != p.start, p.rgb) else { return };
-        let r = self.folders.edit(|f| f.set_icon(&dirs, icon));
+        let taken = match icon.filter(|i| i.starts_with("file:")).zip(self.icons_dir()).map(|(i, d)| take_icon(i, &d)).transpose() {
+            Ok(t) => t,
+            Err(e) => {
+                self.error = Some(format!("アイコンにできません: {e:#}"));
+                return cx.notify();
+            }
+        };
+        let r = self.folders.edit(|f| f.set_icon(&dirs, taken.as_deref().or(icon)));
         self.kept(r, cx);
         if changed { self.choose_color(Some(c), true, window, cx) } else { self.close_picker(window, cx) }
     }
@@ -304,15 +337,22 @@ impl Main {
         let Some(icons) = self.icons_dir() else { return };
         let (hwnd, svg) = (self.hwnd, cx.svg_renderer());
         let job = cx.background_executor().spawn(async move {
-            let f = win::pick_files(hwnd, "フォルダのアイコンにする画像を選ぶ", Some(("画像", "*.png;*.ico;*.svg;*.jpg;*.jpeg"))).into_iter().next()?;
-            Some(take_image(&f, &icons, &svg))
+            let f = win::pick_files(hwnd, "フォルダのアイコンにする画像やアプリを選ぶ", Some(("画像・アプリ・dll", "*.png;*.ico;*.svg;*.jpg;*.jpeg;*.exe;*.dll;*.icl"))).into_iter().next()?;
+            let program = f.extension().is_some_and(|e| ["exe", "dll", "icl"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+            Some(if program { icons_in(&f, &icons) } else { take_image(&f, &icons, &svg).map(|i| vec![i]) })
         });
         cx.spawn_in(window, async move |this, cx| {
             let Some(r) = job.await else { return };
             let _ = this.update_in(cx, |m, w, cx| match r {
-                Ok(i) => m.choose_icon(Some(&i), w, cx),
+                Ok(v) if v.len() == 1 => m.choose_icon(Some(&v[0]), w, cx),
+                Ok(v) => {
+                    if let Some(p) = &mut m.picker {
+                        (p.page, p.inside) = (Page::Inside, v);
+                    }
+                    cx.notify();
+                }
                 Err(e) => {
-                    m.error = Some(format!("画像を読めません: {e:#}"));
+                    m.error = Some(format!("アイコンにできません: {e:#}"));
                     cx.notify();
                 }
             });
@@ -493,15 +533,19 @@ impl Main {
     }
 
     fn picker_icons(&self, p: &Picker, cx: &mut Context<Self>) -> Div {
-        let windows = p.page == Page::Windows;
-        let n = if windows { p.stock.len() } else { SIGNS.len() + 1 };
-        let list = uniform_list(if windows { "icons-windows" } else { "icons-signs" }, n.div_ceil(IN_ROW), cx.processor(|m, r, w, cx| m.icon_rows(r, w, cx))).size_full();
+        let signs = p.page == Page::Signs;
+        let (id, n) = match p.page {
+            Page::Windows => ("list-windows", p.stock.len()),
+            Page::Inside => ("list-inside", p.inside.len()),
+            _ => ("list-signs", SIGNS.len() + 1),
+        };
+        let list = uniform_list(id, n.div_ceil(IN_ROW), cx.processor(|m, r, w, cx| m.icon_rows(r, w, cx))).size_full();
         let wide = |id: &'static str, name: &'static str| plain(id, name).flex_1().justify_center();
         div().flex().flex_col().gap(s(8.0))
             .child(div().h(s(CELL_H * 6.0)).child(list))
             .child(div().flex().gap(s(6.0))
-                .child(wide("icon-image", "画像を選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_image(w, cx))))
-                .child(if windows {
+                .child(wide("icon-image", "画像・exe を選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_image(w, cx))))
+                .child(if !signs {
                     wide("icon-signs", "線のアイコン").on_click(cx.listener(|m, _, _, cx| m.turn_picker(Page::Signs, cx)))
                 } else {
                     wide("icon-windows", "Windows のアイコン").on_click(cx.listener(|m, _, _, cx| m.turn_picker(Page::Windows, cx)))
@@ -513,8 +557,9 @@ impl Main {
         let Some(p) = &self.picker else { return vec![] };
         let For::Folders(dirs) = &p.what else { return vec![] };
         let (color, now) = (p.rgb, self.folders.icon(&dirs[0]).map(str::to_string));
-        let cells: Vec<(Option<String>, SharedString)> = if p.page == Page::Windows {
-            p.stock.iter().skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).map(|i| (Some(i.clone()), i.trim_start_matches("dll:").to_string().into())).collect()
+        let cells: Vec<(Option<String>, SharedString)> = if p.page != Page::Signs {
+            let all = if p.page == Page::Windows { &p.stock } else { &p.inside };
+            all.iter().skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).map(|i| (Some(i.clone()), i.split_once(':').map_or("", |i| i.1).rsplit(['\\', '/']).next().unwrap_or("").to_string().into())).collect()
         } else {
             [(None, "アイコンなし".into())].into_iter().chain(SIGNS.iter().map(|(c, name)| (Some(format!("glyph:{c:X}")), (*name).into()))).skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).collect()
         };
@@ -553,6 +598,7 @@ mod tests {
         assert_eq!((sign_of("glyph:E80F"), sign_of("dll:shell32.dll,3"), sign_of("glyph:x")), (Some('\u{e80f}'), None, None));
         assert_eq!(source_of("dll:shell32.dll,3", d), Some(Of::Stock("shell32.dll", 3)));
         assert_eq!(source_of("image:a.png", d), Some(Of::Image(d.join("a.png"))));
+        assert_eq!(source_of(r"file:C:\a, b\x.exe,2", d), Some(Of::Inside(r"C:\a, b\x.exe".into(), 2)));
         assert!(["dll:C:/evil.dll,3", "dll:shell32.dll", "image:../a.png", "other"].iter().all(|i| source_of(i, d).is_none()));
     }
 
@@ -568,6 +614,12 @@ mod tests {
             let i = image::open(d.path().join("icons").join(name.strip_prefix("image:").unwrap())).unwrap().to_rgba8();
             assert_eq!((i.dimensions(), i.get_pixel(60, 60).0), (want, [200, 10, 20, 255]));
         }
+        // Programs: a list to choose from, or the only one at once.
+        let root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let many = icons_in(&root.join("System32").join("shell32.dll"), d.path()).unwrap();
+        let kept = take_icon(&many[3], d.path()).unwrap();
+        assert!(many.len() > 100 && d.path().join(kept.strip_prefix("image:").unwrap()).exists());
+        assert!(icons_in(&png, d.path()).is_err());
         std::fs::write(&png, "no picture").unwrap();
         assert!(take_image(&png, d.path(), &svg).is_err());
     }
