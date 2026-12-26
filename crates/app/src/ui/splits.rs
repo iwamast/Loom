@@ -230,6 +230,7 @@ impl Main {
         let v = &mut self.prefs.shelves[p].open;
         if let Some(i) = v.iter().position(|t| *t == tab) {
             shift(v, i, to);
+            self.slides.turn();
         }
         cx.notify();
     }

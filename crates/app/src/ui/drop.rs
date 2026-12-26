@@ -196,6 +196,10 @@ impl Main {
         let good = aim.as_ref().is_some_and(|a| a.no.is_none());
         let frame = aim.filter(|a| a.no.is_none()).map(|a| {
             if a.line {
+                // Those of the shelf make room instead.
+                if c.shelf.is_some() {
+                    return div().into_any_element();
+                }
                 return div().absolute().left(a.bounds.left()).top(a.bounds.top()).w(a.bounds.size.width).h(a.bounds.size.height).bg(rgb(t.accent)).into_any_element();
             }
             div().absolute().left(a.bounds.left()).top(a.bounds.top()).w(a.bounds.size.width).h(a.bounds.size.height).border_2().border_color(rgb(t.focus)).rounded(s(t.r_button)).into_any_element()

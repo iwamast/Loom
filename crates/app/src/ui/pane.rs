@@ -1,4 +1,5 @@
 //! The file pane: toolbar, filters, tiles or list, and the bar below.
+use super::slides::Way;
 use super::tabs::Middle;
 use super::context::On;
 use super::places::{coll_of, shades};
@@ -59,6 +60,10 @@ struct Fit {
     width: Option<f32>,
     /// The name gets the width that is left, and its own one is the least.
     grow: bool,
+}
+
+fn head_key(pane: usize, id: &str) -> String {
+    format!("head {pane} {id}")
 }
 
 /// A head of the list that is pressed or being moved.
@@ -312,8 +317,14 @@ impl Main {
             let right = cells[own + 1..].iter().rposition(|c| at.x > c.1.left() + over(&c.1));
             left.or(right.map(|i| own + i + 2))
         }).map(|i| cells.get(i).map(|c| c.0));
-        if !h.moved || h.to != to {
-            (h.moved, h.to) = (true, to);
+        drop(cells);
+        let (first, id, press, key) = (!h.moved, h.id, h.from, head_key(h.pane, h.id));
+        let news = first || h.to != to;
+        (h.moved, h.to) = (true, to);
+        if first {
+            self.grab(key, Way::Across, press, at, column_name(id).into(), None);
+        }
+        if self.pull(at) || news {
             cx.notify();
         }
         self.drag = Some(Drag::Column);
@@ -342,7 +353,18 @@ impl Main {
         let fit = self.columns_that_fit(p, window);
         self.head_at[p].borrow_mut().clear();
         let held = self.head.as_ref().filter(|h| h.pane == p && self.drag == Some(Drag::Column));
-        let (first, last) = (fit.cells.first().map(|c| c.0), fit.cells.last().map(|c| c.0));
+        let last = fit.cells.last().map(|c| c.0);
+        // They make room for the one that is dragged. The folder goes with the name.
+        let n = fit.cells.len();
+        let index = |id: &str| fit.cells.iter().position(|c| c.0 == id);
+        let room = held.and_then(|h| {
+            let own = index(h.id)?;
+            let to = h.to?.map_or(Some(n), index)?;
+            let w = self.slides.place(&head_key(p, h.id))?.size.width + s(BETWEEN + if h.id == NAME { fit.place.map_or(0.0, |w| w + BETWEEN) } else { 0.0 });
+            Some((own, to, w))
+        });
+        let aside = |id: &str| point(room.zip(index(id)).map_or(px(0.0), |((own, to, w), i)| w * slides::aside(i, own, to)), px(0.0));
+        let gone = |id: &str| held.is_some_and(|h| h.id == id);
         let cell = |id: &'static str, cx: &mut Context<Self>| {
             let key = match id {
                 NAME => Some(SortKey::Name),
@@ -358,18 +380,10 @@ impl Main {
                 (true, false) => " ▴",
                 (true, true) => " ▾",
             };
-            let at = self.head_at[p].clone();
-            let to = held.and_then(|h| h.to);
-            // In the middle of the gap between two heads.
-            let line = |w: f32, h: f32, c: u32| div().absolute().top_0().h_full().w(px(w)).flex().items_center().child(div().w(px(w)).h(s(h)).bg(rgb(c)));
-            let drop = || line(2.0, 20.0, t.accent);
             div().id(id).relative().h_full().flex().items_center().cursor_pointer().hover(|x| x.text_color(rgb(t.item)))
-                .when(held.is_some_and(|h| h.id == id), |d| d.text_color(rgb(t.strong)).bg(rgb(t.selected)).rounded(s(t.r_button)))
+                .when(gone(id), |d| d.opacity(0.0))
                 .tooltip(tip(if key.is_some() { "クリックで並べ替え　ドラッグで列を移動　右クリックで項目を選ぶ" } else { "ドラッグで列を移動　右クリックで項目を選ぶ" }))
-                .child(canvas(move |b, _, _| at.borrow_mut().push((id, b)), |_, _, _, _| {}).absolute().size_full())
                 .child(text(format!("{}{mark}", column_name(id))))
-                .when(to == Some(Some(id)), |d| d.child(drop().left(s(if first == Some(id) { -5.0 } else { -BETWEEN / 2.0 }))))
-                .when(to == Some(None) && last == Some(id), |d| d.child(drop().right(s(-5.0))))
                 .child(self.edge_grip(p, id, last != Some(id) || id == NAME && fit.place.is_some(), BETWEEN, DIVIDER, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.head = Some(HeadDrag { pane: p, id, from: e.position, moved: false, to: None })))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
@@ -381,6 +395,10 @@ impl Main {
                         m.sort_by(key, cx);
                     }
                 })))
+        };
+        let put = |id: &'static str, d: AnyElement| {
+            let at = self.head_at[p].clone();
+            self.slides.wrap(head_key(p, id), aside(id), d).see(move |b| at.borrow_mut().push((id, b))).into_any_element()
         };
         div()
             .flex_none()
@@ -406,9 +424,9 @@ impl Main {
                     // The folder stays beside the name.
                     let name = cell(id, cx);
                     let name = if fit.grow { name.flex_1().min_w(s(w)) } else { name.w(s(w)).flex_none() };
-                    return [Some(name.into_any_element()), fit.place.map(|w| div().relative().h_full().flex().items_center().w(s(w)).flex_none().child(self.edge_grip(p, "path", last != Some(NAME), BETWEEN, DIVIDER, cx)).child(text("場所")).into_any_element())];
+                    return [Some(put(id, name.into_any_element())), fit.place.map(|w| div().relative().h_full().flex().items_center().w(s(w)).flex_none().child(self.edge_grip(p, "path", last != Some(NAME), BETWEEN, DIVIDER, cx)).when(gone(NAME), |d| d.opacity(0.0)).child(text("場所"))).map(|d| self.slides.wrap(format!("place {p}"), aside(NAME), d).into_any_element())];
                 }
-                [Some(cell(id, cx).w(s(w)).flex_none().when(["size", "tris"].contains(&id), |d| d.justify_end()).into_any_element()), None]
+                [Some(put(id, cell(id, cx).w(s(w)).flex_none().when(["size", "tris"].contains(&id), |d| d.justify_end()).into_any_element())), None]
             }).flatten().collect::<Vec<_>>())
     }
 

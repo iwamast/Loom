@@ -245,7 +245,7 @@ impl Main {
             }
             Some(Drag::Shelf) => return self.drag_shelf(e.position, cx),
             Some(Drag::ShelfEdge) => return self.drag_part_edge(e.position.x, window, cx),
-            Some(Drag::SideRow) => return self.drag_side(e.position.y, cx),
+            Some(Drag::SideRow) => return self.drag_side(e.position, cx),
             Some(Drag::Width) => return self.drag_edge(e.position.x, cx),
             Some(Drag::Part | Drag::Column | Drag::SetRow) | None => return,
         }
@@ -387,11 +387,12 @@ impl Render for Main {
             window.on_next_frame(move |_, _| log(|| format!("result shown after {:.0} ms", t.elapsed().as_secs_f64() * 1e3)));
         }
         let begun = std::time::Instant::now();
-        let timed = [Drag::Width, Drag::ShelfEdge].iter().any(|d| self.drag == Some(*d));
+        let timed = [Drag::Width, Drag::ShelfEdge, Drag::Column, Drag::Tab, Drag::SideRow].iter().any(|d| self.drag == Some(*d));
         QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || matches!(self.drag, Some(Drag::Column | Drag::Tab | Drag::Shelf)) || self.help.is_open());
         self.help_starts();
         self.shelf.see_window(f32::from(window.viewport_size().height) / th().scale);
         self.zones.clear();
+        self.slides.frame();
         self.check_cut();
         if self.carry.as_ref().is_some_and(|c| c.outside) && !cx.has_active_drag() {
             self.carry = None; // left the window again
@@ -425,7 +426,7 @@ impl Render for Main {
         self.help.on(Layer::Quick);
         let quick = self.quick.is_open().then(|| self.quick_panel(window, cx));
         self.help.on(Layer::Dialog);
-        let over: Vec<AnyElement> = self.carry_signs().into_iter().chain(self.tab_signs())
+        let over: Vec<AnyElement> = self.carry_signs().into_iter().chain(self.tab_signs()).chain(self.grab_sign())
             .chain(self.progress(window, cx).map(IntoElement::into_any_element))
             .chain(self.dialog(window, cx).map(IntoElement::into_any_element))
             .chain(self.context_menu(cx))

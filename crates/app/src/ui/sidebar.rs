@@ -1,4 +1,5 @@
 //! Left side: sections that fold, in one scrolling list.
+use super::slides::Way;
 use super::tabs::Middle;
 use super::context::On;
 use super::frame::{band, icon_button, text, tip};
@@ -58,6 +59,10 @@ pub(super) enum SideRow {
     ShelfEdge(usize),
 }
 
+fn side_key(r: &SideRow) -> String {
+    format!("side {r:?}")
+}
+
 /// The part that differs: range in `old` and number of new rows there.
 fn change(old: &[SideRow], new: &[SideRow]) -> (Range<usize>, usize) {
     let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
@@ -109,6 +114,7 @@ impl Main {
         let mut seen: Vec<_> = all.iter().copied().filter(|x| self.is_shown(*x)).collect();
         let Some(from) = seen.iter().position(|x| *x == sec) else { return };
         if clio_catalog::shift(&mut seen, from, to).is_some() {
+            self.slides.turn();
             // Hidden ones keep their places.
             let mut seen = seen.into_iter();
             self.layout.order = all.iter().map(|x| if self.is_shown(*x) { seen.next().unwrap() } else { *x }.key().to_string()).collect();
@@ -164,7 +170,12 @@ impl Main {
             if self.side.is_empty() {
                 return div().px(s(16.0)).py(s(24.0)).flex().flex_col().items_center().text_color(rgb(t.faint)).child("表示する欄がありません").child("右クリックで選べます").into_any_element();
             }
-            list(self.side_list.clone(), cx.processor(|m, i, w, cx| m.side_row(i, w, cx))).size_full().pb(s(8.0)).into_any_element()
+            list(self.side_list.clone(), cx.processor(|m, i, w, cx| {
+                let key = side_key(&m.side[i]);
+                let down = m.side_room.filter(|r| i >= r.0 && m.drag == Some(Drag::SideRow)).map_or(px(0.0), |r| s(r.1));
+                let held = m.grabbed(&key);
+                m.slides.wrap(key, point(px(0.0), down), div().w_full().when(held, |d| d.opacity(0.35)).child(m.side_row(i, w, cx))).into_any_element()
+            })).size_full().pb(s(8.0)).into_any_element()
         });
         // The keyboard belongs to the side bar only after a click on something that is selected there: folders leave it to the files.
         div().flex_none().w(s(width)).h_full().flex().flex_col().child(div().absolute().size_0().track_focus(&self.side_focus)).py(s(4.0)).bg(t.sheer(t.side, 0.0)).rounded(s(t.r_panel)).overflow_hidden().text_size(s(t.size_list))
@@ -202,6 +213,7 @@ impl Main {
         let mut v: Vec<String> = self.tree.iter().map(|r| &r.rel).filter(|r| !r.is_empty() && !outside(r) && parent(r) == of).cloned().collect();
         let Some(from) = v.iter().position(|r| r == rel) else { return };
         if clio_catalog::shift(&mut v, from, to).is_some() {
+            self.slides.turn();
             let r = self.folders.edit(|f| f.set_order(&v));
             self.kept(r, cx);
             self.build_tree();
@@ -315,46 +327,62 @@ impl Main {
 
     fn move_favorite(&mut self, path: &str, to: usize, cx: &mut Context<Self>) {
         let r = self.marks.move_favorite(path, to);
+        self.slides.turn();
         self.marked(r, cx);
         self.side_select(SideRow::Favorite(path.into()), cx);
     }
 
     /// While a favourite or a heading is dragged: before which one of its kind it would go.
-    pub(super) fn drag_side(&mut self, y: Pixels, cx: &mut Context<Self>) {
+    pub(super) fn drag_side(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(of) = self.side_at.clone() else { return };
         if matches!(of, SideRow::Folder(_)) {
             self.note = Some("このツリーでの並び順だけを変えます（フォルダは移動しません）".into());
         }
         let rows = self.side.iter().enumerate().filter(|(_, r)| kin(r, &of));
-        self.side_to = rows.enumerate().find(|(_, (i, _))| self.side_list.bounds_for_item(*i).is_some_and(|b| y < b.center().y)).map(|(n, _)| n).or(Some(usize::MAX));
+        self.side_to = rows.enumerate().find(|(_, (i, _))| self.side_list.bounds_for_item(*i).is_some_and(|b| at.y < b.center().y)).map(|(n, _)| n).or(Some(usize::MAX));
+        self.side_room = self.room_in_side(&of);
+        self.pull(at);
         cx.notify();
     }
 
+    pub(super) fn grab_side(&mut self, from: Point<Pixels>, at: Point<Pixels>) {
+        let Some(row) = self.side_at.clone() else { return };
+        let (label, pic) = match &row {
+            SideRow::Head(x) => (x.title().to_string(), None),
+            SideRow::Favorite(p) => (self.marks.favorites().iter().find(|f| f.path == *p).map_or(String::new(), |f| f.label().to_string()), None),
+            SideRow::Folder(p) => (self.place_name(p), Some(("folder", self.tint(p)))),
+            _ => return,
+        };
+        self.grab(side_key(&row), Way::Down, from, at, label, pic);
+    }
+
+    /// From which row on they make room for the dragged one, and how much. None where it would stay in its place.
+    fn room_in_side(&self, of: &SideRow) -> Option<(usize, f32)> {
+        let to = self.side_to?;
+        let rows: Vec<usize> = (0..self.side.len()).filter(|i| kin(&self.side[*i], of)).collect();
+        let own = rows.iter().position(|i| self.side[*i] == *of)?;
+        let n = to.min(rows.len());
+        if n == own || n == own + 1 {
+            return None;
+        }
+        let below = |r: &SideRow| matches!((r, of), (SideRow::Folder(x), SideRow::Folder(p)) if !x.is_empty() && (parent(p).is_empty() || x.starts_with(&format!("{}/", parent(p)))));
+        let row = match rows.get(n) {
+            Some(i) => *i,
+            None if matches!(of, SideRow::Head(_)) => self.side.len(),
+            // With all that is below the last one.
+            None => (rows[n - 1] + 1..self.side.len()).find(|i| !below(&self.side[*i])).unwrap_or(self.side.len()),
+        };
+        Some((row, if matches!(of, SideRow::Head(_)) { 36.0 } else { th().side_row }))
+    }
+
     pub(super) fn drop_side(&mut self, cx: &mut Context<Self>) {
+        self.side_room = None;
         match (self.side_to.take(), self.side_at.clone()) {
             (Some(to), Some(SideRow::Favorite(p))) => self.move_favorite(&p, to, cx),
             (Some(to), Some(SideRow::Folder(p))) => self.move_folder(&p, to, cx),
             (Some(to), Some(SideRow::Head(x))) => self.move_section(x, to, cx),
             _ => {}
         }
-    }
-
-    /// The line where what is dragged would go.
-    fn side_mark(&self, i: usize) -> Option<Div> {
-        let (to, of) = (self.side_to?, self.side_at.as_ref()?);
-        let same = |r: &SideRow| kin(r, of);
-        let line = div().absolute().left(s(8.0)).right(s(8.0)).h(px(2.0)).bg(rgb(th().focus));
-        if same(&self.side[i]) && self.side[..i].iter().filter(|r| same(r)).count() == to {
-            return Some(line.top_0());
-        }
-        // Behind the last favourite, or the end of the last section.
-        let below = |r: &SideRow| matches!((r, of), (SideRow::Folder(x), SideRow::Folder(p)) if !x.is_empty() && (parent(p).is_empty() || x.starts_with(&format!("{}/", parent(p)))));
-        let last = if matches!(of, SideRow::Head(_)) {
-            i + 1 == self.side.len()
-        } else if matches!(of, SideRow::Folder(_)) {
-            below(&self.side[i]) && !self.side.get(i + 1).is_some_and(below)
-        } else { same(&self.side[i]) && !self.side.get(i + 1).is_some_and(same) };
-        (to == usize::MAX && last).then(|| line.bottom_0())
     }
 
     pub(super) fn fold_folder(&mut self, rel: &str, cx: &mut Context<Self>) {
@@ -391,7 +419,7 @@ impl Main {
         };
         let on = here && self.side_at == Some(SideRow::Head(sec));
         // The arrow goes before the title, so the row is put together here.
-        div().w_full().relative().px(s(6.0)).pb(s(2.0)).pt(s(if i == 0 { 2.0 } else { 8.0 })).children(self.side_mark(i))
+        div().w_full().relative().px(s(6.0)).pb(s(2.0)).pt(s(if i == 0 { 2.0 } else { 8.0 }))
             .child(
                 div().id(("head", i)).relative().rounded(s(t.r_band)).border_1().border_color(if on { rgb(t.focus) } else { rgba(0) })
                     .child(band(sec.title()).h(s(26.0)).pl(s(23.0)).pr(s(2.0)).cursor_pointer().children(plus))
@@ -516,15 +544,15 @@ impl Main {
             SideRow::Head(sec) => self.side_head(*sec, i, here, cx),
             SideRow::Hint(h) => {
                 let zone = (i > 0 && self.side[i - 1] == SideRow::Head(Section::Outside)).then(|| self.zone(TO_OUTSIDE, cx)).flatten();
-                div().relative().h(s(t.side_row)).pl(s(26.0)).flex().items_center().text_color(rgb(t.faint)).text_size(s(t.size_small)).children(zone).child(div().min_w_0().truncate().child(h.clone())).children(self.side_mark(i)).into_any_element()
+                div().relative().h(s(t.side_row)).pl(s(26.0)).flex().items_center().text_color(rgb(t.faint)).text_size(s(t.size_small)).children(zone).child(div().min_w_0().truncate().child(h.clone())).into_any_element()
             }
             SideRow::Favorite(path) => self.favorite_row(path, line(("fav", i), here && self.side_at.as_ref() == Some(this)), i, here, cx).into_any_element(),
-            SideRow::Folder(rel) => self.tree_row(rel, line(("tree", i), rel == open).children(self.side_mark(i)), false, cx),
-            SideRow::Outside(rel) => self.tree_row(rel, line(("outside", i), rel == open).children(self.side_mark(i)), true, cx),
-            SideRow::Coll(id) => self.coll_row(id, line(("coll", i), coll_of(open) == Some(id)).children(self.side_mark(i)), naming, cx),
+            SideRow::Folder(rel) => self.tree_row(rel, line(("tree", i), rel == open), false, cx),
+            SideRow::Outside(rel) => self.tree_row(rel, line(("outside", i), rel == open), true, cx),
+            SideRow::Coll(id) => self.coll_row(id, line(("coll", i), coll_of(open) == Some(id)), naming, cx),
             SideRow::Tag(tag) => {
                 let on = self.tabs.cur().filter.tags.contains(tag);
-                let row = line(("tag", i), on).pl(s(26.0)).children(self.side_mark(i));
+                let row = line(("tag", i), on).pl(s(26.0));
                 if naming {
                     return row.pr(s(4.0)).child(self.name_box()).into_any_element();
                 }
@@ -562,7 +590,7 @@ impl Main {
             return row.child(self.name_box());
         }
         let on = self.side_at.as_ref() == Some(&self.side[i]);
-        let row = row.children(self.side_mark(i)).border_1().border_color(if on && here { rgb(t.focus) } else { rgba(0) }).when(on && !here, |d| d.bg(rgb(t.raised)));
+        let row = row.border_1().border_color(if on && here { rgb(t.focus) } else { rgba(0) }).when(on && !here, |d| d.bg(rgb(t.raised)));
         let label = self.marks.favorites().iter().find(|f| f.path == path).map_or(String::new(), |f| f.label().to_string());
         let e = self.entries.get(path);
         let lost = self.loaded && e.is_none();

@@ -197,6 +197,7 @@ impl Main {
         let mut v = all_columns(&self.set.list);
         let Some(i) = v.iter().position(|c| c.0 == id) else { return };
         if clio_catalog::shift(&mut v, i, to).is_some() {
+            self.slides.turn();
             self.write_list(v, cx);
         }
     }
@@ -265,6 +266,7 @@ impl Main {
     pub(super) fn place_column(&mut self, id: &'static str, before: Option<&str>, cx: &mut Context<Self>) {
         let mut v = self.columns_in(&self.tabs.cur().p);
         put_before(&mut v, id, before);
+        self.slides.turn();
         if v != self.columns_in(&self.tabs.cur().p) {
             self.set_columns(v, cx);
         }
@@ -276,6 +278,7 @@ impl Main {
         let Some(i) = v.iter().position(|c| *c == id) else { return };
         if let Some(to) = i.checked_add_signed(by).filter(|t| *t < v.len()) {
             v.swap(i, to);
+            self.slides.turn();
             self.set_columns(v, cx);
         }
     }

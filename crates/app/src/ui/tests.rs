@@ -1022,6 +1022,74 @@ fn tabs_become_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn things_make_room(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt", "C/c.txt", "d.txt"]);
+    crate::win::EFFECTS.set(true);
+    let drawn = |u: &mut Ui, key: &str| u.main.read_with(u.cx, |m, _| m.slides.drawn(key).unwrap());
+    let rest = |u: &mut Ui| {
+        std::thread::sleep(Duration::from_millis(160));
+        u.main.update(u.cx, |_, cx| cx.notify());
+        u.settle();
+    };
+    let near = |a: Point<Pixels>, b: Point<Pixels>| assert!((a.x - b.x).abs() < px(1.5) && (a.y - b.y).abs() < px(1.5), "{a:?} {b:?}");
+    // Heads: the one between moves by the width of the dragged one, and is just there when that is let go.
+    let head = |u: &mut Ui, id: &str| u.main.read_with(u.cx, |m, _| m.head_places(0).into_iter().find(|h| h.0 == id).unwrap().1);
+    let (time, size) = (head(&mut u, "time"), head(&mut u, "size"));
+    u.drag(size.center(), time.origin + point(px(3.0), px(8.0)), plain());
+    assert_eq!(head(&mut u, "time"), time);
+    rest(&mut u);
+    let aside = time.origin + point(size.size.width + px(16.0), px(0.0));
+    near(drawn(&mut u, "head 0 time"), aside);
+    u.drop(time.origin + point(px(3.0), px(8.0)));
+    near(drawn(&mut u, "head 0 time"), aside);
+    near(head(&mut u, "time").origin, aside);
+    rest(&mut u);
+    near(drawn(&mut u, "head 0 size"), head(&mut u, "size").origin);
+    // Tabs change places at once; the next drag does not wait for the movement to end.
+    u.main.update(u.cx, |m, cx| m.open_tab("A".into(), cx));
+    u.settle();
+    let ids = u.main.read_with(u.cx, |m, _| m.tabs.list.iter().map(|t| t.id).collect::<Vec<_>>());
+    let place = |u: &mut Ui, i: usize| u.main.read_with(u.cx, |m, _| m.tab_place(i));
+    let (a, b) = (place(&mut u, 0), place(&mut u, 1));
+    u.drag(a, b + point(px(20.0), px(0.0)), plain());
+    u.drop(b);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.list[1].id), ids[0]);
+    // Taken where it is seen, on its way.
+    let seen = drawn(&mut u, &format!("tab {}", ids[1])) + point(px(20.0), px(10.0));
+    u.drag(seen, b + point(px(90.0), px(0.0)), plain());
+    u.drop(b);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.list.iter().map(|t| t.id).collect::<Vec<_>>()), ids);
+    // On the shelf, also with something in between that is not as wide.
+    u.main.update(u.cx, |m, cx| m.add_to_shelf(&["A".into(), "B".into(), "C".into()], None, usize::MAX, cx));
+    u.settle();
+    rest(&mut u);
+    let tab = u.main.read_with(u.cx, |m, _| m.shelves.tabs[0].id);
+    let key = |r: &str| format!("item 0 {tab} {r}");
+    let (a, b, c) = (drawn(&mut u, &key("A")), drawn(&mut u, &key("B")), drawn(&mut u, &key("C")));
+    let mid = point(px(33.0), px(30.0));
+    u.drag(a + mid, c + mid + point(px(20.0), px(0.0)), plain());
+    rest(&mut u);
+    near(drawn(&mut u, &key("B")), a);
+    near(drawn(&mut u, &key("C")), b);
+    u.keys("escape");
+    rest(&mut u);
+    near(drawn(&mut u, &key("C")), c);
+    u.drop(c);
+    assert_eq!(u.on_shelf()[0], ["A", "B", "C"]);
+    // The side bar opens a gap where the section would go.
+    let (from, to) = (u.side(SideRow::Head(sidebar::Section::Tags)), u.side(SideRow::Head(sidebar::Section::Folders)));
+    let below = drawn(&mut u, "side Folder(\"A\")");
+    u.drag(from, to - point(px(0.0), px(6.0)), plain());
+    rest(&mut u);
+    near(drawn(&mut u, "side Folder(\"A\")"), below + point(px(0.0), px(36.0)));
+    u.keys("escape");
+    rest(&mut u);
+    near(drawn(&mut u, "side Folder(\"A\")"), below);
+    u.drop(to);
+    crate::win::EFFECTS.set(false);
+}
+
+#[gpui::test]
 fn collections(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["A/a.txt", "B/b.txt", "c.txt", "d.txt"]);
     u.menu_on(context::On::Items, &["c.txt", "A/a.txt", "A"]);

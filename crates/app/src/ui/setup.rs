@@ -33,6 +33,7 @@ pub(super) struct RowDrag {
     from: Point<Pixels>,
     /// It has been moved: letting go does not tick it.
     moved: bool,
+    own: usize,
     /// The place it would come before. Nothing while it would stay where it is.
     to: Option<usize>,
 }
@@ -58,6 +59,8 @@ pub(super) struct Setup {
     row: Option<RowDrag>,
     /// Where the lines of these lists are.
     places: Rc<RefCell<Vec<(Order, Bounds<Pixels>)>>>,
+    /// From one line to the next, for the columns and the rest.
+    steps: HashMap<bool, Pixels>,
 }
 
 impl Setup {
@@ -157,7 +160,7 @@ impl Main {
             };
             let ext = new("例: glb", cx);
             let (name, variable, skip) = (new("フォルダの名前", cx), new("例: TEST_PROJ", cx), new("例: backup（同じ名前のファイルとフォルダすべて）", cx));
-            self.setup = Some(Setup { front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default() });
+            self.setup = Some(Setup { front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default(), steps: HashMap::new() });
             self.fill_setup(cx);
         }
         let x = self.setup.as_mut().unwrap();
@@ -329,12 +332,12 @@ impl Main {
         self.setup.as_ref().unwrap().places.borrow_mut().clear();
         let all = self.sections();
         let n = all.len();
-        let rows: Vec<_> = all.into_iter().enumerate().map(|(i, x)| self.order_row(Order::Sections, x.key(), i, n, x.title(), self.is_shown(x), cx)).collect();
+        let rows: Vec<_> = all.into_iter().enumerate().map(|(i, x)| self.in_order(Order::Sections, x.key(), i, self.order_row(Order::Sections, x.key(), i, n, x.title(), self.is_shown(x), cx))).collect();
         let list = super::memory::all_columns(&self.set.list);
         let n = list.len();
         let columns: Vec<_> = list.into_iter().enumerate().map(|(i, (id, on))| {
             let fixed = id == super::memory::NAME;
-            self.order_row(Order::Columns, id, i, n, super::memory::column_name(id), on, cx).when(fixed, |d| d.text_color(rgb(t.dim)).tooltip(super::frame::tip("名前はいつも表示します")))
+            self.in_order(Order::Columns, id, i, self.order_row(Order::Columns, id, i, n, super::memory::column_name(id), on, cx).when(fixed, |d| d.text_color(rgb(t.dim)).tooltip(super::frame::tip("名前はいつも表示します"))))
         }).collect();
         let now = self.tile_line();
         let tile: Vec<_> = super::memory::TILE_LINES.iter().map(|&(id, name)| named(("tile-line", hash(id)), id == now, name, None).on_click(cx.listener(move |m, _, _, cx| {
@@ -525,21 +528,15 @@ impl Main {
         let t = th();
         let x = self.setup.as_ref().unwrap();
         let held = x.row.as_ref().filter(|r| r.list == list && self.drag == Some(Drag::SetRow));
-        let to = held.and_then(|r| r.to);
-        let mark = || div().absolute().left_0().right_0().h(px(2.0)).bg(rgb(t.accent));
         let grip = div().flex_none().w(s(12.0)).flex().flex_col().gap(s(3.0)).children((0..3).map(|_| div().w_full().h(px(1.0)).bg(rgb(t.dim))));
-        let places = x.places.clone();
         // Known by its name and not by its place, so that the keyboard stays with it.
         way(div().id((if list == Order::Columns { "column" } else { "section" }, hash(id))).relative().h(s(32.0)).flex_none().px(s(8.0)).flex().items_center().gap(s(8.0)).rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer())
             .hover(|x| x.bg(rgb(t.band)))
-            .when(held.is_some_and(|r| r.id == id), |d| d.bg(rgb(t.selected)))
-            .child(canvas(move |b, _, _| places.borrow_mut().push((list, b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .when(held.is_some_and(|r| r.id == id), |d| d.opacity(0.0))
             .child(grip).child(tick_box(on)).child(text(name).flex_1().min_w_0())
-            .when(to == Some(i), |d| d.child(mark().top(px(-2.0))))
-            .when(to == Some(n) && i + 1 == n, |d| d.child(mark().bottom(px(-2.0))))
             .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| {
                 if let Some(x) = &mut m.setup {
-                    x.row = Some(RowDrag { list, id, from: e.position, moved: false, to: None });
+                    x.row = Some(RowDrag { list, id, from: e.position, moved: false, own: i, to: None });
                 }
             }))
             .on_click(cx.listener(move |m, e: &ClickEvent, _, cx| {
@@ -568,6 +565,17 @@ impl Main {
             }))
     }
 
+    /// Such a line in its place, or aside for the one that is dragged.
+    fn in_order(&self, list: Order, id: &'static str, i: usize, row: Stateful<Div>) -> slides::Slide {
+        let x = self.setup.as_ref().unwrap();
+        let down = x.row.as_ref().filter(|r| r.list == list && self.drag == Some(Drag::SetRow)).and_then(|r| {
+            let step = x.steps.get(&(list == Order::Columns)).copied()?;
+            Some(step * slides::aside(i, r.own, r.to?))
+        });
+        let places = x.places.clone();
+        self.slides.wrap(row_key(list, id), point(px(0.0), down.unwrap_or_default()), row).see(move |b| places.borrow_mut().push((list, b)))
+    }
+
     /// Before the one that is at place `to` now, or last.
     pub(super) fn put_row(&mut self, list: Order, id: &str, to: usize, cx: &mut Context<Self>) {
         if list == Order::Columns {
@@ -576,6 +584,7 @@ impl Main {
         let mut v = self.sections();
         let Some(i) = v.iter().position(|o| o.key() == id) else { return };
         if clio_catalog::shift(&mut v, i, to).is_some() {
+            self.slides.turn();
             self.layout.order = v.iter().map(|x| x.key().to_string()).collect();
             self.build_side();
             cx.notify();
@@ -597,8 +606,16 @@ impl Main {
         let to = places.iter().position(|b| at.y < b.center().y).unwrap_or(places.len());
         let here = places.iter().position(|b| b.contains(&point(b.center().x, r.from.y)));
         let to = Some(to).filter(|to| here.is_none_or(|h| *to != h && *to != h + 1));
-        if !r.moved || r.to != to {
-            (r.moved, r.to) = (true, to);
+        let (first, news, press, list, id) = (!r.moved, !r.moved || r.to != to, r.from, r.list, r.id);
+        (r.moved, r.to) = (true, to);
+        if let [a, b, ..] = places[..] {
+            x.steps.insert(list == Order::Columns, b.top() - a.top());
+        }
+        if first {
+            let name = if list == Order::Columns { super::memory::column_name(id) } else { Section::ALL.into_iter().find(|x| x.key() == id).map_or("", |x| x.title()) };
+            self.grab(row_key(list, id), slides::Way::Down, press, at, name.into(), None);
+        }
+        if self.pull(at) || news {
             cx.notify();
         }
         self.drag = Some(Drag::SetRow);
@@ -654,6 +671,10 @@ impl Main {
         self.error = self.boot.clone();
         cx.notify();
     }
+}
+
+fn row_key(list: Order, id: &str) -> String {
+    format!("row {} {id}", list == Order::Columns)
 }
 
 /// A number for an id made of text and more.

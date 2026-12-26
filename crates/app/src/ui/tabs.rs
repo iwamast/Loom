@@ -1,5 +1,6 @@
 //! Browser tabs, splitting into two panes, and going back and forth between folders.
 use super::frame::{text, Drag, tip};
+use super::slides::Way;
 use super::*;
 
 pub(super) const TABS_H: f32 = 34.0;
@@ -30,6 +31,10 @@ pub(super) enum Middle {
     Folder(String),
     /// Closes it.
     Tab(usize),
+}
+
+fn tab_key(id: usize) -> String {
+    format!("tab {id}")
 }
 
 /// A tab that is pressed.
@@ -239,6 +244,13 @@ impl Main {
         self.change_tabs(|m| m.tabs.tab_mut().close_pane(), cx);
     }
 
+    fn tab_face(&self, id: usize) -> (String, Option<(&'static str, u32)>) {
+        self.tabs.list.iter().find(|t| t.id == id).map_or(Default::default(), |t| {
+            let names: Vec<_> = t.panes.iter().map(|v| self.place_name(&v.p.folder)).collect();
+            (names.join("　|　"), Some(("folder", self.tint(&t.panes[0].p.folder))))
+        })
+    }
+
     fn hold_tab(&mut self, id: usize, from: Point<Pixels>) {
         let Some(place) = self.tabs.list.iter().position(|t| t.id == id) else { return };
         self.drag = Some(Drag::Tab);
@@ -251,13 +263,23 @@ impl Main {
         if !h.moved && (at.x - h.from.x).abs().max((at.y - h.from.y).abs()) < px(5.0) {
             return;
         }
+        let (id, first, press) = (h.id, !h.moved, h.from);
         (h.moved, h.from) = (true, at);
-        let (id, front) = (h.id, self.setup.as_ref().is_some_and(|x| x.front));
+        let front = self.setup.as_ref().is_some_and(|x| x.front);
         let panes = self.panes_at.get();
         h.side = Side::of(panes, at).filter(|_| !front && self.tabs.can_join(id));
         cx.notify();
+        let in_strip = at.y <= self.tab_scroll.bounds().bottom() + s(8.0);
+        if !in_strip {
+            // The small label takes its place.
+            self.release();
+        } else if first || self.grab.is_none() {
+            let (label, pic) = self.tab_face(id);
+            self.grab(tab_key(id), Way::Across, if first { press } else { at }, at, label, pic);
+        }
+        self.pull(at);
         // Places are known only after the moved tab has been drawn.
-        if self.tab_moved || at.y > self.tab_scroll.bounds().bottom() + s(8.0) {
+        if self.tab_moved || !in_strip {
             return;
         }
         let bounds: Option<Vec<_>> = (0..self.tabs.list.len()).map(|i| self.tab_scroll.bounds_for_item(i)).map(|b| b.map(|b| (f32::from(b.left()), f32::from(b.size.width)))).collect();
@@ -265,6 +287,7 @@ impl Main {
         let to = work::drop_place(&bounds, i, f32::from(at.x - self.tab_scroll.offset().x));
         if to != i {
             self.tabs.order(i, to);
+            self.slides.turn();
             self.tab_moved = true;
             self.tab_scroll.scroll_to_item(to);
         }
@@ -288,6 +311,7 @@ impl Main {
         let Some(h) = self.tab_held.take() else { return };
         if let Some(i) = self.tabs.list.iter().position(|t| t.id == h.id) {
             self.tabs.order(i, h.place.min(self.tabs.list.len() - 1));
+            self.slides.turn();
         }
     }
 
@@ -300,10 +324,10 @@ impl Main {
             div().absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height).rounded(s(t.r_pane)).border_2().border_color(rgb(t.accent)).bg(rgba(t.accent << 8 | 0x47)).into_any_element()
         });
         let below = h.from.y > self.tab_scroll.bounds().bottom() + s(8.0);
-        let name = self.tabs.list.iter().find(|t| t.id == h.id).filter(|_| below).map(|x| {
-            let names: Vec<_> = x.panes.iter().map(|v| self.place_name(&v.p.folder)).collect();
+        let name = below.then(|| {
+            let (name, pic) = self.tab_face(h.id);
             let tag = div().flex().items_center().gap(s(5.0)).px(s(8.0)).py(s(4.0)).max_w(s(300.0)).rounded(s(t.r_button)).bg(rgb(t.tab)).border_1().border_color(rgb(if h.side.is_some() { t.accent } else { t.raised_edge })).shadow_md()
-                .text_size(s(t.size_list)).text_color(rgb(t.strong)).child(icon("folder", 14.0, self.tint(&x.panes[0].p.folder))).child(div().min_w_0().truncate().child(names.join("　|　")));
+                .text_size(s(t.size_list)).text_color(rgb(t.strong)).children(pic.map(|p| icon(p.0, 14.0, p.1))).child(div().min_w_0().truncate().child(name));
             deferred(anchored().position(h.from + point(s(12.0), s(12.0))).snap_to_window_with_margin(px(4.0)).child(tag)).with_priority(3).into_any_element()
         });
         area.into_iter().chain(name).collect()
@@ -346,8 +370,9 @@ impl Main {
                 row.push(p.into_any_element());
             }
             let full: Vec<_> = tab.panes.iter().map(|v| self.place_text(&v.p.folder)).collect();
-            div()
+            let tab = div()
                 .id(("tab", id))
+                .when(self.grabbed(&tab_key(id)), |d| d.opacity(0.0))
                 .flex()
                 .map(tab_size)
                 .items_center()
@@ -370,7 +395,8 @@ impl Main {
                         .on_click(cx.listener(move |m, _, _, cx| m.close_one(id, cx))),
                 )
                 .on_mouse_down(MouseButton::Middle, self.middle(Middle::Tab(id), cx))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.hold_tab(id, e.position)))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.hold_tab(id, e.position)));
+            self.slides.wrap(tab_key(id), Point::default(), tab)
         }).collect();
         let add = div().id("add-tab").flex_none().w(s(28.0)).h(s(30.0)).flex().items_center().justify_center().rounded_t(s(4.0)).hover(|x| x.bg(rgb(t.side)))
             .tooltip(tip(self.set.keys.hint("タブを追加", "new-tab"))).child(icon("plus", 13.0, t.dim)).on_click(cx.listener(|m, _, _, cx| m.new_tab(cx)));

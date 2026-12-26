@@ -1,4 +1,5 @@
 //! The shelf below the title bar: tabs with short cuts to folders and files of the project.
+use super::slides::Way;
 use super::tabs::Middle;
 use super::context::On;
 use super::dialog::Link;
@@ -35,6 +36,8 @@ pub(super) struct Shelf {
     moved: bool,
     /// The other part that the dragged tab is over, the place there, and where to draw a line for it.
     pub tab_to: Option<(usize, usize, Pixels)>,
+    /// Where the tab was pressed.
+    tab_from: Point<Pixels>,
     /// The edge that is dragged, where that began, and how wide the part left of it was.
     pub held: Option<(usize, Pixels, f32)>,
     /// Programs outside of the project: whether they are there, and a number that changes with the file.
@@ -53,7 +56,7 @@ pub(super) fn real(path: &str) -> &str {
 
 impl Shelf {
     pub fn new(cx: &mut Context<Main>) -> Self {
-        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), long: Default::default(), low: false, moved: false, tab_to: None, held: None, there: HashMap::new(), looked: None, looking: false }
+        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), long: Default::default(), low: false, moved: false, tab_to: None, tab_from: Point::default(), held: None, there: HashMap::new(), looked: None, looking: false }
     }
 
     pub fn see_window(&mut self, height: f32) {
@@ -64,6 +67,19 @@ impl Shelf {
     pub fn reset_scroll(&mut self) {
         (self.scroll, self.tab_scroll, self.long) = Default::default();
     }
+}
+
+fn tab_key(part: usize, tab: u64) -> String {
+    format!("shelf {part} {tab}")
+}
+
+fn item_key(part: usize, tab: u64, path: &str) -> String {
+    format!("item {part} {tab} {path}")
+}
+
+/// Of something on the shelf.
+fn width_of(path: &str) -> f32 {
+    if !is_bar(path) { 66.0 } else if path.starts_with(BAR) { 11.0 } else { 18.0 }
 }
 
 impl Main {
@@ -425,7 +441,21 @@ impl Main {
     /// Moves the current shelf along with the mouse: at once within its part, when let go into another one.
     pub(super) fn drag_shelf(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let own = self.part();
-        let Some(id) = self.shelf_tab().filter(|_| !self.shelf.moved) else { return };
+        let far = (at.x - self.shelf.tab_from.x).abs().max((at.y - self.shelf.tab_from.y).abs()) >= px(5.0);
+        let Some(id) = self.shelf_tab() else { return };
+        if self.grab.is_none() {
+            if !far {
+                return;
+            }
+            let name = self.shelves.tab(id).map_or(String::new(), |t| t.name.clone());
+            self.grab(tab_key(own, id), Way::Across, self.shelf.tab_from, at, name, None);
+        }
+        if self.pull(at) {
+            cx.notify();
+        }
+        if self.shelf.moved {
+            return;
+        }
         let places = |p: usize| -> Option<Vec<(f32, f32)>> {
             (0..self.open_shelves(p).len()).map(|i| self.shelf.tab_scroll[p].bounds_for_item(i)).map(|b| b.map(|b| (f32::from(b.left()), f32::from(b.size.width)))).collect()
         };
@@ -438,6 +468,9 @@ impl Main {
             Some((p, i, px(line + off)))
         });
         let mine = places(own);
+        if let Some(g) = &mut self.grab {
+            g.way = if over.is_some() { Way::Free } else { Way::Across };
+        }
         if self.shelf.tab_to != to {
             self.shelf.tab_to = to;
             cx.notify();
@@ -456,6 +489,9 @@ impl Main {
     pub(super) fn drop_shelf_tab(&mut self, cx: &mut Context<Self>) {
         if let (Some((p, i, _)), Some(id)) = (self.shelf.tab_to.take(), self.shelf_tab()) {
             self.move_shelf_to(self.part(), id, p, i, cx);
+            if let Some(g) = &mut self.grab {
+                g.key = tab_key(p, id);
+            }
         }
     }
 
@@ -490,12 +526,16 @@ impl Main {
             Spot::Tab(p, t) => (p, Some(t), usize::MAX),
         };
         self.use_part(p);
+        self.slides.turn();
         let Some((from, path)) = c.shelf else {
             let Some(o) = &self.open else { return };
             let v: Vec<_> = c.paths.iter().map(|p| o.project.rel(p)).collect();
             // Onto an empty part: there is nothing it could go to, so it gets a shelf of its own.
             return self.add_to_shelf(&v, Some(tab.unwrap_or(0)), at, cx);
         };
+        if let Some(t) = tab {
+            self.slides.throw(&item_key(p, t, &path), c.at - point(s(width_of(&path) / 2.0), s(self.item_h() / 2.0)));
+        }
         // The same shelf, in this part or another: only the order changes.
         let r = self.shelves.edit(|s| {
             s.tab(from)?.items.iter().find(|i| i.place.path == path)?;
@@ -545,10 +585,10 @@ impl Main {
             })));
         let tabs: Vec<_> = self.open_shelves(p).into_iter().filter_map(|i| self.shelves.tab(i)).map(|tab| {
             let (id, on, row) = (tab.id, now == Some(tab.id), SideRow::ShelfTab(tab.id));
-            let d = div().id(("shelf-tab", id as usize)).relative().flex_none().h(s(24.0)).max_w(s(180.0)).flex().items_center().pl(s(11.0)).pr(s(if on { 0.0 } else { 11.0 })).rounded_t(s(3.0)).border_1().border_color(ring(&row)).text_size(s(t.size_small)).text_color(rgb(if on { t.strong } else { t.dim }))
+            let d = div().id(("shelf-tab", id as usize)).when(self.grabbed(&tab_key(p, id)), |d| d.opacity(0.0)).relative().flex_none().h(s(24.0)).max_w(s(180.0)).flex().items_center().pl(s(11.0)).pr(s(if on { 0.0 } else { 11.0 })).rounded_t(s(3.0)).border_1().border_color(ring(&row)).text_size(s(t.size_small)).text_color(rgb(if on { t.strong } else { t.dim }))
                 .when(on, |d| d.bg(rgb(t.shelf))).when(!on, |d| d.hover(|x| x.bg(rgb(t.side))));
             if own && self.naming.as_ref() == Some(&row) {
-                return d.px(s(2.0)).child(self.name_box().h(s(20.0)).w(s(110.0)));
+                return (id, d.px(s(2.0)).child(self.name_box().h(s(20.0)).w(s(110.0))));
             }
             let close = on.then(|| div().id("shelf-close").flex_none().w(s(24.0)).h_full().flex().items_center().justify_center().text_color(rgb(t.dim)).hover(|x| x.text_color(rgb(t.strong)).bg(rgb(t.hover))).rounded_tr(s(3.0)).child(icon("close", 10.0, t.dim))
                 .tooltip(tip("閉じる（シェルフは保存されています。＋ からまた開けます）"))
@@ -556,7 +596,7 @@ impl Main {
                     cx.stop_propagation();
                     m.close_shelf(p, id, cx)
                 })));
-            d.children(self.zone(&Spot::Tab(p, id).zone(), cx)).child(text(tab.name.clone()).min_w_0()).children(close)
+            (id, d.children(self.zone(&Spot::Tab(p, id).zone(), cx)).child(text(tab.name.clone()).min_w_0()).children(close)
                 .tooltip(tip(format!("{}（{} 件）{}{}", tab.name, tab.items.iter().filter(|i| !i.is_bar()).count(), self.also_open(p, id), self.rename_hint("名前を変更"))))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
@@ -566,6 +606,7 @@ impl Main {
                     w.focus(&m.shelf.focus, cx);
                     m.shelf.at = Some(SideRow::ShelfTab(id));
                     m.drag = Some(Drag::Shelf);
+                    m.shelf.tab_from = e.position;
                     m.open_in(p, id);
                     cx.notify();
                 }))
@@ -577,8 +618,8 @@ impl Main {
                     cx.stop_propagation();
                     m.open_in(p, id);
                     m.open_context(On::ShelfTab, vec![id.to_string()], e.position, w, cx)
-                }))
-        }).collect();
+                })))
+        }).map(|(id, d)| self.slides.wrap(tab_key(p, id), Point::default(), d)).collect();
         let small = |id: (&'static str, usize), pic: &'static str, help: &'static str, on: On, cx: &mut Context<Self>| {
             icon_button(id, pic, help, false).on_click(cx.listener(move |m, e: &ClickEvent, w, cx| {
                 m.use_part(p);
@@ -605,6 +646,13 @@ impl Main {
         let items = now.and_then(|n| self.shelves.tab(n)).map_or(vec![], |t| t.items.clone());
         let (here, tab, empty) = (own && self.shelf.focus.is_focused(window), now.unwrap_or(0), items.is_empty());
         let scale = window.scale_factor();
+        // The things make room for one of the shelf that is dragged over them.
+        let held = self.carry.as_ref().and_then(|c| c.shelf.clone().map(|x| (x, c.at)));
+        let over = held.as_ref().filter(|h| now.is_some() && self.shelf.body[p].get().contains(&h.1)).map(|h| (self.shelf_gap(p, h.1).0, items.iter().position(|i| h.0.0 == tab && i.place.path == h.0.1), width_of(&h.0.1) + 4.0));
+        let aside = move |i: usize| point(over.map_or(px(0.0), |(to, own, w)| s(w * own.map_or(if i >= to { 1.0 } else { 0.0 }, |own| slides::aside(i, own, to)))), px(0.0));
+        let held = held.map(|h| h.0);
+        let slides = self.slides.clone();
+        let keys: Vec<_> = items.iter().map(|i| (item_key(p, tab, &i.place.path), held.as_ref().is_some_and(|h| h.0 == tab && h.1 == i.place.path))).collect();
         let items: Vec<_> = items.into_iter().enumerate().map(|(i, it)| {
             let path = it.place.path.clone();
             let row = SideRow::ShelfItem(tab, path.clone());
@@ -613,8 +661,8 @@ impl Main {
                 let line = path.starts_with(BAR);
                 let light = rgba(0xffffff14);
                 let edge = if on && here { rgb(t.focus) } else if on { rgb(t.accent) } else { rgba(0) };
-                let (p1, p2) = (path.clone(), path);
-                return div().id(("shelved", i)).relative().flex_none().w(s(if line { 11.0 } else { 18.0 })).h(s(self.item_h())).flex().items_center().justify_center().rounded(s(t.r_button)).border_1().border_color(edge)
+                let (p1, p2) = (path.clone(), path.clone());
+                return div().id(("shelved", i)).relative().flex_none().w(s(width_of(&path))).h(s(self.item_h())).flex().items_center().justify_center().rounded(s(t.r_button)).border_1().border_color(edge)
                     .when(on, |d| d.bg(light)).when(!line && !on, |d| d.hover(|x| x.bg(light)))
                     .when(line, |d| d.child(div().w(px(t.bar_w)).h(s(self.item_h() - 12.0)).bg(rgb(t.bar))))
                     .tooltip(tip(format!("{}　ドラッグか Alt+←→ で移動、Delete で削除、右クリックでメニュー", it.label())))
@@ -651,7 +699,7 @@ impl Main {
                 None => icon(if it.place.is_file() { "file" } else { "folder" }, 22.0, t.dim).into_any_element(),
             };
             let edge = if on && here { t.focus } else if lost { t.lost_edge } else if on { t.accent } else { t.item_edge };
-            let d = div().id(("shelved", i)).relative().flex_none().w(s(66.0)).h(s(self.item_h())).flex().flex_col().items_center().justify_center().gap(s(3.0)).px(s(2.0)).rounded(s(t.r_button)).border_1().border_color(rgb(edge))
+            let d = div().id(("shelved", i)).relative().flex_none().w(s(width_of(&path))).h(s(self.item_h())).flex().flex_col().items_center().justify_center().gap(s(3.0)).px(s(2.0)).rounded(s(t.r_button)).border_1().border_color(rgb(edge))
                 .bg(rgb(if on { t.selected } else { t.raised })).text_size(s(t.size_tiny)).line_height(s(14.0)).text_color(rgb(if lost { t.faint } else { t.text })).child(pic);
             if own && self.naming.as_ref() == Some(&row) {
                 return d.child(self.name_box().flex_none().w(s(60.0)).h(s(16.0)).px(px(1.0)));
@@ -680,7 +728,7 @@ impl Main {
                     m.shelf.at = Some(SideRow::ShelfItem(tab, p2.clone()));
                     m.open_context(On::Shelf(tab), vec![p2.clone()], e.position, w, cx)
                 }))
-        }).collect();
+        }).zip(keys).enumerate().map(|(i, (d, (key, held)))| slides.wrap(key, aside(i), d.when(held, |d| d.opacity(if over.is_some() { 0.0 } else { 0.35 })))).collect();
         let add = div().id(("shelf-add", p)).flex_none().h(s(self.item_h())).px(s(12.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_size(s(t.size_small)).text_color(rgb(t.dim)).cursor_pointer()
             .hover(|x| x.bg(rgb(t.raised)))
             .child(div().child("＋ 追加…").when(empty, |d| d.child("よく使うフォルダやアセットを、ここへドラッグして置けます（右クリックの「シェルフに追加」でも）")))

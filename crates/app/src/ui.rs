@@ -21,6 +21,7 @@ mod quick;
 mod setup;
 mod shelf;
 mod sidebar;
+mod slides;
 mod splits;
 mod stores;
 mod tabs;
@@ -86,6 +87,8 @@ pub struct Main {
     tabs: work::Tabs,
     tab_scroll: ScrollHandle,
     /// The dragged tab changed places and has not been drawn there yet.
+    slides: slides::Slides,
+    grab: Option<slides::Grab>,
     tab_moved: bool,
     /// The tab that is pressed or dragged.
     tab_held: Option<tabs::Held>,
@@ -119,6 +122,7 @@ pub struct Main {
     /// A folder in the tree or in a path, which can be dragged onto the shelf.
     link_press: Option<(Point<Pixels>, String)>,
     side_to: Option<usize>,
+    side_room: Option<(usize, f32)>,
     /// A folder, or a tab, that the middle button was pressed on.
     middle: Option<(Point<Pixels>, tabs::Middle)>,
     /// Files got new properties since the last listing.
@@ -312,7 +316,7 @@ impl Main {
         let start = arg.or_else(|| recent.roots.first().cloned());
         let boot = set_error.or(menu_error).or(mine_error).filter(|_| homeless.is_none());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
@@ -651,6 +655,7 @@ impl Main {
         if let Some(from) = self.side_press {
             if (e.position.y - from.y).abs() > px(5.0) {
                 (self.side_press, self.drag) = (None, Some(Drag::SideRow));
+                self.grab_side(from, e.position);
             }
             return;
         }
@@ -671,7 +676,8 @@ impl Main {
     }
 
     fn end_drag(&mut self, cx: &mut Context<Self>) {
-        match self.drag.take() {
+        let d = self.drag.take();
+        match d {
             Some(Drag::Slider) => self.keep_size(cx),
             Some(Drag::Width) => self.drop_edge(cx),
             Some(Drag::Shelf) => self.drop_shelf_tab(cx),
@@ -686,6 +692,7 @@ impl Main {
             }
             _ => {}
         }
+        self.release();
     }
 
     fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -699,6 +706,7 @@ impl Main {
                 self.end_drag(cx);
             }
         }
+        self.release();
         (self.side_press, self.shelf.press, self.link_press) = (None, None, None);
         self.menu_before = Menu::None;
         // GPUI tells nobody of files that are dropped from outside when the last thing it got was a key.
@@ -819,6 +827,7 @@ impl Main {
         if matches!(self.drag, Some(Drag::SideRow | Drag::Column | Drag::SetRow | Drag::Width | Drag::Shelf | Drag::Tab)) {
             if k.key == "escape" {
                 self.shelf.tab_to = None;
+                self.release();
                 self.give_up_tab();
                 if self.drag == Some(Drag::Width) {
                     self.give_up_edge();

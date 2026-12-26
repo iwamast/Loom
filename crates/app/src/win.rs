@@ -11,6 +11,25 @@ pub fn drag_keys() -> (bool, bool) {
     (down(VK_CONTROL), down(VK_SHIFT))
 }
 
+/// Whether things may move: "アニメーション効果" in the settings of Windows.
+#[cfg(not(test))]
+pub fn effects() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW};
+    let mut on = windows::core::BOOL(1);
+    let r = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    r.is_err() || on.as_bool()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub static EFFECTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub fn effects() -> bool {
+    EFFECTS.get()
+}
+
 pub fn to_screen(hwnd: isize, x: f32, y: f32) -> (i32, i32) {
     let mut p = POINT { x: x as i32, y: y as i32 };
     let _ = unsafe { ClientToScreen(HWND(hwnd as *mut _), &mut p) };
