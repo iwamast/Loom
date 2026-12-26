@@ -17,7 +17,7 @@ impl Main {
             .h_full()
             .rounded(s(t.r_panel))
             .bg(rgb(t.aside))
-            .hover(|x| x.bg(rgb(t.band)))
+            .group(LIT).hover(|x| x.bg(rgb(t.band)))
             .cursor_pointer()
             .flex()
             .flex_col()
@@ -45,7 +45,7 @@ impl Main {
                 .child(
                     div().flex_none().px(s(12.0)).py(s(10.0))
                         .child(div().text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(format!("{} 個を選択中", self.tabs.cur().selected.len())))
-                        .child(div().text_color(rgb(t.dim)).child(format!("合計 {}", listing::file_size(sum)))),
+                        .child(div().quiet(t.dim).child(format!("合計 {}", listing::file_size(sum)))),
                 )
                 .child(self.tag_panel(cx))
                 .child(div().flex_none().flex().p(s(12.0)).child(copy));
@@ -53,7 +53,7 @@ impl Main {
         let sel = self.tabs.cur().selected.first().and_then(|r| self.entry(r)).cloned();
         let (Some(e), Some(o)) = (sel, &self.open) else {
             return panel.child(
-                div().flex_1().flex().flex_col().items_center().justify_center().gap(s(12.0)).p(s(24.0)).text_size(s(t.size)).text_color(rgb(t.faint))
+                div().flex_1().flex().flex_col().items_center().justify_center().gap(s(12.0)).p(s(24.0)).text_size(s(t.size)).quiet(t.faint)
                     .child(icon("empty", 44.0, t.bar))
                     .child(div().flex().flex_col().items_center().child("アセットを選択すると").child("ここに詳細が表示されます")),
             );
@@ -70,7 +70,7 @@ impl Main {
         rows.push(("場所", path));
         let rows = rows.into_iter().map(|(k, v)| {
             let value = div().flex_1().min_w_0().pt(s(1.0)).font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(v);
-            div().flex().gap(s(8.0)).child(div().w(s(76.0)).flex_none().text_color(rgb(t.faint)).child(k)).child(value)
+            div().flex().gap(s(8.0)).child(div().w(s(76.0)).flex_none().quiet(t.faint).child(k)).child(value)
         });
         let tags = self.tag_panel(cx);
         panel
@@ -78,7 +78,7 @@ impl Main {
             .child(
                 div().flex_none().px(s(12.0)).pt(s(10.0)).pb(s(4.0))
                     .child(div().text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(e.name().to_string()))
-                    .child(div().text_color(rgb(t.dim)).child(kind_name(&e))),
+                    .child(div().quiet(t.dim).child(kind_name(&e))),
             )
             .child(band("情報").mx(s(6.0)).mt(s(4.0)).px(s(12.0)))
             .child(div().flex_none().flex().flex_col().gap(s(5.0)).px(s(12.0)).py(s(8.0)).children(rows))

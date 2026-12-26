@@ -286,7 +286,7 @@ impl Main {
                     div().id(name).w_full().h(s(36.0)).flex().items_center().justify_center().gap(s(8.0)).rounded(s(4.0)).border_1().border_color(ring(&spot, rgba(0))).cursor_pointer()
                         .text_color(rgb(if on { t.strong } else { t.text }))
                         .when(on, |d| d.bg(rgb(t.picked)))
-                        .when(!on, |d| d.hover(|x| x.bg(rgb(t.raised))))
+                        .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.raised))))
                         .child(icon(pic, 15.0, if on { t.focus } else { t.dim })).child(text(name).min_w_0())
                         .on_click(cx.listener(move |m, _, w, cx| m.press_spot(&spot, w, cx))),
                 )
@@ -303,12 +303,12 @@ impl Main {
             let edge = ring(&spot, rgb(if !on.is_empty() { t.accent } else if open { t.dim } else { t.pill_edge }));
             div().flex_none().max_w_full().h(s(28.0)).flex().items_center().rounded(s(14.0)).border_1().border_color(edge).bg(rgb(if on.is_empty() { t.pill } else { t.selected })).overflow_hidden()
                 .child(
-                    div().id(("pill", w as usize)).h_full().min_w_0().flex().items_center().pl(s(10.0)).pr(s(if on.is_empty() { 10.0 } else { 6.0 })).cursor_pointer().hover(|x| x.bg(rgb(t.hover)))
+                    div().id(("pill", w as usize)).h_full().min_w_0().flex().items_center().pl(s(10.0)).pr(s(if on.is_empty() { 10.0 } else { 6.0 })).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover)))
                         .child(text(format!("{label} {}", if open { "▴" } else { "▾" })).min_w_0())
                         .on_click(cx.listener(move |m, _, w, cx| m.press_spot(&spot, w, cx))),
                 )
                 .when(!on.is_empty(), |d| d.child(
-                    div().id(("unpill", w as usize)).flex_none().w(s(24.0)).h_full().flex().items_center().justify_center().cursor_pointer().hover(|x| x.bg(rgb(t.hover)))
+                    div().id(("unpill", w as usize)).flex_none().w(s(24.0)).h_full().flex().items_center().justify_center().cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover)))
                         .tooltip(tip("この条件を外す")).child(icon("close", 9.0, t.text))
                         .on_click(cx.listener(move |m, _, _, cx| {
                             w.clear(&mut m.tabs.cur_mut().filter);
@@ -339,7 +339,7 @@ impl Main {
         });
         let room = (f32::from(window.viewport_size().height) / t.scale - 390.0).clamp(84.0, 190.0);
         let choices = choices.map(|rows| {
-            let none = rows.is_empty().then(|| div().px(s(8.0)).py(s(4.0)).text_color(rgb(t.dim)).child("タグはまだありません。ファイルを選んで T で付けられます"));
+            let none = rows.is_empty().then(|| div().px(s(8.0)).py(s(4.0)).quiet(t.dim).child("タグはまだありません。ファイルを選んで T で付けられます"));
             div().id("choices").max_h(s(room)).overflow_y_scroll().p(s(4.0)).rounded(s(6.0)).bg(rgb(t.side)).children(none).children(rows)
         });
         let clear = (f.count() > 0).then(|| {
@@ -401,13 +401,13 @@ impl Main {
         let chip = |id: (&'static str, usize), name: String, on: bool| {
             div().id(id).flex_none().max_w_full().h(s(24.0)).px(s(8.0)).flex().items_center().gap(s(6.0)).rounded(s(3.0)).border_1().cursor_pointer().text_size(s(t.size_small))
                 .bg(rgb(if on { t.picked } else { t.raised })).border_color(rgb(if on { t.mute } else { t.raised })).text_color(rgb(if on { t.strong } else { t.text }))
-                .hover(|x| x.bg(rgb(t.hover)))
+                .group(LIT).hover(|x| x.bg(rgb(t.hover)))
                 .child(text(name).min_w_0())
         };
         let colors = [t.mesh, t.texture, t.hda, t.sbsar, t.other];
         let kinds: Vec<_> = KINDS.iter().enumerate().filter(|(n, _)| v.kinds[*n] > 0 && self.offers_kind(&v.p.folder, *n) || v.filter.kinds & 1 << n != 0).map(|(n, name)| {
             chip(("kind", n), name.to_string(), v.filter.kinds & 1 << n != 0)
-                .child(div().text_color(rgb(t.dim)).child(listing::thousands(v.kinds[n] as u64)))
+                .child(div().quiet(if v.filter.kinds & 1 << n != 0 { t.dim_on } else { t.dim }).child(listing::thousands(v.kinds[n] as u64)))
                 .border_b(s(2.0)).when(v.filter.kinds & 1 << n != 0, |d| d.border_color(rgb(colors[n])))
                 .on_click(cx.listener(move |m, _, _, cx| {
                     m.tabs.cur_mut().filter.kinds ^= 1 << n;
@@ -417,7 +417,7 @@ impl Main {
         let more: Vec<_> = ALL.into_iter().skip(1).filter_map(|w| {
             let on = w.chosen(&v.filter);
             (!on.is_empty()).then(|| {
-                chip(("set", w as usize), format!("{}: {}", w.label(), on.join("・")), true).tooltip(tip("この条件を外す")).child(icon("close", 9.0, t.dim)).on_click(cx.listener(move |m, _, _, cx| {
+                chip(("set", w as usize), format!("{}: {}", w.label(), on.join("・")), true).tooltip(tip("この条件を外す")).child(icon("close", 9.0, t.dim_on)).on_click(cx.listener(move |m, _, _, cx| {
                     w.clear(&mut m.tabs.cur_mut().filter);
                     m.refilter(cx);
                 }))
@@ -426,7 +426,7 @@ impl Main {
         let mine: Vec<_> = self.mine.list.iter().filter(|f| self.offers_my(&v.p.folder, f.id) || v.filter.has(f.id)).map(|f| {
             let (id, on) = (f.id, v.filter.has(f.id));
             chip(("mine", id as usize), f.name.clone(), on).max_w(s(200.0)).tooltip(tip("右クリックで編集・複製・並べ替え・削除"))
-                .child(div().flex_none().text_color(rgb(t.dim)).child(listing::thousands(v.mine.get(&id).copied().unwrap_or(0) as u64)))
+                .child(div().flex_none().quiet(if on { t.dim_on } else { t.dim }).child(listing::thousands(v.mine.get(&id).copied().unwrap_or(0) as u64)))
                 .border_b(s(2.0)).border_color(rgb(if on { f.color } else { t.raised }))
                 .child(div().absolute().left_0().top_0().bottom_0().w(s(3.0)).rounded_l(s(3.0)).bg(rgb(f.color)))
                 .relative()
@@ -437,7 +437,7 @@ impl Main {
                 }))
         }).collect();
         let gap = (!mine.is_empty() && !kinds.is_empty()).then(|| div().flex_none().w(px(1.0)).h(s(16.0)).bg(rgb(t.raised_edge)));
-        let make = div().id("make").flex_none().h(s(24.0)).px(s(8.0)).flex().items_center().rounded(s(3.0)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_color(rgb(t.dim)).cursor_pointer().hover(|x| x.bg(rgb(t.raised)))
+        let make = div().id("make").flex_none().h(s(24.0)).px(s(8.0)).flex().items_center().rounded(s(3.0)).border_1().border_dashed().border_color(rgb(t.popup_edge)).quiet(t.dim).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.raised)).text_color(rgb(t.dim_on)))
             .tooltip(tip("条件を組み合わせて、自分のフィルタを作る")).child("＋ 作成").on_click(cx.listener(|m, _, w, cx| m.open_form(0, w, cx)));
         let keep = v.filter.active().then(|| icon_button("save-rule", "auto", "いまの検索と絞り込みを「条件のコレクション」として保存", false).on_click(cx.listener(|m, _, w, cx| m.save_rule(w, cx))));
         let place = match v.p.scope() {
@@ -447,7 +447,7 @@ impl Main {
             Scope::Below => "サブフォルダも",
             Scope::Project => "ライブラリ全体",
         };
-        let none = (kinds.is_empty() && more.is_empty() && mine.is_empty()).then(|| div().text_color(rgb(t.faint)).child("絞り込めるファイルがありません"));
+        let none = (kinds.is_empty() && more.is_empty() && mine.is_empty()).then(|| div().quiet(t.faint).child("絞り込めるファイルがありません"));
         let clear = (v.filter.count() > 0).then(|| {
             div().id("unfilter").flex_none().h(s(24.0)).px(s(6.0)).flex().items_center().text_color(rgb(t.text)).underline().cursor_pointer().hover(|x| x.text_color(rgb(t.strong))).child("解除")
                 .on_click(cx.listener(|m, _, _, cx| m.clear_filters(cx)))
@@ -455,7 +455,7 @@ impl Main {
         div().flex_none().flex().items_center().gap(s(6.0)).px(s(8.0)).py(s(4.0)).bg(rgb(t.side)).border_b_1().border_color(rgb(t.edge)).text_size(s(t.size_small))
             .child(make)
             .child(
-                div().id("filter-place").flex_none().h(s(24.0)).flex().items_center().text_color(rgb(t.faint)).cursor_pointer().hover(|x| x.text_color(rgb(t.strong)))
+                div().id("filter-place").flex_none().h(s(24.0)).flex().items_center().quiet(t.faint).cursor_pointer().hover(|x| x.text_color(rgb(t.strong)))
                     .tooltip(tip("数える範囲・絞り込む範囲。クリックで変更")).child(format!("{place}:"))
                     .on_click(cx.listener(|m, _, w, cx| m.search_in(m.tabs.cur().p.scope(), w, cx))),
             )

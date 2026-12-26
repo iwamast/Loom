@@ -87,13 +87,13 @@ pub(super) fn head(title: &'static str) -> Div {
 }
 
 pub(super) fn say(t: impl Into<SharedString>) -> Div {
-    div().text_size(s(th().size_small)).text_color(rgb(th().dim)).child(t.into())
+    div().text_size(s(th().size_small)).quiet(th().dim).child(t.into())
 }
 
 /// A line with a box to tick.
 pub(super) fn tick(id: impl Into<ElementId>, name: impl Into<SharedString>, on: bool) -> Stateful<Div> {
     let t = th();
-    way(div().id(id).min_h(s(32.0)).px(s(8.0)).flex().items_center().gap(s(8.0)).rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer().hover(|x| x.bg(rgb(t.band))).child(tick_box(on)).child(div().flex_1().min_w_0().child(name.into())))
+    way(div().id(id).min_h(s(32.0)).px(s(8.0)).flex().items_center().gap(s(8.0)).rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.band))).child(tick_box(on)).child(div().flex_1().min_w_0().child(name.into())))
 }
 
 pub(super) fn strong(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
@@ -114,7 +114,7 @@ pub(super) fn field(i: &Entity<input::TextInput>, window: &Window, cx: &App) -> 
 /// One of several things to choose from.
 fn card(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     let t = th();
-    way(div().id(id).rounded(s(t.r_band)).border_1().border_color(rgb(if on { t.accent } else { t.raised_edge })).cursor_pointer().when(on, |d| d.bg(rgb(t.selected))).when(!on, |d| d.hover(|x| x.bg(rgb(t.band)))))
+    way(div().id(id).rounded(s(t.r_band)).border_1().border_color(rgb(if on { t.accent } else { t.raised_edge })).cursor_pointer().when(on, |d| d.bg(rgb(t.selected))).when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.band)))))
 }
 
 fn named(id: impl Into<ElementId>, on: bool, name: impl Into<SharedString>, note: Option<SharedString>) -> Stateful<Div> {
@@ -126,7 +126,7 @@ fn named_in(id: impl Into<ElementId>, on: bool, can: bool, name: impl Into<Share
     // As wide as its text at least, with room for the sign whether it is there or not, so that nothing moves.
     card(id, on).flex_auto().max_w_full().min_w(s(100.0)).px(s(10.0)).py(s(6.0))
         .child(div().flex().items_center().gap(s(6.0)).text_color(rgb(if on { t.strong } else { t.item })).child(text(name)).when(on || can, |d| d.child(div().flex_none().when(!on, |d| d.invisible()).child("✓"))))
-        .children(note.map(|n| div().text_size(s(t.size_small)).text_color(rgb(if on { t.dim_on } else { t.dim })).child(n)))
+        .children(note.map(|n| div().text_size(s(t.size_small)).quiet(if on { t.dim_on } else { t.dim }).child(n)))
 }
 
 fn cards() -> Div {
@@ -305,7 +305,7 @@ impl Main {
         let t = th();
         let Some(page) = self.setup.as_ref().map(|x| x.page) else { return div() };
         let list = PAGES.iter().map(|&(p, name)| {
-            way(div().id(name).h(s(32.0)).px(s(10.0)).flex().items_center().rounded(s(5.0)).border_1().border_color(rgba(0)).cursor_pointer().text_color(rgb(if p == page { t.strong } else { t.text })).when(p == page, |d| d.bg(rgb(t.selected))).when(p != page, |d| d.hover(|x| x.bg(rgb(t.hover)))).child(text(name).min_w_0()))
+            way(div().id(name).h(s(32.0)).px(s(10.0)).flex().items_center().rounded(s(5.0)).border_1().border_color(rgba(0)).cursor_pointer().text_color(rgb(if p == page { t.strong } else { t.text })).when(p == page, |d| d.bg(rgb(t.selected))).when(p != page, |d| d.group(LIT).hover(|x| x.bg(rgb(t.hover)))).child(text(name).min_w_0()))
                 .on_click(cx.listener(move |m, _, _, cx| m.turn_page(p, cx)))
         });
         let narrow = self.pane_room(window) < 560.0;
@@ -337,7 +337,7 @@ impl Main {
         let n = list.len();
         let columns: Vec<_> = list.into_iter().enumerate().map(|(i, (id, on))| {
             let fixed = id == super::memory::NAME;
-            self.in_order(Order::Columns, id, i, self.order_row(Order::Columns, id, i, n, super::memory::column_name(id), on, cx).when(fixed, |d| d.text_color(rgb(t.dim)).tooltip(super::frame::tip("名前はいつも表示します"))))
+            self.in_order(Order::Columns, id, i, self.order_row(Order::Columns, id, i, n, super::memory::column_name(id), on, cx).when(fixed, |d| d.tooltip(super::frame::tip("名前はいつも表示します"))))
         }).collect();
         let now = self.tile_line();
         let tile: Vec<_> = super::memory::TILE_LINES.iter().map(|&(id, name)| named(("tile-line", hash(id)), id == now, name, None).on_click(cx.listener(move |m, _, _, cx| {
@@ -408,7 +408,7 @@ impl Main {
         }).collect::<Vec<_>>();
         div()
             .child(head("背景の色")).child(cards().children(tints))
-            .child(head("アクセントの色")).child(div().flex().flex_wrap().items_center().gap(s(4.0)).children(accents).child(div().pl(s(8.0)).text_color(rgb(t.dim)).child(accent)))
+            .child(head("アクセントの色")).child(div().flex().flex_wrap().items_center().gap(s(4.0)).children(accents).child(div().pl(s(8.0)).quiet(t.dim).child(accent)))
             .child(self.head_help("ウィンドウの背景", "ground-help", &["単色は、ふつうの塗りつぶしです。", "グラデーションにすると、サイドバーが背景になじみます。"], cx)).child(cards()
                 .child(pick("solid", !look.gradient, "単色（既定）", |l| l.gradient = false, cx))
                 .child(pick("gradient", look.gradient, "グラデーション", |l| l.gradient = true, cx)))
@@ -440,7 +440,7 @@ impl Main {
         let now = self.open.as_ref().map(|_| {
             // The same words on every line would say nothing.
             let none = kinds.iter().all(|x| self.set.remember.has(x.0) && self.folders.view_from(&dir, x.0).is_none());
-            let first = none.then(|| div().px(s(8.0)).text_color(rgb(t.dim)).child("まだ何も変えていないので、初期状態で表示しています"));
+            let first = none.then(|| div().px(s(8.0)).quiet(t.dim).child("まだ何も変えていないので、初期状態で表示しています"));
             let rows = kinds.iter().enumerate().filter(|_| !none).map(|(i, &(k, name))| {
                 let from = self.folders.view_from(&dir, k);
                 let (own, each) = (from == Some(dir.as_str()), self.set.remember.has(k));
@@ -450,10 +450,10 @@ impl Main {
                     Some(d) => format!("「{}」の設定を引き継いでいます", self.place_name(d)),
                     None => "初期状態".into(),
                 };
-                div().min_h(s(30.0)).px(s(8.0)).flex().items_center().gap(s(8.0)).child(div().w(s(190.0)).flex_none().child(name)).child(div().flex_1().min_w_0().text_color(rgb(t.dim)).child(from))
+                div().min_h(s(30.0)).px(s(8.0)).flex().items_center().gap(s(8.0)).child(div().w(s(190.0)).flex_none().child(name)).child(div().flex_1().min_w_0().quiet(t.dim).child(from))
                     .when(own && each, |d| d.child(plain(("forget", i), if dir.is_empty() { "設定を消す" } else { "親の設定に戻す" }).on_click(cx.listener(move |m, _, _, cx| m.forget_view(k, cx)))))
             });
-            div().flex().flex_col().gap(s(4.0)).child(div().px(s(8.0)).pt(s(4.0)).flex().gap(s(8.0)).child(div().flex_none().text_color(rgb(t.dim)).child("いま開いているフォルダ")).child(div().flex_1().min_w_0().text_color(rgb(t.strong)).child(self.place_text(&dir)))).children(first).children(rows)
+            div().flex().flex_col().gap(s(4.0)).child(div().px(s(8.0)).pt(s(4.0)).flex().gap(s(8.0)).child(div().flex_none().quiet(t.dim).child("いま開いているフォルダ")).child(div().flex_1().min_w_0().text_color(rgb(t.strong)).child(self.place_text(&dir)))).children(first).children(rows)
         });
         div()
             .child(self.head_help("フォルダごとに記憶する（チェックを外すと全フォルダ共通）", "memory-help", &[
@@ -483,7 +483,7 @@ impl Main {
                 let id = c.id;
                 let waits = x.record.as_ref().is_some_and(|r| r.0 == id);
                 let now = self.set.keys.of(id);
-                let shown = if waits { div().flex_none().text_color(rgb(t.warn)).child("キーを押してください… Esc でやめる") } else if now.is_empty() { div().flex_none().text_color(rgb(t.dim)).child("なし") } else { key(now) };
+                let shown = if waits { div().flex_none().text_color(rgb(t.warn)).child("キーを押してください… Esc でやめる") } else if now.is_empty() { div().flex_none().quiet(t.dim).child("なし") } else { key(now) };
                 out = out.child(row(c.name).child(shown)
                     .child(way(button(("key", hash(id)), "変更")).on_click(cx.listener(move |m, _, w, cx| m.record(id, w, cx))))
                     .child(way(button(("no-key", hash(id)), "外す")).when(now.is_empty(), |d| d.opacity(0.35)).on_click(cx.listener(move |m, _, _, cx| m.set_key(id, "", cx))))
@@ -531,9 +531,9 @@ impl Main {
         let grip = div().flex_none().w(s(12.0)).flex().flex_col().gap(s(3.0)).children((0..3).map(|_| div().w_full().h(px(1.0)).bg(rgb(t.dim))));
         // Known by its name and not by its place, so that the keyboard stays with it.
         way(div().id((if list == Order::Columns { "column" } else { "section" }, hash(id))).relative().h(s(32.0)).flex_none().px(s(8.0)).flex().items_center().gap(s(8.0)).rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer())
-            .hover(|x| x.bg(rgb(t.band)))
+            .group(LIT).hover(|x| x.bg(rgb(t.band)))
             .when(held.is_some_and(|r| r.id == id), |d| d.opacity(0.0))
-            .child(grip).child(tick_box(on)).child(text(name).flex_1().min_w_0())
+            .child(grip).child(tick_box(on)).child(text(name).flex_1().min_w_0().when(id == super::memory::NAME, |d| d.quiet(t.dim)))
             .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| {
                 if let Some(x) = &mut m.setup {
                     x.row = Some(RowDrag { list, id, from: e.position, moved: false, own: i, to: None });

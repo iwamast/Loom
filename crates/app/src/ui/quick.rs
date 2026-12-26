@@ -310,7 +310,7 @@ impl Main {
             }))
             .children(message.map(|(m, bad)| {
                 let label = div().max_w(relative(0.9)).px(s(12.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(th().band)).text_color(rgb(if bad { th().text } else { th().dim })).child(div().text_center().child(m))
-                    .children(why.map(|w| div().text_center().text_size(s(th().size_small)).text_color(rgb(th().dim)).child(w)));
+                    .children(why.map(|w| div().text_center().text_size(s(th().size_small)).quiet(th().dim).child(w)));
                 div().absolute().size_full().flex().items_end().justify_center().pb(s(24.0)).flex_col().items_center().justify_end().gap(s(8.0)).child(label).when(online, |d| {
                     let rel = rel.clone();
                     d.child(button("fetch", "ダウンロードして表示").on_click(cx.listener(move |m, _, _, cx| {
@@ -400,7 +400,7 @@ impl Main {
                 _ => "",
             };
         }
-        bar.child(text(help).flex_1().min_w_0().text_right().text_size(s(t.size_small)).text_color(rgb(t.faint)))
+        bar.child(text(help).flex_1().min_w_0().text_right().text_size(s(t.size_small)).quiet(t.faint))
     }
 
     fn quick_facts(&self, e: &Entry, info: Option<Info>, cx: &mut Context<Self>) -> Div {
@@ -435,7 +435,7 @@ impl Main {
         rows.push(("サイズ", listing::file_size(e.size)));
         rows.push(("更新日時", local_time(e.mtime)));
         let rows = rows.into_iter().map(|(k, v)| {
-            div().flex().gap(s(8.0)).child(div().w(s(70.0)).flex_none().text_color(rgb(t.faint)).child(k))
+            div().flex().gap(s(8.0)).child(div().w(s(70.0)).flex_none().quiet(t.faint).child(k))
                 .child(div().flex_1().min_w_0().pt(s(1.0)).font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(v))
         });
         let help: &[&str] = match e.kind {

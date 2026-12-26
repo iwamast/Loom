@@ -586,11 +586,11 @@ impl Main {
         let tabs: Vec<_> = self.open_shelves(p).into_iter().filter_map(|i| self.shelves.tab(i)).map(|tab| {
             let (id, on, row) = (tab.id, now == Some(tab.id), SideRow::ShelfTab(tab.id));
             let d = div().id(("shelf-tab", id as usize)).when(self.grabbed(&tab_key(p, id)), |d| d.opacity(0.0)).relative().flex_none().h(s(24.0)).max_w(s(180.0)).flex().items_center().pl(s(11.0)).pr(s(if on { 0.0 } else { 11.0 })).rounded_t(s(3.0)).border_1().border_color(ring(&row)).text_size(s(t.size_small)).text_color(rgb(if on { t.strong } else { t.dim }))
-                .when(on, |d| d.bg(rgb(t.shelf))).when(!on, |d| d.hover(|x| x.bg(rgb(t.side))));
+                .when(on, |d| d.bg(rgb(t.shelf))).when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.side)).text_color(rgb(t.dim_on))));
             if own && self.naming.as_ref() == Some(&row) {
                 return (id, d.px(s(2.0)).child(self.name_box().h(s(20.0)).w(s(110.0))));
             }
-            let close = on.then(|| div().id("shelf-close").flex_none().w(s(24.0)).h_full().flex().items_center().justify_center().text_color(rgb(t.dim)).hover(|x| x.text_color(rgb(t.strong)).bg(rgb(t.hover))).rounded_tr(s(3.0)).child(icon("close", 10.0, t.dim))
+            let close = on.then(|| div().id("shelf-close").flex_none().w(s(24.0)).h_full().flex().items_center().justify_center().quiet(t.dim).hover(|x| x.text_color(rgb(t.strong)).bg(rgb(t.hover))).rounded_tr(s(3.0)).child(icon("close", 10.0, t.dim))
                 .tooltip(tip("閉じる（シェルフは保存されています。＋ からまた開けます）"))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
                     cx.stop_propagation();
@@ -700,7 +700,7 @@ impl Main {
             };
             let edge = if on && here { t.focus } else if lost { t.lost_edge } else if on { t.accent } else { t.item_edge };
             let d = div().id(("shelved", i)).relative().flex_none().w(s(width_of(&path))).h(s(self.item_h())).flex().flex_col().items_center().justify_center().gap(s(3.0)).px(s(2.0)).rounded(s(t.r_button)).border_1().border_color(rgb(edge))
-                .bg(rgb(if on { t.selected } else { t.raised })).text_size(s(t.size_tiny)).line_height(s(14.0)).text_color(rgb(if lost { t.faint } else { t.text })).child(pic);
+                .bg(rgb(if on { t.selected } else { t.raised })).text_size(s(t.size_tiny)).line_height(s(14.0)).text_color(rgb(if lost && on { t.faint_on } else if lost { t.faint } else { t.text })).child(pic);
             if own && self.naming.as_ref() == Some(&row) {
                 return d.child(self.name_box().flex_none().w(s(60.0)).h(s(16.0)).px(px(1.0)));
             }
@@ -711,7 +711,7 @@ impl Main {
                 // Beside the middle it is put next to the folder, not into it.
                 .children(zone.map(|z| div().absolute().top_0().bottom_0().left(s(15.0)).right(s(15.0)).child(z)))
                 .when(lost, |d| d.child(div().absolute().top_0().right(s(3.0)).text_color(rgb(t.warn)).text_size(s(t.size_small)).child("⚠")))
-                .when(!on, |d| d.hover(|x| x.bg(rgb(t.hover))))
+                .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.hover))))
                 .tooltip(tip(if lost { format!("見つかりません: {full}") } else { format!("{full}　{}{}", if program { "ダブルクリックで起動" } else { "ダブルクリックで開く" }, self.rename_hint("表示名を変更")) }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
@@ -729,8 +729,8 @@ impl Main {
                     m.open_context(On::Shelf(tab), vec![p2.clone()], e.position, w, cx)
                 }))
         }).zip(keys).enumerate().map(|(i, (d, (key, held)))| slides.wrap(key, aside(i), d.when(held, |d| d.opacity(if over.is_some() { 0.0 } else { 0.35 })))).collect();
-        let add = div().id(("shelf-add", p)).flex_none().h(s(self.item_h())).px(s(12.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_size(s(t.size_small)).text_color(rgb(t.dim)).cursor_pointer()
-            .hover(|x| x.bg(rgb(t.raised)))
+        let add = div().id(("shelf-add", p)).flex_none().h(s(self.item_h())).px(s(12.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_size(s(t.size_small)).quiet(t.dim).cursor_pointer()
+            .group(LIT).hover(|x| x.bg(rgb(t.raised)).text_color(rgb(t.dim_on)))
             .child(div().child("＋ 追加…").when(empty, |d| d.child("よく使うフォルダやアセットを、ここへドラッグして置けます（右クリックの「シェルフに追加」でも）")))
             .on_click(cx.listener(|m, e: &ClickEvent, w, cx| m.open_context(On::ShelfAdd, vec![], e.position(), w, cx)));
         let at = self.shelf.body[p].clone();
@@ -739,7 +739,7 @@ impl Main {
             .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full())
             .children(zone);
         if now.is_none() && !self.shelves.tabs.is_empty() {
-            return body.flex().items_center().px(s(12.0)).text_size(s(t.size_small)).text_color(rgb(t.dim)).child(div().min_w_0().line_clamp(2).child("上の ＋ から、保存したシェルフを開けます。"))
+            return body.flex().items_center().px(s(12.0)).text_size(s(t.size_small)).quiet(t.dim).child(div().min_w_0().line_clamp(2).child("上の ＋ から、保存したシェルフを開けます。"))
                 .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| m.open_context(On::Saved, vec![], e.position, w, cx)));
         }
         let (scroll, long) = (self.shelf.scroll[p].clone(), self.shelf.long[p].clone());
@@ -755,7 +755,7 @@ impl Main {
         let (off, most) = (-self.shelf.scroll[p].offset().x, self.shelf.scroll[p].max_offset().x);
         let push = |by: f32, can: bool, cx: &mut Context<Self>| {
             div().id((if by < 0.0 { "shelf-back" } else { "shelf-on" }, p)).flex_none().w(s(18.0)).h(s(self.item_h())).flex().items_center().justify_center().rounded(s(t.r_button)).text_color(rgb(if can { t.item } else { t.mute }))
-                .when(can, |d| d.cursor_pointer().hover(|x| x.bg(rgb(t.hover)))).child(if by < 0.0 { "‹" } else { "›" })
+                .when(can, |d| d.cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover)))).child(if by < 0.0 { "‹" } else { "›" })
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
                     cx.stop_propagation();
                     let h = &m.shelf.scroll[p];

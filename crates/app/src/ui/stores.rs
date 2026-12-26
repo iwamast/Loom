@@ -222,7 +222,7 @@ impl Main {
     pub(super) fn home_body(&self, to: &Path, used: bool, error: Option<&str>, cx: &mut Context<Self>) -> Div {
         let t = th();
         let now = clio_catalog::places().map_or(String::new(), |p| p.1.to_string_lossy().into_owned());
-        let line = |a: &'static str, b: String| div().flex().flex_wrap().items_center().gap(s(8.0)).child(div().w(s(70.0)).flex_none().text_color(rgb(t.dim)).child(a)).child(mono(b));
+        let line = |a: &'static str, b: String| div().flex().flex_wrap().items_center().gap(s(8.0)).child(div().w(s(70.0)).flex_none().quiet(t.dim).child(a)).child(mono(b));
         let lost = self.homeless.is_some();
         let what = match (lost, used) {
             (true, _) => "ここにある個人データを使います。",
@@ -297,7 +297,7 @@ impl Main {
                 let none = Kind::of(&format!("x.{e}")) == Kind::Other;
                 let (name, id) = (e.clone(), SharedString::from(format!("ext-{e}")));
                 div().h(s(26.0)).flex_none().pl(s(9.0)).pr(s(1.0)).flex().items_center().gap(s(5.0)).rounded(s(13.0)).bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge)).child(e)
-                    .when(none, |d| d.child(div().text_size(s(t.size_tiny)).text_color(rgb(t.dim)).child("プレビューなし")))
+                    .when(none, |d| d.child(div().text_size(s(t.size_tiny)).quiet(t.dim).child("プレビューなし")))
                     .child(setup::way(icon_button(id, "close", "このフィルタから外す", false).size(s(22.0)).rounded(s(11.0)).border_1().border_color(rgba(0))).on_click(cx.listener(move |m, _, _, cx| m.change_exts(|own| filter::take_ext(own, k, &name), cx))))
             }).collect();
             let add = if x.ext_for == Some(k) {
@@ -531,7 +531,7 @@ impl Main {
             let place = self.recent.roots.iter().find(|r| clio_catalog::is_key_of(&c.key, r)).map_or_else(|| format!("場所は不明（番号 {}）", c.key.rsplit_once('_').map_or("", |k| k.1)), |r| r.display().to_string());
             let (ask, drop) = (c.key.clone(), c.key.clone());
             div().min_h(s(32.0)).px(s(8.0)).flex().flex_wrap().items_center().gap(s(8.0)).child(div().flex_1().min_w(s(160.0)).child(text(name)).child(say(place))).when(here, |d| d.child(div().flex_none().text_size(s(t.size_small)).text_color(rgb(t.heading)).child("いま開いています")))
-                .child(div().flex_none().font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.dim)).child(listing::file_size(c.size)))
+                .child(div().flex_none().font(t.mono.clone()).text_size(s(t.size_small)).quiet(t.dim).child(listing::file_size(c.size)))
                 .when(!here && !sure, |d| d.child(setup::way(button(("cache", i), "削除…")).on_click(cx.listener(move |m, _, _, cx| {
                     m.setup.as_mut().unwrap().doomed = Some(ask.clone());
                     cx.notify();

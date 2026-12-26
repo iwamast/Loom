@@ -160,10 +160,10 @@ impl Main {
         let key: SharedString = id.to_string().into();
         let (press, over, back) = (id.to_string(), id.to_string(), id.to_string());
         let small = |sign: &'static str, help: String, can: bool, f: Box<dyn Fn(&mut Bars)>, cx: &mut Context<Self>| {
-            setup::way(div().id(SharedString::from(format!("{sign}{id}"))).w(s(24.0)).h(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).border_1().border_color(rgba(0)).text_color(rgb(t.dim)).text_size(s(t.size_tiny)).child(sign))
+            setup::way(div().id(SharedString::from(format!("{sign}{id}"))).w(s(24.0)).h(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).border_1().border_color(rgba(0)).quiet(t.dim).text_size(s(t.size_tiny)).child(sign))
                 .tooltip(tip(help)).when(!can, |d| d.opacity(0.3))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .when(can, |d| d.cursor_pointer().hover(|x| x.bg(rgb(t.hover))).on_click(cx.listener(move |m, _, _, cx| m.change_bars(|b| f(b), cx))))
+                .when(can, |d| d.cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover)).text_color(rgb(t.dim_on))).on_click(cx.listener(move |m, _, _, cx| m.change_bars(|b| f(b), cx))))
         };
         let name = name_of(id);
         let chip = div().id(key).flex_none().h(s(28.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_color(rgb(if held { t.accent } else { t.raised_edge })).bg(rgb(if held { t.selected } else { t.raised })).text_color(rgb(t.item))
@@ -193,7 +193,7 @@ impl Main {
                 .child(div().flex_1().min_w_0().flex().flex_wrap().gap(s(4.0)).children(chips))
         };
         let row = |ids: &[String], cx: &mut Context<Self>| ids.iter().enumerate().map(|(i, id)| self.part_chip(id, Some((i, ids.len() - 1)), cx).into_any_element()).collect::<Vec<_>>();
-        let off: Vec<_> = if b.off.is_empty() { vec![div().pt(s(5.0)).text_color(rgb(t.dim)).child("なし").into_any_element()] } else { b.off.iter().map(|id| self.part_chip(id, None, cx).into_any_element()).collect() };
+        let off: Vec<_> = if b.off.is_empty() { vec![div().pt(s(5.0)).quiet(t.dim).child("なし").into_any_element()] } else { b.off.iter().map(|id| self.part_chip(id, None, cx).into_any_element()).collect() };
         div().id("bars-editor").min_h_0().overflow_y_scroll().m(s(4.0)).p(s(10.0)).flex().flex_col().gap(s(8.0)).rounded(s(t.r_pane)).border_1().border_dashed().border_color(rgb(t.accent)).bg(rgb(t.field)).text_size(s(t.size_list))
             .child(div().flex_none().flex().flex_wrap().items_center().gap(s(8.0))
                 .child(div().flex_none().font_weight(FontWeight::BOLD).text_color(rgb(t.heading)).child("レイアウトを編集"))

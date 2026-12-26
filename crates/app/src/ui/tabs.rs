@@ -350,7 +350,7 @@ impl Main {
                 let name = self.place_name(&v.p.folder);
                 let above = above.next().filter(|a| !a.is_empty());
                 let sign = match places::coll_of(&v.p.folder) {
-                    Some(c) => icon(if self.is_auto(c) { "auto" } else { "boxes" }, 13.0, t.dim),
+                    Some(c) => icon(if self.is_auto(c) { "auto" } else { "boxes" }, 13.0, if on { t.dim_on } else { t.dim }),
                     None => icon("folder", 14.0, self.tint(&v.p.folder)),
                 };
                 let here = on && j == tab.at && tab.panes.len() > 1;
@@ -359,7 +359,7 @@ impl Main {
                     .child(sign)
                     .child(div().min_w_0().flex()
                         // This gives way first.
-                        .children(above.map(|a| div().min_w_0().truncate().text_color(rgb(t.dim)).child(a)))
+                        .children(above.map(|a| div().min_w_0().truncate().quiet(if on { t.dim_on } else { t.dim }).child(a)))
                         .child(div().flex_none().max_w_full().truncate().child(name)))
             });
             let mut row: Vec<AnyElement> = vec![];
@@ -383,14 +383,14 @@ impl Main {
                 .text_size(s(t.size_list))
                 .text_color(rgb(if on { t.strong } else { t.dim }))
                 .when(on, |d| d.bg(rgb(t.tab)))
-                .when(!on, |d| d.hover(|x| x.bg(rgb(t.side))))
+                .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.side)).text_color(rgb(t.dim_on))))
                 .relative()
                 .tooltip(tip(full.join("　|　")))
                 .children(self.zone(&tab.panes[tab.at].p.folder, cx))
                 .children(row)
                 .child(
-                    div().id("close").size(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).hover(|x| x.bg(rgb(t.hover)))
-                        .child(icon("close", 9.0, t.faint))
+                    div().id("close").size(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).group(LIT).hover(|x| x.bg(rgb(t.hover)))
+                        .child(icon("close", 9.0, if on { t.faint_on } else { t.faint }))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |m, _, _, cx| m.close_one(id, cx))),
                 )
@@ -398,15 +398,15 @@ impl Main {
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.hold_tab(id, e.position)));
             self.slides.wrap(tab_key(id), Point::default(), tab)
         }).collect();
-        let add = div().id("add-tab").flex_none().w(s(28.0)).h(s(30.0)).flex().items_center().justify_center().rounded_t(s(4.0)).hover(|x| x.bg(rgb(t.side)))
+        let add = div().id("add-tab").flex_none().w(s(28.0)).h(s(30.0)).flex().items_center().justify_center().rounded_t(s(4.0)).group(LIT).hover(|x| x.bg(rgb(t.side)))
             .tooltip(tip(self.set.keys.hint("タブを追加", "new-tab"))).child(icon("plus", 13.0, t.dim)).on_click(cx.listener(|m, _, _, cx| m.new_tab(cx)));
         let setup = self.setup.as_ref().map(|x| {
             let on = x.front;
             div().id("setup-tab").map(tab_size).flex().items_center().gap(s(5.0)).pl(s(10.0)).pr(s(3.0)).rounded_t(s(4.0)).text_size(s(t.size_list)).text_color(rgb(if on { t.strong } else { t.dim })).cursor_pointer()
-                .when(on, |d| d.bg(rgb(t.tab))).when(!on, |d| d.hover(|x| x.bg(rgb(t.side))))
+                .when(on, |d| d.bg(rgb(t.tab))).when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.side)).text_color(rgb(t.dim_on))))
                 .child(icon("gear", 13.0, if on { t.dim_on } else { t.dim })).child(text("設定").flex_1().min_w_0())
                 .child(
-                    div().id("close-setup").size(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).hover(|x| x.bg(rgb(t.hover))).child(icon("close", 9.0, t.faint_on))
+                    div().id("close-setup").size(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).group(LIT).hover(|x| x.bg(rgb(t.hover))).child(icon("close", 9.0, if on { t.faint_on } else { t.faint }))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(|m, _, _, cx| m.close_setup(cx))),
                 )

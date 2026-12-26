@@ -49,8 +49,8 @@ impl Main {
         };
         let last = list.len().saturating_sub(1);
         let step = |i: usize, id: &'static str, sign: &'static str, help: &'static str, by: isize, can: bool, cx: &mut Context<Self>| {
-            div().id((id, i)).size(s(22.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).text_color(rgb(t.dim)).child(sign).when(!can, |d| d.opacity(0.25))
-                .when(can, |d| d.cursor_pointer().hover(|x| x.bg(rgb(t.hover))).tooltip(tip(help)).on_click(cx.listener(move |m, _, _, cx| m.menu_changed(|s| s.list(blank).swap(i, i.saturating_add_signed(by)), cx))))
+            div().id((id, i)).size(s(22.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).quiet(t.dim).child(sign).when(!can, |d| d.opacity(0.25))
+                .when(can, |d| d.cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover)).text_color(rgb(t.dim_on))).tooltip(tip(help)).on_click(cx.listener(move |m, _, _, cx| m.menu_changed(|s| s.list(blank).swap(i, i.saturating_add_signed(by)), cx))))
         };
         let edit = |id: (&'static str, usize), tool: Tool, cx: &mut Context<Self>| button(id, "設定").h(s(20.0)).on_click(cx.listener(move |m, _, w, cx| m.open_tool(tool.clone(), w, cx)));
         let name = |e: &str| {
@@ -58,13 +58,13 @@ impl Main {
             let d = div().flex_1().min_w_0().flex().items_center().gap(s(6.0));
             if e == LINE { d.child(div().h(px(1.0)).w_full().bg(rgb(t.dim))) } else { d.child(text(self.menu_set.label(e)).min_w_0()).when(lost, |d| d.child(div().flex_none().text_color(rgb(t.warn)).child("⚠ プログラムなし"))) }
         };
-        let row = || div().flex().items_center().gap(s(4.0)).h(s(26.0)).px(s(8.0)).rounded(s(t.r_button)).hover(|x| x.bg(rgb(t.band)));
+        let row = || div().flex().items_center().gap(s(4.0)).h(s(26.0)).px(s(8.0)).rounded(s(t.r_button)).group(LIT).hover(|x| x.bg(rgb(t.band)));
         let rows: Vec<_> = list.iter().enumerate().map(|(i, e)| {
             row().child(name(e))
                 .children(self.menu_set.tool(e).map(|x| edit(("edit", i), x.clone(), cx)))
                 .child(step(i, "up", "↑", "上へ", -1, i > 0, cx))
                 .child(step(i, "down", "↓", "下へ", 1, i < last, cx))
-                .child(div().id(("out", i)).size(s(22.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).cursor_pointer().hover(|x| x.bg(rgb(t.hover))).tooltip(tip("メニューから外す")).child(icon("close", 9.0, t.dim))
+                .child(div().id(("out", i)).size(s(22.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover))).tooltip(tip("メニューから外す")).child(icon("close", 9.0, t.dim))
                     .on_click(cx.listener(move |m, _, _, cx| m.menu_changed(|s| drop(s.list(blank).remove(i)), cx))))
         }).collect();
         let add: Vec<_> = [LINE.to_string()].into_iter().chain(self.menu_set.missing(blank)).enumerate().map(|(i, e)| {
@@ -176,7 +176,7 @@ impl Main {
 
     pub(super) fn tool_form(&self, f: &ToolForm, cx: &mut Context<Self>) -> Div {
         let t = th();
-        let line = |label: &'static str| div().flex().items_center().gap(s(10.0)).child(div().w(s(100.0)).flex_none().text_color(rgb(t.dim)).child(label));
+        let line = |label: &'static str| div().flex().items_center().gap(s(10.0)).child(div().w(s(100.0)).flex_none().quiet(t.dim).child(label));
         let boxed = |i: usize| div().flex_1().min_w_0().h(s(26.0)).px(s(6.0)).rounded(s(t.r_button)).bg(rgb(t.field)).border_1().border_color(rgb(t.raised_edge)).child(f.fields[i].clone());
         let rows = (0..5).map(|i| {
             line(FIELDS[i].0).child(boxed(i)).when(i == 1, |d| d.child(icon_button("browse", "folder", "プログラムを選ぶ", false).on_click(cx.listener(|m, _, w, cx| m.choose_program(w, cx)))))

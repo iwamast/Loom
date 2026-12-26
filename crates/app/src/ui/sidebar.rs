@@ -168,7 +168,7 @@ impl Main {
         let t = th();
         let list = self.open.is_some().then(|| {
             if self.side.is_empty() {
-                return div().px(s(16.0)).py(s(24.0)).flex().flex_col().items_center().text_color(rgb(t.faint)).child("表示する欄がありません").child("右クリックで選べます").into_any_element();
+                return div().px(s(16.0)).py(s(24.0)).flex().flex_col().items_center().quiet(t.faint).child("表示する欄がありません").child("右クリックで選べます").into_any_element();
             }
             list(self.side_list.clone(), cx.processor(|m, i, w, cx| {
                 let key = side_key(&m.side[i]);
@@ -199,7 +199,7 @@ impl Main {
         let t = th();
         let on = self.setup_front();
         div().id("open-setup").flex_none().h(s(32.0)).mx(s(6.0)).px(s(8.0)).flex().items_center().gap(s(8.0)).rounded(s(t.r_button)).cursor_pointer().text_color(rgb(t.item))
-            .when(on, |d| d.bg(rgb(t.selected))).when(!on, |d| d.hover(|x| x.bg(rgb(t.band))))
+            .when(on, |d| d.bg(rgb(t.selected))).when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.band))))
             .tooltip(tip(self.set.keys.hint("設定を開く", "settings")))
             .child(icon("gear", 15.0, if on { t.dim_on } else { t.dim })).child("設定")
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -451,7 +451,8 @@ impl Main {
         let root = out && r.depth == 0;
         let full = root.then(|| self.place_text(rel));
         let name = if root { name.flex_none().max_w(relative(0.6)) } else { name.flex_1().min_w_0() };
-        let mark = (r.has_children && (r.depth > 0 || out)).then(|| icon(if r.open { "down" } else { "right" }, 9.0, t.faint));
+        let on = *rel == self.tabs.cur().p.folder;
+        let mark = (r.has_children && (r.depth > 0 || out)).then(|| icon(if r.open { "down" } else { "right" }, 9.0, if on { t.faint_on } else { t.faint }));
         line
             .pl(s(6.0 + (r.depth + usize::from(out)) as f32 * 12.0 - if out { 6.0 } else { 0.0 }))
             .gap(s(4.0))
@@ -467,7 +468,7 @@ impl Main {
             .child(icon("folder", 15.0, self.tint(rel)))
             .child(name)
             // Of long paths the end is shown, where they differ most.
-            .when_some(full.clone(), |d, f| d.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().text_size(s(t.size_tiny)).text_color(rgb(t.faint_on)).child(f)))
+            .when_some(full.clone(), |d, f| d.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().text_size(s(t.size_tiny)).quiet(if on { t.faint_on } else { t.faint }).child(f)))
             .when_some(full, |d, f| d.tooltip(tip(format!("{f}　右クリックで登録を外せます"))))
             .children(self.zone(rel, cx))
             .when(self.is_cut(rel), |d| d.opacity(0.5))
@@ -493,17 +494,17 @@ impl Main {
         if naming {
             return row.child(self.name_box()).into_any_element();
         }
-        let auto = self.is_auto(id);
+        let (auto, on) = (self.is_auto(id), coll_of(&self.tabs.cur().p.folder) == Some(id));
         let place = format!("{COLL}{id}");
         let (go, press, ask) = (place.clone(), id.to_string(), id.to_string());
         let count = self.counts.get(id).map_or(String::new(), |n| listing::thousands(n.0 as u64));
         let lost = self.lost_in(id) > 0;
         row.children(self.zone(&place, cx)).cursor_pointer()
             .tooltip(tip(if auto { "条件に合うものが自動で集まります".to_string() } else { "ファイルをドラッグして追加できます".to_string() + &self.rename_hint("名前を変更") }))
-            .child(icon(if auto { "auto" } else { "boxes" }, 14.0, t.dim))
+            .child(icon(if auto { "auto" } else { "boxes" }, 14.0, if on { t.dim_on } else { t.dim }))
             .child(text(self.coll_name(id)).flex_1().min_w_0())
             .when(lost, |d| d.child(div().flex_none().text_color(rgb(t.warn)).child("⚠")))
-            .child(div().flex_none().text_size(s(t.size_small)).text_color(rgb(t.faint_on)).child(count))
+            .child(div().flex_none().text_size(s(t.size_small)).quiet(if on { t.faint_on } else { t.faint }).child(count))
             .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, w, cx| {
                 cx.stop_propagation();
                 w.focus(&m.side_focus, cx);
@@ -536,7 +537,7 @@ impl Main {
                 .border_1()
                 .border_color(ring)
                 .when(on, |d| d.bg(rgb(t.selected)))
-                .when(!on, |d| d.hover(|x| x.bg(rgb(t.band))))
+                .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.band))))
         };
         let naming = self.naming.as_ref() == Some(this);
         let open = &self.tabs.cur().p.folder;
@@ -544,7 +545,7 @@ impl Main {
             SideRow::Head(sec) => self.side_head(*sec, i, here, cx),
             SideRow::Hint(h) => {
                 let zone = (i > 0 && self.side[i - 1] == SideRow::Head(Section::Outside)).then(|| self.zone(TO_OUTSIDE, cx)).flatten();
-                div().relative().h(s(t.side_row)).pl(s(26.0)).flex().items_center().text_color(rgb(t.faint)).text_size(s(t.size_small)).children(zone).child(div().min_w_0().truncate().child(h.clone())).into_any_element()
+                div().relative().h(s(t.side_row)).pl(s(26.0)).flex().items_center().quiet(t.faint).text_size(s(t.size_small)).children(zone).child(div().min_w_0().truncate().child(h.clone())).into_any_element()
             }
             SideRow::Favorite(path) => self.favorite_row(path, line(("fav", i), here && self.side_at.as_ref() == Some(this)), i, here, cx).into_any_element(),
             SideRow::Folder(rel) => self.tree_row(rel, line(("tree", i), rel == open), false, cx),
@@ -560,7 +561,7 @@ impl Main {
                 row
                     .cursor_pointer()
                     .tooltip(tip(format!("クリックでこのタグの付いたものに絞り込み{}", self.rename_hint("名前を変更・統合"))))
-                    .child(icon("tag", 14.0, t.dim))
+                    .child(icon("tag", 14.0, if on { t.dim_on } else { t.dim }))
                     .child(text(tag.clone()).flex_1().min_w_0())
                     .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, w, cx| {
                         cx.stop_propagation();
@@ -601,7 +602,7 @@ impl Main {
         let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(path, self.prefs.full_paths));
         let (this, remove, ask) = (path.to_string(), path.to_string(), path.to_string());
         let zone = e.filter(|e| e.kind == Kind::Dir).and_then(|_| self.zone(path, cx));
-        row.group("fav")
+        row.group(LIT)
             .on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(path.into()), cx))
             .children(zone)
             .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
@@ -610,10 +611,10 @@ impl Main {
             }))
             .tooltip(tip(if lost { format!("見つかりません: {full}") } else { full }))
             .child(mark)
-            .child(text(label).flex_1().min_w_0().when(lost, |d| d.text_color(rgb(t.faint))))
+            .child(text(label).flex_1().min_w_0().when(lost, |d| d.quiet(t.faint)))
             .when(lost, |d| d.child(div().flex_none().text_color(rgb(t.warn)).child("⚠")))
             .child(
-                div().id("unfav").flex_none().size(s(24.0)).flex().items_center().justify_center().invisible().group_hover("fav", |x| x.visible())
+                div().id("unfav").flex_none().size(s(24.0)).flex().items_center().justify_center().invisible().group_hover(LIT, |x| x.visible())
                     .child(icon("close", 10.0, t.dim))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
                         cx.stop_propagation();

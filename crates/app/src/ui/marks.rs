@@ -301,7 +301,7 @@ impl Main {
     pub(super) fn tag_panel(&mut self, cx: &mut Context<Self>) -> Div {
         if self.tabs.cur().selected.iter().any(|r| outside(r)) {
             return div().flex_none().child(band("タグ").mx(s(6.0)).px(s(12.0))).child(
-                div().px(s(12.0)).pt(s(8.0)).text_color(rgb(th().dim)).text_size(s(th().size_small)).child("外部フォルダのファイルには、タグ・お気に入り・シェルフ・コレクションは使えません（プロジェクトに入れると使えます）"),
+                div().px(s(12.0)).pt(s(8.0)).quiet(th().dim).text_size(s(th().size_small)).child("外部フォルダのファイルには、タグ・お気に入り・シェルフ・コレクションは使えません（プロジェクトに入れると使えます）"),
             );
         }
         let sel: Vec<String> = self.tabs.cur().selected.iter().filter(|r| self.entries.contains_key(*r)).cloned().collect();
@@ -318,7 +318,7 @@ impl Main {
             let label = if n == sel.len() { tag.clone() } else { format!("{tag}（{n}/{}）", sel.len()) };
             div().flex().items_center().max_w_full().h(s(24.0)).pl(s(8.0)).rounded(px(2.0)).bg(rgb(t.thumb)).child(text(label).min_w_0()).child(
                 div().id(("untag", i)).flex_none().size(s(22.0)).flex().items_center().justify_center().cursor_pointer().tooltip(tip("このタグを外す"))
-                    .hover(|x| x.bg(rgb(t.hover))).child(icon("close", 9.0, t.dim))
+                    .group(LIT).hover(|x| x.bg(rgb(t.hover))).child(icon("close", 9.0, t.dim))
                     .on_click(cx.listener(move |m, _, _, cx| {
                         let r = m.marks.remove_tag(&m.chosen(), &tag);
                         m.marked(r, cx);
@@ -326,7 +326,7 @@ impl Main {
             )
         }).collect();
         let offers: Vec<_> = offered.into_iter().enumerate().map(|(i, tag)| {
-            button(("offer", i), format!("＋ {tag}")).max_w_full().bg(rgb(t.side)).text_color(rgb(t.dim)).on_click(cx.listener(move |m, _, _, cx| {
+            button(("offer", i), "").max_w_full().bg(rgb(t.side)).child(text(format!("＋ {tag}")).min_w_0().quiet(t.dim)).on_click(cx.listener(move |m, _, _, cx| {
                 m.add_tag(&tag, cx);
                 m.tag_input.update(cx, |x, cx| x.set_text("", cx));
             }))

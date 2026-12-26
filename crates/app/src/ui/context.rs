@@ -637,12 +637,12 @@ impl Main {
             }
             div().id(("context", i)).flex().items_center().gap(s(20.0)).h(s(26.0)).px(s(12.0)).text_size(s(t.size_list)).text_color(rgb(if r.off { t.dim } else { t.item }))
                 .when(r.off, |d| d.opacity(0.6))
-                .when(!r.off, |d| d.cursor_pointer().hover(|x| x.bg(rgb(t.hover))).on_click(cx.listener(move |m, _, w, cx| m.choose(i, w, cx))))
+                .when(!r.off, |d| d.cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover))).on_click(cx.listener(move |m, _, w, cx| m.choose(i, w, cx))))
                 .when(c.hot == Some(i), |d| d.bg(rgb(t.hover)))
                 .when_some(r.tick, |d, on| d.gap(s(8.0)).child(div().w(s(14.0)).flex_none().child(if on { "✓" } else { "" })))
                 .when_some(r.color, |d, c| d.gap(s(8.0)).child(div().flex_none().size(s(10.0)).rounded(px(2.0)).bg(rgb(c))))
                 .child(text(r.name.clone()).flex_1().min_w_0())
-                .child(div().flex_none().text_size(s(t.size_small)).text_color(rgb(t.faint)).child(r.key.clone()))
+                .child(div().flex_none().text_size(s(t.size_small)).quiet(if c.hot == Some(i) { t.faint_on } else { t.faint }).child(r.key.clone()))
                 .into_any_element()
         });
         let list = div().id("context-menu").occlude().w(s(wide)).max_h(s(600.0)).overflow_y_scroll().py(s(4.0)).bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge)).rounded(s(t.r_band)).shadow_lg()

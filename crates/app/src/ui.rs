@@ -32,7 +32,7 @@ mod tests;
 
 use crate::engine::{Engine, Event};
 use crate::filter::{self, Filter};
-use crate::icons::icon;
+use crate::icons::{LIT, Quiet, icon};
 use crate::images::{Images, Loaded, Want};
 use crate::listing::{self, Entries, TreeRow};
 use crate::theme::{s, shade, th};

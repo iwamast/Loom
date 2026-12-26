@@ -104,7 +104,7 @@ impl Main {
         self.search.update(cx, |x, _| x.placeholder = hint.into());
         let focused = self.search.read(cx).focus.is_focused(window);
         let found = (!self.tabs.cur().filter.text.is_empty()).then(|| {
-            div().flex_none().flex().items_center().text_size(s(t.size_small)).text_color(rgb(t.dim)).child(format!("{} 件", listing::thousands(self.tabs.cur().items.len() as u64)))
+            div().flex_none().flex().items_center().text_size(s(t.size_small)).quiet(t.dim).child(format!("{} 件", listing::thousands(self.tabs.cur().items.len() as u64)))
                 .child(icon_button("clear-text", "close", "検索をやめる（Esc）", false).on_click(cx.listener(|m, _, _, cx| m.search.update(cx, |x, cx| x.set_text("", cx)))))
         });
         let (at, open) = (self.search_at.clone(), self.finder.open);

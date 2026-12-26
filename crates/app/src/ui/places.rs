@@ -465,7 +465,7 @@ impl Main {
     pub(super) fn place_bar(&self, p: usize, cx: &mut Context<Self>) -> Option<Div> {
         let t = th();
         let v = self.tabs.pane(p);
-        let bar = || div().flex_none().flex().items_center().gap(s(8.0)).min_h(s(26.0)).px(s(10.0)).bg(rgb(t.side)).border_b_1().border_color(rgb(t.edge)).text_size(s(t.size_small)).text_color(rgb(t.dim));
+        let bar = || div().flex_none().flex().items_center().gap(s(8.0)).min_h(s(26.0)).px(s(10.0)).bg(rgb(t.side)).border_b_1().border_color(rgb(t.edge)).text_size(s(t.size_small)).quiet(t.dim);
         if let Some(c) = coll_of(&v.p.folder) {
             let auto = self.is_auto(c);
             let help = match c {

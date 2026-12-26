@@ -383,7 +383,7 @@ impl Main {
             let on = i.read(cx).focus.is_focused(window);
             div().flex_1().min_w(s(80.0)).h(s(24.0)).px(s(6.0)).rounded(s(t.r_button)).bg(rgb(t.field)).border_1().border_color(rgb(if on { t.focus } else { t.raised_edge })).child(i.clone())
         };
-        let label = |x: &'static str| div().flex_none().w(s(36.0)).text_color(rgb(t.dim)).child(x);
+        let label = |x: &'static str| div().flex_none().w(s(36.0)).quiet(t.dim).child(x);
         let swatches: Vec<_> = COLORS.iter().enumerate().map(|(i, c)| {
             let c = *c;
             div().id(("swatch", i)).flex_none().size(s(24.0)).flex().items_center().justify_center().rounded(s(4.0)).border_1().border_color(if f.color == c { ring(Spot::Color, t.strong) } else { rgba(0) }).cursor_pointer()
@@ -431,7 +431,7 @@ impl Main {
                     button(("form-kind", i * 8 + k), KINDS[k]).when(on, |b| b.bg(rgb(t.selected)).text_color(rgb(t.strong))).border_color(ring(Spot::Kind(i, k), if on { t.accent } else { t.raised_edge })).on_click(press(Spot::Kind(i, k)))
                 }).collect::<Vec<_>>())
             } else {
-                field(&l.value, cx).when(!unit.is_empty(), |d| d.flex().items_center().gap(s(4.0)).child(div().flex_none().text_color(rgb(t.faint)).child(unit)))
+                field(&l.value, cx).when(!unit.is_empty(), |d| d.flex().items_center().gap(s(4.0)).child(div().flex_none().quiet(t.faint).child(unit)))
             };
             rows.push(div().flex().items_center().gap(s(6.0)).child(look).child(value)
                 .child(button(("other", i), ops[l.other as usize]).border_color(ring(Spot::Other(i), t.raised_edge)).tooltip(tip(format!("クリックで「{}」に変える", ops[!l.other as usize]))).on_click(press(Spot::Other(i))))

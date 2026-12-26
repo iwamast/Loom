@@ -198,8 +198,8 @@ impl Main {
             None => String::new(),
         };
         let side = |label: &'static str, p: &Path| {
-            div().flex().gap(s(10.0)).child(div().w(s(76.0)).flex_none().text_color(rgb(t.faint)).child(label)).child(
-                div().flex_1().min_w_0().child(text(place(p)).text_color(rgb(t.item))).child(div().text_color(rgb(t.dim)).text_size(s(t.size_small)).child(describe(p))),
+            div().flex().gap(s(10.0)).child(div().w(s(76.0)).flex_none().quiet(t.faint).child(label)).child(
+                div().flex_1().min_w_0().child(text(place(p)).text_color(rgb(t.item))).child(div().quiet(t.dim).text_size(s(t.size_small)).child(describe(p))),
             )
         };
         let both = c.from_dir && c.to_dir;
@@ -222,7 +222,7 @@ impl Main {
             .child(div().text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(c.to.file_name().unwrap_or_default().to_string_lossy().into_owned()))
             .child(side("今あるもの", &c.to))
             .child(side("入れるもの", &c.from))
-            .child(div().text_color(rgb(t.dim)).text_size(s(t.size_small)).child("「置き換える」を選ぶと、今あるほうはごみ箱に入ります（元に戻せます）。"))
+            .child(div().quiet(t.dim).text_size(s(t.size_small)).child("「置き換える」を選ぶと、今あるほうはごみ箱に入ります（元に戻せます）。"))
             .child(tick)
             .child(buttons)
     }
@@ -236,7 +236,7 @@ impl Main {
                 .child(div().text_color(rgb(t.item)).child(files::relative(&root, &f.path).map_or_else(|| f.path.display().to_string(), |r| format!("/{r}"))))
                 .child(div().text_color(rgb(t.warn)).text_size(s(t.size_small)).child(f.why.clone()))
         });
-        let more = (list.len() > SHOWN).then(|| div().pt(s(6.0)).text_color(rgb(t.dim)).child(format!("ほか {} 件", list.len() - SHOWN)));
+        let more = (list.len() > SHOWN).then(|| div().pt(s(6.0)).quiet(t.dim).child(format!("ほか {} 件", list.len() - SHOWN)));
         div().flex().flex_col().min_h_0()
             .child(div().flex_none().child(format!("{title}: {} 件はできませんでした。これらのファイルは元のままです。", list.len())))
             .child(div().id("failures").flex_1().min_h_0().overflow_y_scroll().px(s(8.0)).rounded(s(t.r_button)).bg(rgb(t.field)).children(rows).children(more))
@@ -255,7 +255,7 @@ impl Main {
         div().flex().flex_col()
             .child(div().flex().gap(s(8.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(div().flex_none().text_color(rgb(t.warn)).child("⚠")).child(div().min_w_0().child(format!("「{label}」が見つかりません"))))
             .child("移動か削除された可能性があります。登録は残っています。")
-            .child(div().px(s(10.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(t.field)).text_color(rgb(t.dim)).font(t.mono.clone()).text_size(s(t.size_small)).child(full))
+            .child(div().px(s(10.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(t.field)).quiet(t.dim).font(t.mono.clone()).text_size(s(t.size_small)).child(full))
             .child(div().flex().flex_wrap().justify_end().gap(s(6.0))
                 .child(button("lost-remove", if link == Link::Favorite { "お気に入りから外す" } else { "シェルフから外す" }).h(s(28.0)).px(s(12.0)).on_click(cx.listener(move |m, _, w, cx| {
                     m.close_dialog(w, cx);
@@ -285,10 +285,10 @@ impl Main {
             let (id, stopping) = (j.id, j.shared.cancel.load(Ordering::Relaxed));
             let state = if stopping { "中止しています…".into() } else if total == 0 { "準備中…".into() } else { format!("{:.0}%", part * 100.0) };
             div().flex().flex_col().gap(s(5.0)).p(s(10.0))
-                .child(div().flex().items_center().gap(s(8.0)).child(text(j.title.clone()).flex_1().min_w_0().text_color(rgb(t.strong))).child(div().flex_none().text_color(rgb(t.dim)).child(state))
+                .child(div().flex().items_center().gap(s(8.0)).child(text(j.title.clone()).flex_1().min_w_0().text_color(rgb(t.strong))).child(div().flex_none().quiet(t.dim).child(state))
                     .when(!stopping, |d| d.child(button(("cancel", id), "キャンセル").on_click(cx.listener(move |m, _, _, cx| m.cancel_job(id, cx))))))
                 .child(div().h(s(4.0)).w_full().rounded(px(2.0)).bg(rgb(t.raised_edge)).child(div().h_full().w(relative(part)).rounded(px(2.0)).bg(rgb(t.accent))))
-                .child(text(j.shared.name.lock().unwrap().clone()).text_size(s(t.size_small)).text_color(rgb(t.faint)))
+                .child(text(j.shared.name.lock().unwrap().clone()).text_size(s(t.size_small)).quiet(t.faint))
         }).collect();
         (!rows.is_empty()).then(|| {
             // Above the status bar and the bar at the bottom of a pane; with one pane over the other, not up to the bar of the upper one.

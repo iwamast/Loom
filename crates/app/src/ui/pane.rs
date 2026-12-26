@@ -18,8 +18,6 @@ const LABEL_H: f32 = 43.0;
 const PLACE_H: f32 = 14.0;
 /// Width of the folder beside a name in the list.
 pub(super) const PLACE_W: f32 = 132.0;
-/// Lines between the heads of the list.
-const DIVIDER: u32 = 0x7a7a7a;
 /// Between two columns of the list.
 const BETWEEN: f32 = 16.0;
 /// A head changes places with a wide neighbour once the mouse is this far over it, not only at its middle.
@@ -266,8 +264,8 @@ impl Main {
                 let name = self.rename_box(self.tabs.pane(p).id, &e.rel)
                     .unwrap_or_else(|| text(e.name().to_string()).text_size(s(t.size_list)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.item)).when(dir, |d| d.text_center()));
                 let label = div().px(s(6.0)).pt(s(4.0)).child(name)
-                    .when(what != "none", |d| d.child(text(more).text_size(s(t.size_tiny)).text_color(rgb(faint))))
-                    .when(flat, |d| d.child(place(&e.rel).text_size(s(t.size_tiny)).text_color(rgb(faint))));
+                    .when(what != "none", |d| d.child(text(more).text_size(s(t.size_tiny)).quiet(faint)))
+                    .when(flat, |d| d.child(place(&e.rel).text_size(s(t.size_tiny)).quiet(faint)));
                 row = row.child(
                     self.item(p, &e, i, cx)
                         .w(s(w))
@@ -278,7 +276,7 @@ impl Main {
                         .border(s(2.0))
                         .border_color(rgb(ring))
                         .bg(rgb(if dir && !on { ground } else if on { t.selected } else { t.raised }))
-                        .when(!on, |d| d.hover(|x| x.bg(rgb(t.hover)).border_color(rgb(t.hover))))
+                        .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.hover)).border_color(rgb(t.hover))))
                         .child(div().size(s(side)).when(!dir, |d| d.bg(rgb(t.thumb))).child(pic))
                         .when(!dir, |d| d.child(div().h(s(3.0)).w_full().bg(rgb(kind_color(&e)))))
                         .child(label)
@@ -384,7 +382,7 @@ impl Main {
                 .when(gone(id), |d| d.opacity(0.0))
                 .tooltip(tip(if key.is_some() { "クリックで並べ替え　ドラッグで列を移動　右クリックで項目を選ぶ" } else { "ドラッグで列を移動　右クリックで項目を選ぶ" }))
                 .child(text(format!("{}{mark}", column_name(id))))
-                .child(self.edge_grip(p, id, last != Some(id) || id == NAME && fit.place.is_some(), BETWEEN, DIVIDER, cx))
+                .child(self.edge_grip(p, id, last != Some(id) || id == NAME && fit.place.is_some(), BETWEEN, t.divider, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.head = Some(HeadDrag { pane: p, id, from: e.position, moved: false, to: None })))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
@@ -424,7 +422,7 @@ impl Main {
                     // The folder stays beside the name.
                     let name = cell(id, cx);
                     let name = if fit.grow { name.flex_1().min_w(s(w)) } else { name.w(s(w)).flex_none() };
-                    return [Some(put(id, name.into_any_element())), fit.place.map(|w| div().relative().h_full().flex().items_center().w(s(w)).flex_none().child(self.edge_grip(p, "path", last != Some(NAME), BETWEEN, DIVIDER, cx)).when(gone(NAME), |d| d.opacity(0.0)).child(text("場所"))).map(|d| self.slides.wrap(format!("place {p}"), aside(NAME), d).into_any_element())];
+                    return [Some(put(id, name.into_any_element())), fit.place.map(|w| div().relative().h_full().flex().items_center().w(s(w)).flex_none().child(self.edge_grip(p, "path", last != Some(NAME), BETWEEN, t.divider, cx)).when(gone(NAME), |d| d.opacity(0.0)).child(text("場所"))).map(|d| self.slides.wrap(format!("place {p}"), aside(NAME), d).into_any_element())];
                 }
                 [Some(put(id, cell(id, cx).w(s(w)).flex_none().when(["size", "tris"].contains(&id), |d| d.justify_end()).into_any_element())), None]
             }).flatten().collect::<Vec<_>>())
@@ -442,21 +440,21 @@ impl Main {
                 Some(o) if !dir => self.file_icon(&o.project.abs(&e.rel), e.key, !e.online, f32::from(s(icon_size)), scale),
                 _ => self.picture(&e, f32::from(s(icon_size)), scale),
             };
-            let dim = |x: String, w: f32| text(x).w(s(w)).flex_none().text_color(rgb(if on { t.dim_on } else { t.dim }));
+            let dim = |x: String, w: f32| text(x).w(s(w)).flex_none().quiet(if on { t.dim_on } else { t.dim });
             let mono = |x: String, w: f32| dim(x, w).font(t.mono.clone()).text_size(s(t.size_small));
             let own = fit.cells.iter().find(|c| c.0 == NAME).map_or(LEAST_NAME, |c| c.1);
             let mut name = Some(
                 div().when(fit.grow, |d| d.flex_1().min_w(s(own))).when(!fit.grow, |d| d.w(s(own)).flex_none().overflow_hidden()).flex().items_center().gap(s(8.0)).child(div().flex_none().size(s(icon_size)).child(pic))
                     .child(self.rename_box(self.tabs.pane(p).id, &e.rel).unwrap_or_else(|| text(e.name().to_string()).min_w_0()))
-                    .when(flat && fit.place.is_none(), |d| d.child(place(&e.rel).flex_1().text_size(s(t.size_small)).text_color(rgb(if on { t.faint_on } else { t.faint }))))
+                    .when(flat && fit.place.is_none(), |d| d.child(place(&e.rel).flex_1().text_size(s(t.size_small)).quiet(if on { t.faint_on } else { t.faint })))
                     .when(self.marks.is_favorite(&e.rel), |d| d.child(icon("star-on", 11.0, t.warn)))
-                    .when(e.online, |d| d.child(icon("cloud", 12.0, t.dim))),
+                    .when(e.online, |d| d.child(icon("cloud", 12.0, if on { t.dim_on } else { t.dim }))),
             );
-            let mut folder = fit.place.map(|w| place(&e.rel).w(s(w)).flex_none().text_color(rgb(if on { t.dim_on } else { t.dim })));
+            let mut folder = fit.place.map(|w| place(&e.rel).w(s(w)).flex_none().quiet(if on { t.dim_on } else { t.dim }));
             let cells: Vec<_> = fit.cells.iter().flat_map(|&(id, w)| if id == NAME { [name.take(), folder.take()] } else { [Some(match id {
                 "tags" | "dims" | "kind" => dim(self.cell_text(id, &e), w),
                 "time" | "added" => mono(self.cell_text(id, &e), w),
-                "path" => place(&e.rel).w(s(w)).flex_none().text_color(rgb(if on { t.dim_on } else { t.dim })),
+                "path" => place(&e.rel).w(s(w)).flex_none().quiet(if on { t.dim_on } else { t.dim }),
                 _ => mono(self.cell_text(id, &e), w).text_right(),
             }), None] }).flatten().collect();
             Some(
@@ -470,7 +468,7 @@ impl Main {
                     .text_size(s(t.size_list))
                     .text_color(rgb(t.item))
                     .when(on, |d| d.bg(rgb(t.selected)))
-                    .when(!on, |d| d.hover(|x| x.bg(rgb(t.band))))
+                    .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.band))))
                     .children(cells),
             )
         })
@@ -480,7 +478,7 @@ impl Main {
     /// In place of the panes while no project is open.
     pub(super) fn welcome(&self, cx: &mut Context<Self>) -> Div {
         let hint = if self.opening > 0 && self.error.is_none() { "開いています…" } else { "プロジェクトのフォルダを選んでください" };
-        div().size_full().flex().flex_col().gap(s(12.0)).items_center().justify_center().bg(rgb(th().pane)).text_color(rgb(th().dim)).child(hint)
+        div().size_full().flex().flex_col().gap(s(12.0)).items_center().justify_center().bg(rgb(th().pane)).quiet(th().dim).child(hint)
             .child(button("pick", "フォルダを開く…").on_click(cx.listener(|m, _, w, cx| m.pick_folder(w, cx))))
     }
 
@@ -514,7 +512,7 @@ impl Main {
             };
             let (hint, again) = self.outside_hint(i, cx).unwrap_or((hint.into(), None));
             let clear = self.tabs.pane(i).filter.active().then(|| button("clear2", "条件をクリア").on_click(cx.listener(|m, _, _, cx| m.clear_filter(cx))));
-            files.flex().flex_col().gap(s(12.0)).items_center().justify_center().text_color(rgb(t.dim)).child(div().px(s(16.0)).text_center().child(hint)).children(again).children(clear)
+            files.flex().flex_col().gap(s(12.0)).items_center().justify_center().quiet(t.dim).child(div().px(s(16.0)).text_center().child(hint)).children(again).children(clear)
         } else {
             match self.tabs.pane(i).p.view {
                 ViewMode::Tile => {
@@ -612,7 +610,7 @@ impl Main {
             .border_t_1()
             .border_color(rgb(t.edge))
             .text_size(s(t.size_small))
-            .text_color(rgb(t.faint))
+            .quiet(t.faint)
             .child(text(left).flex_1().min_w_0())
             .children(self.low_tools(p, width, cx))
     }

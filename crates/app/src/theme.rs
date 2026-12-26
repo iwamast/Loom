@@ -32,6 +32,9 @@ pub const FONTS: [(&str, &str, &[&str]); 6] = [
     ("meiryo", "Meiryo UI（Windows 標準）", &["Meiryo UI"]),
 ];
 
+/// Quiet text on what is selected, pointed at or pressed.
+const LIT: u32 = 0xc8c8c8;
+
 /// Colours are 0xRRGGBB; sizes are at 100 % scale.
 #[derive(Clone)]
 pub struct Theme {
@@ -77,6 +80,8 @@ pub struct Theme {
     pub key: u32,
     pub pill: u32,
     pub pill_edge: u32,
+    /// Between the heads of a list.
+    pub divider: u32,
     // text
     pub text: u32,
     pub item: u32,
@@ -91,7 +96,7 @@ pub struct Theme {
     pub accent: u32,
     pub on_accent: u32,
     pub selected: u32,
-    /// `dim` and `faint` where the background is `selected`.
+    /// `dim` and `faint` where something is selected, pointed at or pressed.
     pub dim_on: u32,
     pub faint_on: u32,
     pub focus: u32,
@@ -133,13 +138,13 @@ impl Theme {
         let japanese = pick(&["Noto Sans JP", "Yu Gothic UI"]);
         let face = |name: String| Font { fallbacks: Some(FontFallbacks::from_fonts(vec![japanese.clone()])), ..font(name) };
         Self {
-            window: 0x0f0f0f, title: 0x151515, edge: 0x0a0a0a, side: 0x1a1a1a, aside: 0x1a1a1a, center: 0x141414,
-            pane: 0x1e1e1e, pane_off: 0x1e1e1e, tab: 0x242424, pane_edge: 0x2a2a2a, band: 0x242424, field: 0x161616,
-            raised: 0x2a2a2a, raised_edge: 0x383838, item_edge: 0x333333, lost_edge: 0x6a5a3a, bar: 0x4a4a4a, bar_w: 1.0, mute: 0x6a6a6a, quick: 0x131313, logo: 0xc8c8c8, close: 0xb03030, kind_other: 0x7a7a7a, shelf: 0x1f1f1f, shelf_tabs: 0x171717, hover: 0x383838, thumb: 0x2e2e2e, preview: 0x232323,
-            popup: 0x262626, popup_edge: 0x4a4a4a, picked: 0x3f3f3f, key: 0x333333, pill: 0x303030, pill_edge: 0x484848,
-            text: 0xd0d0d0, item: 0xe0e0e0, strong: 0xececec, dim: 0x9a9a9a, faint: 0x909090, heading: 0xc2b291, help: 0x8c8c8c,
-            accent: 0x5f7ea3, on_accent: 0x0b0b0b, selected: 0x2d3f55, dim_on: 0x9a9a9a, faint_on: 0x909090, focus: 0x8ab4f0, warn: 0xe0b050,
-            mesh: 0x5f97a8, texture: 0xa86c66, hda: 0xb08a5c, sbsar: 0x8b7ca8, other: 0x4a4a4a,
+            window: 0x1b1b1b, title: 0x202020, edge: 0x171717, side: 0x232323, aside: 0x232323, center: 0x1f1f1f,
+            pane: 0x2d2d2d, pane_off: 0x2d2d2d, tab: 0x353535, pane_edge: 0x3b3b3b, band: 0x353535, field: 0x202020,
+            raised: 0x3b3b3b, raised_edge: 0x4a4a4a, item_edge: 0x454545, lost_edge: 0x7c6c4c, bar: 0x5c5c5c, bar_w: 1.0, mute: 0x7c7c7c, quick: 0x181818, logo: 0xc8c8c8, close: 0xb03030, kind_other: 0x8c8c8c, shelf: 0x2e2e2e, shelf_tabs: 0x212121, hover: 0x4a4a4a, thumb: 0x3f3f3f, preview: 0x343434,
+            popup: 0x373737, popup_edge: 0x5c5c5c, picked: 0x515151, key: 0x454545, pill: 0x414141, pill_edge: 0x5a5a5a, divider: 0x8c8c8c,
+            text: 0xd0d0d0, item: 0xe0e0e0, strong: 0xececec, dim: 0xb0b0b0, faint: 0xa8a8a8, heading: 0xc2b291, help: 0xa2a2a2,
+            accent: 0x5f7ea3, on_accent: 0x0b0b0b, selected: 0x38506c, dim_on: LIT, faint_on: LIT, focus: 0x8ab4f0, warn: 0xe0b050,
+            mesh: 0x5f97a8, texture: 0xa86c66, hda: 0xb08a5c, sbsar: 0x8b7ca8, other: 0x5c5c5c,
             folder: [0xa07e4a, 0x937444, 0x8d6f41, 0x80653b],
             r_panel: 8.0, r_pane: 6.0, r_band: 5.0, r_button: 3.0,
             side_row: 24.0, list_row: 26.0,
@@ -161,22 +166,23 @@ impl Theme {
         let gray = |v: u32| (v & 0xff) as f32 / 255.0;
         for c in [
             &mut t.window, &mut t.title, &mut t.edge, &mut t.side, &mut t.aside, &mut t.center, &mut t.pane, &mut t.pane_off, &mut t.tab, &mut t.pane_edge, &mut t.band, &mut t.field, &mut t.raised, &mut t.raised_edge,
-            &mut t.item_edge, &mut t.bar, &mut t.mute, &mut t.quick, &mut t.shelf, &mut t.shelf_tabs, &mut t.hover, &mut t.thumb, &mut t.preview, &mut t.popup, &mut t.popup_edge, &mut t.picked, &mut t.key, &mut t.pill, &mut t.pill_edge, &mut t.other,
+            &mut t.item_edge, &mut t.bar, &mut t.mute, &mut t.quick, &mut t.shelf, &mut t.shelf_tabs, &mut t.hover, &mut t.thumb, &mut t.preview, &mut t.popup, &mut t.popup_edge, &mut t.picked, &mut t.key, &mut t.pill, &mut t.pill_edge, &mut t.divider, &mut t.other,
         ] {
-            let lift = if look.gradient && gray(*c) >= gray(0x1f) { 0.05 } else { 0.0 };
+            let lift = if look.gradient && gray(*c) >= gray(0x2e) { 0.05 } else { 0.0 };
             if sat > 0.0 || lift > 0.0 {
                 *c = hsl(h, sat, gray(*c) + lift);
             }
         }
         if look.accent != ACCENT {
             t.accent = look.accent;
-            t.selected = mix(look.accent, 0, 0.5);
+            // About as bright as for the first one: quiet text has to be read on it.
+            t.selected = (37..100).map(|i| mix(look.accent, 0, i as f32 / 100.0)).find(|c| contrast(LIT, *c) >= 4.8).unwrap();
             t.focus = mix(look.accent, 0xffffff, 0.4);
         }
         if look.gradient {
             let (gh, gs) = if own > 0.0 { (h, own * 0.6 + 0.04) } else { (220.0, 0.1) };
-            t.gradient = Some([hsl(gh, gs, 0.115), hsl(gh, gs * 0.8, 0.12), hsl(gh + 150.0, gs, 0.115)]);
-            (t.pane, t.pane_off, t.aside, t.pane_edge) = (hsl(h, sat, 0.21), hsl(h, sat, 0.195), hsl(h, sat, 0.195), hsl(h, sat, 0.15));
+            t.gradient = Some([hsl(gh, gs, 0.16), hsl(gh, gs * 0.8, 0.165), hsl(gh + 150.0, gs, 0.16)]);
+            (t.pane, t.pane_off, t.aside, t.pane_edge) = (hsl(h, sat, 0.265), hsl(h, sat, 0.25), hsl(h, sat, 0.25), hsl(h, sat, 0.205));
             t.band = mix(t.pane, 0xffffff, 0.05);
             t.tab = t.selected;
         }
@@ -208,11 +214,11 @@ impl Theme {
     /// Lightens text, and signs of the keyboard, until they stand out enough from everything they are drawn on.
     fn make_readable(&mut self) {
         let grounds = self.grounds();
-        for c in [&mut self.faint, &mut self.dim, &mut self.heading] {
+        for c in [&mut self.faint, &mut self.dim, &mut self.heading, &mut self.warn] {
             *c = lighten(*c, &grounds, TEXT);
         }
-        (self.dim, self.dim_on, self.faint_on) = (lighten(self.dim, &[self.key, self.thumb, self.preview], TEXT), lighten(self.dim, &[self.selected], TEXT), lighten(self.faint, &[self.selected], TEXT));
-        for c in [&mut self.text, &mut self.item, &mut self.strong] {
+        (self.dim, self.dim_on, self.faint_on) = (lighten(self.dim, &[self.thumb, self.preview], TEXT), LIT, LIT);
+        for c in [&mut self.dim_on, &mut self.faint_on, &mut self.text, &mut self.item, &mut self.strong] {
             *c = lighten(*c, &[self.selected, self.hover, self.picked, self.key, self.pill, self.tab], TEXT);
         }
         self.help = lighten(self.help, &self.help_grounds(), TEXT);
@@ -290,7 +296,7 @@ pub fn installed(id: &str) -> Option<String> {
 /// Colours of the window and a pane, to show what a tint looks like.
 pub fn swatch(tint: &str) -> (u32, u32) {
     let x = TINTS.iter().find(|x| x.0 == tint).unwrap_or(&TINTS[0]);
-    (hsl(x.2, x.3, 0.12), hsl(x.2, x.3, 0.21))
+    (hsl(x.2, x.3, 0.106), hsl(x.2, x.3, 0.176))
 }
 
 /// A theme is replaced only when the user changes a setting, so the old one may stay behind.
@@ -339,19 +345,18 @@ mod tests {
                     };
                     for (what, c) in [("text", t.text), ("item", t.item), ("strong", t.strong), ("dim", t.dim), ("faint", t.faint), ("heading", t.heading), ("warn", t.warn)] {
                         check(what, c, &g, TEXT);
-                        check(what, c, &[t.hover], SIGN);
                     }
                     for (what, c) in [("text", t.text), ("item", t.item), ("strong", t.strong), ("dim_on", t.dim_on), ("faint_on", t.faint_on)] {
-                        check(what, c, &[t.selected, t.tab], TEXT);
+                        check(what, c, &[t.selected, t.tab, t.hover, t.picked, t.key, t.pill], TEXT);
                     }
                     check("item", t.item, &[t.hover, t.picked, t.key, t.pill], TEXT);
-                    check("dim", t.dim, &[t.key, t.thumb, t.preview], TEXT);
+                    check("dim", t.dim, &[t.thumb, t.preview], TEXT);
                     check("on_accent", t.on_accent, &[t.accent], TEXT);
                     check("focus", t.focus, &[&g[..], &[t.selected]].concat(), SIGN);
-                    check("accent", t.accent, &[t.pane, t.band, t.raised], if gradient { 2.0 } else { 2.5 });
+                    check("accent", t.accent, &[t.pane, t.band, t.raised], if gradient { 1.5 } else { 2.0 });
                     check("help", t.help, &t.help_grounds(), TEXT);
                     // The smallest text is never darker than agreed.
-                    assert!(parts(t.faint).iter().all(|v| *v >= 144.0));
+                    assert!(parts(t.faint).iter().all(|v| *v >= 168.0));
                 }
             }
         }
@@ -363,7 +368,7 @@ mod tests {
         let (a, b) = (Theme::standard(&[]), Theme::of(&Look::default(), &[]));
         assert_eq!((a.window, a.pane, a.raised, a.selected, a.focus, a.accent, a.list_row, a.side_row, a.r_pane), (b.window, b.pane, b.raised, b.selected, b.focus, b.accent, b.list_row, b.side_row, b.r_pane));
         // Greys keep how bright they are.
-        assert_eq!((hsl(220.0, 0.0, 30.0 / 255.0), mix(0x5f7ea3, 0, 0.0)), (0x1e1e1e, 0x5f7ea3));
+        assert_eq!((hsl(220.0, 0.0, 45.0 / 255.0), mix(0x5f7ea3, 0, 0.0)), (0x2d2d2d, 0x5f7ea3));
         assert_eq!(hsl(225.0, 0.24, 0.5), 0x61709e);
         let odd = Theme::of(&Look { tint: "?".into(), corners: "?".into(), density: "?".into(), font: "?".into(), ..Default::default() }, &[]);
         assert_eq!((odd.pane, odd.r_pane, odd.side_row), (b.pane, b.r_pane, b.side_row));

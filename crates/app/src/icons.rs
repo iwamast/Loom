@@ -57,7 +57,21 @@ impl AssetSource for Icons {
     }
 }
 
+/// The group of everything that shows by another ground that it is pointed at.
+pub const LIT: &str = "lit";
+
+pub trait Quiet: InteractiveElement + Styled + Sized {
+    /// Text or a sign that is lighter while what it is in is pointed at: the ground is lighter then, too.
+    fn quiet(self, color: u32) -> Self {
+        let t = crate::theme::th();
+        let d = self.text_color(rgb(color));
+        if color == t.dim || color == t.faint { d.group_hover(LIT, |x| x.text_color(rgb(t.dim_on))) } else { d }
+    }
+}
+
+impl<T: InteractiveElement + Styled> Quiet for T {}
+
 pub fn icon(name: &'static str, size: f32, color: u32) -> Svg {
     debug_assert!(ICONS.iter().any(|i| i.0 == name), "{name}");
-    svg().path(name).size(crate::theme::s(size)).flex_none().text_color(rgb(color))
+    svg().path(name).size(crate::theme::s(size)).flex_none().quiet(color)
 }
