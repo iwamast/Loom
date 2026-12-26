@@ -28,6 +28,10 @@ pub(super) enum On {
     /// Something on this tab of the shelf.
     Shelf(u64),
     ShelfTab,
+    /// Saved shelves, to open and close in the part of the shelf used last.
+    Saved,
+    /// That part itself.
+    ShelfPart,
     /// The empty part of the shelf, and its button.
     ShelfAdd,
     Coll,
@@ -66,6 +70,10 @@ const SAY: &str = "=";
 
 fn row(id: impl Into<String>, name: impl Into<String>, key: impl Into<SharedString>, tick: Option<bool>) -> Row {
     Row { id: id.into(), name: name.into(), key: key.into(), off: false, tick, color: None }
+}
+
+fn off_unless(on: bool, r: Row) -> Row {
+    Row { off: !on, ..r }
 }
 
 fn say(name: impl Into<String>) -> Row {
@@ -219,7 +227,16 @@ impl Main {
             }
             On::Path => vec![row("full-paths", "絶対パスを表示", "", Some(self.prefs.full_paths)), row("copy-path", "パスをコピー", "", Some(false)), off(!outside(folder) && coll_of(folder).is_none(), row("copy-var", "変数つきパスをコピー", "", Some(false))), off(!outside(folder) && coll_of(folder).is_none(), row("shelf-here", "このフォルダをシェルフに追加", "", Some(false)))],
             On::Tag => vec![row("tag-filter", "このタグで絞り込む", "", Some(v.filter.tags.contains(one))), row("tag-name", "名前を変更・統合…", rename.clone(), Some(false))],
-            On::ShelfTab => vec![row("name", "タブの名前を変更", rename.clone(), None), row("shelf-new", "新しいタブ", "", None), line(), row("drop", "タブを削除", "Delete", None)],
+            On::ShelfTab => [row("name", "名前を変更", rename.clone(), None), row("shelf-close", "閉じる（保存は残ります）", "中クリック", None), line()].into_iter()
+                .chain(self.part_rows()).chain([line(), row("shelf-new", "新しいシェルフを作る", "", None), line(), row("drop", "削除…", "", None)]).collect(),
+            On::ShelfPart => self.part_rows(),
+            On::Saved => {
+                let p = self.part();
+                let open = self.open_shelves(p);
+                let saved = self.shelves.tabs.iter().map(|t| row(format!("saved:{}", t.id), format!("{}{}", t.name, self.also_open(p, t.id)), "", Some(open.contains(&t.id))));
+                let none = self.shelves.tabs.is_empty().then(|| say("まだありません"));
+                [say("保存したシェルフ")].into_iter().chain(none).chain(saved).chain([line(), row("shelf-new", "新しいシェルフを作る", "", None)]).collect()
+            }
             On::ShelfAdd => vec![
                 off(!v.selected.is_empty(), row("shelf-selected", "選択中のものを追加", "", None)),
                 off(coll_of(folder).is_none() && !outside(folder), row("shelf-here", "開いているフォルダを追加", "", None)),
@@ -231,7 +248,7 @@ impl Main {
                 row("bar-here", BAR_HERE, "", None),
                 row("gap-here", GAP_HERE, "", None),
                 line(),
-                row("shelf-new", "新しいタブ", "", None),
+                row("shelf-new", "新しいシェルフを作る", "", None),
             ],
             On::Coll => {
                 let own = one.parse::<u64>().is_ok();
@@ -401,7 +418,7 @@ impl Main {
         cx.notify();
         self.command(&c.rows[row].id, &c, window, cx);
         // Where several things are switched on and off, the menu stays.
-        if matches!(c.on, On::Side | On::Offers | On::Columns) && !["filter-new", "column-width"].contains(&c.rows[row].id.as_str()) {
+        if matches!(c.on, On::Side | On::Offers | On::Columns | On::Saved) && !["filter-new", "column-width", "shelf-new"].contains(&c.rows[row].id.as_str()) {
             c.rows = self.fixed_rows(c.on, &c.rels).unwrap_or_default();
             c.hot = Some(row);
             self.context = Some(c);
@@ -423,6 +440,20 @@ impl Main {
         self.context = Some(c);
     }
 
+    /// About the part of the shelf used last, and the shelf it shows.
+    fn part_rows(&self) -> Vec<Row> {
+        let (p, n) = (self.part(), self.parts());
+        let shown = self.shown_shelf(p);
+        let name = shown.and_then(|t| self.shelves.tab(t)).map(|t| t.name.clone());
+        vec![
+            off_unless(n < super::splits::PARTS, row("shelf-split", name.map_or("右に分割".into(), |x| format!("「{x}」を右に分割")), "", None)),
+            off_unless(p > 0 && shown.is_some(), row("shelf-left", "左のシェルフへ", "", None)),
+            off_unless(p + 1 < n && shown.is_some(), row("shelf-right", "右のシェルフへ", "", None)),
+            off_unless(n > 1, row("shelf-edge", "分割の幅を ←→ で変える", "", None)),
+            off_unless(n > 1, row("shelf-unsplit", "この分割をやめる", "", None)),
+        ]
+    }
+
     fn command(&mut self, id: &str, c: &ContextMenu, window: &mut Window, cx: &mut Context<Self>) {
         let own = c.rels.first().cloned().unwrap_or_default();
         let one = real(&own).to_string();
@@ -432,6 +463,7 @@ impl Main {
         if let Some((what, x)) = id.split_once(':').filter(|x| x.0 != "tool") {
             match what {
                 "column" => self.turn_column(x, cx),
+                "saved" => self.turn_shelf(x.parse().unwrap_or(0), cx),
                 "sort" => {
                     if let Some(k) = x.parse::<usize>().ok().and_then(|i| find::SORTS.get(i)).filter(|k| self.tabs.cur().p.sort != k.0) {
                         self.sort_by(k.0, cx);
@@ -503,7 +535,22 @@ impl Main {
             "label" => self.start_naming(if let On::Shelf(t) = c.on { SideRow::ShelfItem(t, own) } else { SideRow::Favorite(one) }, window, cx),
             "name" => self.start_naming(if c.on == On::Coll { SideRow::Coll(one) } else { SideRow::ShelfTab(number) }, window, cx),
             "drop" if c.on == On::Coll => self.delete_coll(&one, cx),
-            "drop" => self.drop_shelf(number, false, window, cx),
+            "drop" => self.ask_drop_shelf(number, window, cx),
+            "shelf-close" => self.close_shelf(self.part(), number, cx),
+            "shelf-split" => self.split_shelf(cx),
+            "shelf-unsplit" => self.unsplit_shelf(cx),
+            "shelf-left" | "shelf-right" => {
+                let p = self.part();
+                if let (Some(tab), Some(to)) = (self.shown_shelf(p), p.checked_add_signed(if id == "shelf-left" { -1 } else { 1 })) {
+                    self.move_shelf_to(p, tab, to, usize::MAX, cx);
+                }
+            }
+            "shelf-edge" => {
+                let n = self.parts();
+                self.shelf.at = Some(SideRow::ShelfEdge(self.part().min(n.saturating_sub(2))));
+                window.focus(&self.shelf.focus, cx);
+                self.note = Some("←→ で分割の幅を変えられます（Esc で終わり）".into());
+            }
             "unshelve" => {
                 if let On::Shelf(t) = c.on {
                     self.unshelve(t, &own, cx);
@@ -575,7 +622,8 @@ impl Main {
         let c = self.context.as_ref()?;
         let t = th();
         let wide = match c.on {
-            On::Tag | On::ShelfTab | On::Side | On::Color | On::Chip | On::Sort => 210.0,
+            On::ShelfTab | On::ShelfPart | On::Saved => 270.0,
+            On::Tag | On::Side | On::Color | On::Chip | On::Sort => 210.0,
             On::Path => 240.0,
             On::Offers => 330.0,
             _ => 310.0,

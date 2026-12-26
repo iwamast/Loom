@@ -1,4 +1,5 @@
 //! Dragging files: between panes, onto folders, tabs, favourites, the shelf and collections, out to other programs and in from them.
+use super::splits::Spot;
 use super::places::{TO_COLL, TO_OUTSIDE, TO_SHELF, coll_of};
 use super::*;
 
@@ -24,6 +25,8 @@ pub(super) struct Aim {
     pub no: Option<&'static str>,
     /// For places that are no folders: what happens there.
     pub what: Option<String>,
+    /// The bounds are those of a line between two things.
+    pub line: bool,
 }
 
 /// Same drive moves, another one copies; Ctrl always copies, Shift always moves.
@@ -56,14 +59,17 @@ impl Main {
             let away = first.as_ref().is_some_and(|r| outside(r));
             let file = first.as_ref().and_then(|r| self.entries.get(r)).is_some_and(|e| e.kind != Kind::Dir) || c.paths.len() > 1;
             let n = c.paths.len();
-            let mut aim = Aim { to: to.clone(), copy: false, bounds: *bounds, no: None, what: None };
+            let mut aim = Aim { to: to.clone(), copy: false, bounds: *bounds, no: None, what: None, line: false };
             if to.starts_with(TO_SHELF) {
-                if to == TO_SHELF {
-                    aim.bounds = self.shelf_gap(c.at).1;
+                let spot = Spot::of(to);
+                let empty = matches!(spot, Some(Spot::Part(p)) if self.shown_shelf(p).is_none());
+                if let Some(Spot::Part(p)) = spot.filter(|_| !empty) {
+                    aim.bounds = self.shelf_gap(p, c.at).1;
+                    aim.line = true;
                 }
                 let fits = |r: String| !outside(&r) || clio_catalog::is_program(&r);
                 aim.no = (c.shelf.is_none() && !c.paths.iter().any(|p| fits(o.project.rel(p)))).then_some("プロジェクトの外から置けるのは、アプリ（.exe）とショートカット（.lnk）だけです");
-                aim.what = Some(if c.shelf.is_some() { "ここへ移す".into() } else { format!("{n} 件をシェルフに置く（ファイルは動きません）") });
+                aim.what = Some(if empty { "新しいシェルフを作って置く".into() } else if c.shelf.is_some() { "ここへ移す".into() } else { format!("{n} 件をシェルフに置く（ファイルは動きません）") });
             } else if c.link {
                 aim.no = Some("フォルダツリーやパスからは、シェルフにだけ置けます");
             } else if to == TO_OUTSIDE {
@@ -88,7 +94,7 @@ impl Main {
             return Some(aim);
         }
         if c.link {
-            return Some(Aim { to: to.clone(), copy: false, bounds: *bounds, no: Some("フォルダツリーやパスからは、シェルフにだけ置けます"), what: None });
+            return Some(Aim { to: to.clone(), copy: false, bounds: *bounds, no: Some("フォルダツリーやパスからは、シェルフにだけ置けます"), what: None, line: false });
         }
         let dir = o.project.abs(to);
         let copy = copies(c.paths.first()?, &dir, c.keys);
@@ -101,7 +107,7 @@ impl Main {
         } else {
             None
         };
-        Some(Aim { to: to.clone(), copy, bounds: *bounds, no, what: None })
+        Some(Aim { to: to.clone(), copy, bounds: *bounds, no, what: None, line: false })
     }
 
     /// Starts carrying what was pressed.
@@ -189,7 +195,7 @@ impl Main {
         };
         let good = aim.as_ref().is_some_and(|a| a.no.is_none());
         let frame = aim.filter(|a| a.no.is_none()).map(|a| {
-            if a.to == TO_SHELF {
+            if a.line {
                 return div().absolute().left(a.bounds.left()).top(a.bounds.top()).w(a.bounds.size.width).h(a.bounds.size.height).bg(rgb(t.accent)).into_any_element();
             }
             div().absolute().left(a.bounds.left()).top(a.bounds.top()).w(a.bounds.size.width).h(a.bounds.size.height).border_2().border_color(rgb(t.focus)).rounded(s(t.r_button)).into_any_element()

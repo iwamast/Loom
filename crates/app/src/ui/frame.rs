@@ -13,7 +13,7 @@ const LABEL_FROM: f32 = 1100.0;
 /// Smallest width and height of one of two panes.
 const HALF: (f32, f32) = (220.0, 160.0);
 /// Space around and between the panels.
-const MARGIN: f32 = 4.0;
+pub(super) const MARGIN: f32 = 4.0;
 /// The panels give way before the file pane gets narrower than this.
 const MIN_PANE: f32 = 440.0;
 
@@ -29,6 +29,8 @@ pub(super) enum Drag {
     Tab,
     /// The current tab of the shelf.
     Shelf,
+    /// Between two parts of the shelf.
+    ShelfEdge,
     /// The selected favourite, or a heading of the side bar.
     SideRow,
     /// A tool of the panes, while they are put in order.
@@ -241,7 +243,8 @@ impl Main {
                 let want = (at - MARGIN / 2.0) / (len - MARGIN);
                 t.ratio = halves(len, want, min)[0] / (len - MARGIN);
             }
-            Some(Drag::Shelf) => return self.drag_shelf(e.position.x, cx),
+            Some(Drag::Shelf) => return self.drag_shelf(e.position, cx),
+            Some(Drag::ShelfEdge) => return self.drag_part_edge(e.position.x, window, cx),
             Some(Drag::SideRow) => return self.drag_side(e.position.y, cx),
             Some(Drag::Width) => return self.drag_edge(e.position.x, cx),
             Some(Drag::Part | Drag::Column | Drag::SetRow) | None => return,
@@ -384,7 +387,7 @@ impl Render for Main {
             window.on_next_frame(move |_, _| log(|| format!("result shown after {:.0} ms", t.elapsed().as_secs_f64() * 1e3)));
         }
         let begun = std::time::Instant::now();
-        let timed = [Drag::Width].iter().any(|d| self.drag == Some(*d));
+        let timed = [Drag::Width, Drag::ShelfEdge].iter().any(|d| self.drag == Some(*d));
         QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || self.drag == Some(Drag::Column) || self.help.is_open());
         self.help_starts();
         self.zones.clear();
@@ -465,7 +468,7 @@ impl Render for Main {
             .on_drop(cx.listener(|m, _: &ExternalPaths, w, cx| m.let_go(w, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|m, _, _, cx| m.travel(true, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|m, _, _, cx| m.travel(false, cx)))
-            .when(matches!(self.drag, Some(Drag::Side | Drag::Details | Drag::Ratio | Drag::Width)), |d| {
+            .when(matches!(self.drag, Some(Drag::Side | Drag::Details | Drag::Ratio | Drag::Width | Drag::ShelfEdge)), |d| {
                 if self.drag == Some(Drag::Ratio) && self.tabs.tab().vertical { d.cursor_row_resize() } else { d.cursor_col_resize() }
             })
             // Two parts, because a gradient has only two colours.

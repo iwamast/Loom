@@ -107,15 +107,15 @@ impl Main {
 
     fn drop_shelf_now(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dialog(window, cx);
-        self.drop_shelf(id, true, window, cx);
+        self.drop_shelf(id, cx);
     }
 
     fn drop_shelf_body(&self, id: u64, cx: &mut Context<Self>) -> Div {
         let (name, n) = self.shelves.tab(id).map_or((String::new(), 0), |t| (t.name.clone(), t.items.iter().filter(|i| !i.is_bar()).count()));
-        div().flex().flex_col().child(format!("「{name}」には {n} 件が置かれています。タブごとシェルフから外しますか？")).child("ファイルやフォルダそのものは消えません。Ctrl+Z で元に戻せます。").child(
+        div().flex().flex_col().child(format!("シェルフ「{name}」（{n} 件）を削除しますか？ 開いているすべての分割から消えます。")).child("置いてあるファイルやフォルダそのものは消えません。Ctrl+Z で元に戻せます。").child(
             div().flex().justify_end().gap(s(6.0))
                 .child(button("keep-shelf", "キャンセル").h(s(28.0)).px(s(12.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
-                .child(main_button("drop-shelf", "タブを削除").on_click(cx.listener(move |m, _, w, cx| m.drop_shelf_now(id, w, cx)))),
+                .child(main_button("drop-shelf", "シェルフを削除").on_click(cx.listener(move |m, _, w, cx| m.drop_shelf_now(id, w, cx)))),
         )
     }
 
@@ -155,7 +155,7 @@ impl Main {
             Dialog::Failed { title, list } => ("できなかったものがあります", 620.0, self.failed_body(title, list, cx)),
             Dialog::Lost { link, path } => (if *link == Link::Favorite { "お気に入りの場所が見つかりません" } else { "シェルフの項目が見つかりません" }, 440.0, self.lost_body(*link, path, cx)),
             Dialog::Many { rels } => ("まとめて開く", 440.0, self.many_body(rels, cx)),
-            Dialog::DropShelf { id } => ("シェルフのタブを削除", 440.0, self.drop_shelf_body(*id, cx)),
+            Dialog::DropShelf { id } => ("シェルフを削除", 440.0, self.drop_shelf_body(*id, cx)),
             Dialog::Variable { input, error, .. } => ("変数つきパスの変数名", 560.0, self.variable_body(input, error.as_deref(), window, cx)),
             Dialog::Home { to, used, error } => ("個人データの保存先を変える", 600.0, self.home_body(to, *used, error.as_deref(), cx)),
             Dialog::Moved { text, new, old, aside } => ("個人データの保存先", 600.0, self.moved_body(text, new, old, aside.as_deref(), cx)),

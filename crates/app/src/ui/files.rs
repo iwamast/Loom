@@ -137,7 +137,8 @@ pub(super) enum Back {
     Coll { id: u64, items: Vec<(usize, Place)> },
     Whole { at: usize, coll: Collection },
     Shelf { tab: u64, at: usize, item: ShelfItem },
-    ShelfTab { at: usize, tab: ShelfTab },
+    /// And where it was open: part of the shelf and place there.
+    ShelfTab { at: usize, tab: ShelfTab, open: Vec<(usize, usize)> },
     Filter { at: usize, filter: MyFilter },
 }
 
@@ -415,7 +416,7 @@ impl Main {
                 x.tabs.remove(i);
                 Some(())
             }),
-            Back::ShelfTab { at, tab } => self.shelves.edit(|x| {
+            Back::ShelfTab { at, tab, .. } => self.shelves.edit(|x| {
                 if x.tab(tab.id).is_some() {
                     tab.id = x.tabs.iter().map(|t| t.id).max()? + 1;
                 }
@@ -439,6 +440,11 @@ impl Main {
         let failed = r.is_err();
         let done = self.kept(r, cx).is_some();
         if done {
+            match &b {
+                Back::ShelfTab { tab, open, .. } if !redo => self.reopen(tab.id, open),
+                Back::ShelfTab { .. } => self.tidy_splits(),
+                _ => {}
+            }
             self.note = Some(format!("{}: {title}が終わりました", if redo { "やり直し" } else { "元に戻す" }));
             let u = Undo { title, act: Act::Kept(b), tried: false };
             if redo { self.files.undo.push(u) } else { self.files.redo.push(u) }

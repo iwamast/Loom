@@ -9,7 +9,7 @@ pub use catalog::{Catalog, Delta, Entry, Kind, Meta, ThumbState, look, watch};
 pub use home::{Cache, caches, copy_home, drop_cache_of, first_place, places, target, use_home};
 pub use kept::{BAR, Excluded, GAP, ROOT, Seen, View, is_bar, is_program, Collection, Collections, Cond, External, Folders, Kept, Look, MyFilter, MyFilters, Place, Rule, ShelfItem, ShelfTab, Shelves, Store, shift};
 pub use marks::{Done, Favorite, Marks, Retag, Trail};
-pub use project::{is_key_of, Layout, PanePref, TabPref, Prefs, Project, Recent, SavedWindow, Scope, SHARED, SharedConfig, SortKey, ViewMode, save_shared, valid_variable, data_roots, config_dir, load_config, outside, save_config};
+pub use project::{is_key_of, Layout, PanePref, TabPref, Prefs, Project, ShelfPane, Recent, SavedWindow, Scope, SHARED, SharedConfig, SortKey, ViewMode, save_shared, valid_variable, data_roots, config_dir, load_config, outside, save_config};
 
 /// Stable across runs and Rust versions, unlike `DefaultHasher`.
 pub(crate) fn fnv1a(parts: &[&[u8]]) -> u64 {

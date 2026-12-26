@@ -53,6 +53,8 @@ pub(super) enum SideRow {
     Tag(String),
     ShelfTab(u64),
     ShelfItem(u64, String),
+    /// Right of this part of the shelf.
+    ShelfEdge(usize),
 }
 
 /// The part that differs: range in `old` and number of new rows there.
@@ -542,7 +544,7 @@ impl Main {
                     }))
                     .into_any_element()
             }
-            SideRow::ShelfTab(_) | SideRow::ShelfItem(..) => div().into_any_element(),
+            SideRow::ShelfTab(_) | SideRow::ShelfItem(..) | SideRow::ShelfEdge(_) => div().into_any_element(),
         }
     }
 

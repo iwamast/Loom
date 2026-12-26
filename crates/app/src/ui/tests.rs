@@ -736,16 +736,20 @@ fn tabs_of_the_shelf(cx: &mut TestAppContext) {
     let (from, to) = (tab(&mut u, 0), tab(&mut u, 1) + point(px(15.0), px(0.0)));
     u.drag(from, to, plain());
     u.drop(to);
-    assert_eq!(u.on_shelf(), [["A"], ["B"]]);
+    let order = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.open_shelves(0));
+    assert_eq!(order(&mut u), [ids[1], ids[0]]);
     u.keys("alt-left");
-    assert_eq!(u.on_shelf(), [["B"], ["A"]]);
-    // One with something on it asks first, and comes back with all of it.
+    assert_eq!((order(&mut u), u.on_shelf()), (ids.clone(), vec![vec!["B".to_string()], vec!["A".into()]]));
+    // Taken away only by the menu; that asks, and it comes back with all of it, where it was.
     u.keys("delete");
+    assert!(u.dialog_is(|_| true) == false && u.note().contains("削除"));
+    u.menu_on(context::On::ShelfTab, &[&ids[0].to_string()]);
+    u.pick("drop");
     assert!(u.dialog_is(|d| matches!(d, Dialog::DropShelf { .. })));
     u.keys("enter");
-    assert_eq!(u.on_shelf(), [["A"]]);
+    assert_eq!((u.on_shelf(), order(&mut u)), (vec![vec!["A".to_string()]], vec![ids[1]]));
     u.keys("ctrl-z");
-    assert_eq!(u.on_shelf(), [["B"], ["A"]]);
+    assert_eq!((u.on_shelf(), order(&mut u)), (vec![vec!["B".to_string()], vec!["A".into()]], ids.clone()));
     // Folded away it needs less room, and the keyboard finds it from the files and back.
     let h = u.main.read_with(u.cx, |m, _| m.shelf_h());
     u.click(point(px(30.0), px(58.0)), 1);
@@ -764,6 +768,147 @@ fn tabs_of_the_shelf(cx: &mut TestAppContext) {
     let at = u.main.read_with(u.cx, |m, _| m.shelves.tabs[0].id);
     u.main.update_in(u.cx, |m, w, cx| m.open_shelved(at, "B".into(), w, cx));
     assert!(u.dialog_is(|d| matches!(d, Dialog::Lost { link: Link::Shelf(_), .. })));
+}
+
+#[gpui::test]
+fn the_shelf_in_parts(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt", "C/c.txt", "D/d.txt"]);
+    // What the version before has written: all of it is open in one part.
+    u.main.update(u.cx, |m, cx| {
+        for (n, v) in [("い", ["A", "B"]), ("ろ", ["C", "D"])] {
+            let places: Vec<_> = v.iter().map(|r| clio_catalog::Place::of(&m.entries[*r])).collect();
+            m.shelves.edit(|s| {
+                let id = s.add_tab();
+                s.rename_tab(id, n);
+                s.add(id, 0, &places)
+            }).unwrap();
+        }
+        (m.prefs.shelves, m.prefs.shelf) = (vec![], m.shelves.tabs[1].id);
+        m.load_splits();
+        cx.notify();
+    });
+    u.settle();
+    let ids = u.main.read_with(u.cx, |m, _| m.shelves.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+    let (a, b) = (ids[0], ids[1]);
+    let state = |u: &mut Ui| u.main.read_with(u.cx, |m, _| ((0..m.parts()).map(|p| (m.open_shelves(p), m.shown_shelf(p))).collect::<Vec<_>>(), m.part()));
+    assert_eq!(state(&mut u), (vec![(vec![a, b], Some(b))], 0));
+    let ab = [vec!["A".to_string(), "B".into()], vec!["C".into(), "D".into()]];
+    assert_eq!(u.on_shelf(), ab);
+    // To the right with the one that is shown; its things stay as they are.
+    u.menu_on(context::On::ShelfPart, &[]);
+    u.pick("shelf-split");
+    assert_eq!(state(&mut u), (vec![(vec![a], Some(a)), (vec![b], Some(b))], 1));
+    // With only one there, the new part is empty.
+    u.menu_on(context::On::ShelfPart, &[]);
+    u.pick("shelf-split");
+    assert_eq!(state(&mut u), (vec![(vec![a], Some(a)), (vec![b], Some(b)), (vec![], None)], 2));
+    u.menu_on(context::On::ShelfPart, &[]);
+    assert!(u.menu().contains(&("shelf-split".into(), false)));
+    u.keys("escape");
+    // The list of saved ones stays open while they are switched on and off, and says where else they are.
+    u.menu_on(context::On::Saved, &[]);
+    u.keys("down enter");
+    assert_eq!(state(&mut u).0[2], (vec![a], Some(a)));
+    assert_eq!(u.main.read_with(u.cx, |m, _| (m.also_open(2, a), m.also_open(1, a))), ("（左でも表示中）".into(), "（左・右でも表示中）".into()));
+    u.keys("down enter enter enter");
+    assert_eq!(state(&mut u).0[2], (vec![a, b], Some(b)));
+    u.keys("escape");
+    // One shelf in two parts: dragging from one to the other only puts it in order.
+    let item = |u: &mut Ui, p: usize, i: usize| u.main.read_with(u.cx, |m, _| point(m.shelf_left_of(p) + px(8.0 + 33.0 + 70.0 * i as f32), px(98.0)));
+    let (from, to) = (item(&mut u, 1, 0), item(&mut u, 2, 1) + point(px(25.0), px(0.0)));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(u.on_shelf()[1], ["D", "C"]);
+    // Between two shelves it moves.
+    let (from, to) = (item(&mut u, 0, 0), item(&mut u, 1, 0) - point(px(25.0), px(0.0)));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(u.on_shelf(), [vec!["B".to_string()], vec!["A".into(), "D".into(), "C".into()]]);
+    // A tab onto a part that has it: it is shown there, and not twice.
+    let (from, to) = u.main.read_with(u.cx, |m, _| (m.shelf_tab_in(1, 0), m.shelf_tab_in(2, 0)));
+    u.drag(from, to, plain());
+    assert_eq!(state(&mut u).0[1].0, [b]);
+    u.drop(to);
+    assert_eq!(state(&mut u), (vec![(vec![a], Some(a)), (vec![], None), (vec![a, b], Some(b))], 2));
+    // Given up with Esc.
+    let (from, to) = u.main.read_with(u.cx, |m, _| (m.shelf_tab_in(2, 0), m.part_place(1).center()));
+    u.drag(from, to, plain());
+    u.keys("escape");
+    u.drop(to);
+    assert_eq!(state(&mut u).0[2].0, [a, b]);
+    // Onto the empty part, which stays when it is left again.
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(state(&mut u), (vec![(vec![a], Some(a)), (vec![a], Some(a)), (vec![b], Some(b))], 1));
+    u.main.update(u.cx, |m, cx| m.close_shelf(1, a, cx));
+    u.settle();
+    assert_eq!((state(&mut u).0[1].clone(), u.on_shelf().len()), ((vec![], None), 2));
+    // Something for the shelf goes to what the part used last shows; that one is empty, so to the first that is not.
+    u.main.update(u.cx, |m, cx| m.add_to_shelf(&["D".into()], None, usize::MAX, cx));
+    assert_eq!(u.on_shelf()[0], ["B", "D"]);
+    // Dropped on an empty part it gets a shelf of its own.
+    let (from, to) = (u.row(0, "C"), u.main.read_with(u.cx, |m, _| m.part_place(1).center() + point(px(0.0), px(14.0))));
+    u.drag(from, to, plain());
+    u.drop(to);
+    let v = u.on_shelf();
+    assert_eq!((v.len(), v[2].as_slice()), (3, ["C".to_string()].as_slice()));
+    let c = state(&mut u).0[1].1.unwrap();
+    // The edge: with the mouse, a double click, and the arrow keys. The third part keeps its width.
+    let wide = |u: &mut Ui| u.main.read_with(u.cx, |m, _| [0, 1, 2].map(|p| f32::from(m.part_place(p).size.width).round()));
+    // Give or take one for whole pixels.
+    let near = |a: [f32; 3], b: [f32; 3]| assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1.0), "{a:?} {b:?}");
+    let w = wide(&mut u);
+    let at = u.main.read_with(u.cx, |m, _| point(m.part_place(0).right() + px(4.0), px(70.0)));
+    u.drag(at, at + point(px(60.0), px(0.0)), plain());
+    u.drop(at + point(px(60.0), px(0.0)));
+    near(wide(&mut u), [w[0] + 60.0, w[1] - 60.0, w[2]]);
+    u.keys("left");
+    near(wide(&mut u), [w[0] + 44.0, w[1] - 44.0, w[2]]);
+    u.drag(at + point(px(44.0), px(0.0)), at - point(px(2000.0), px(0.0)), plain());
+    u.drop(at);
+    assert_eq!(wide(&mut u)[0], 180.0);
+    let at = u.main.read_with(u.cx, |m, _| point(m.part_place(0).right() + px(4.0), px(70.0)));
+    let shares = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.prefs.shelves.iter().map(|p| p.share).collect::<Vec<_>>());
+    // A narrow window changes no share.
+    let kept = shares(&mut u);
+    u.cx.simulate_resize(size(px(600.0), px(480.0)));
+    u.settle();
+    assert!(wide(&mut u).iter().all(|w| *w >= 180.0));
+    assert_eq!(shares(&mut u), kept);
+    u.cx.simulate_resize(size(px(1440.0), px(900.0)));
+    u.settle();
+    assert_eq!(wide(&mut u)[0], 180.0);
+    u.click(at, 2);
+    let w = wide(&mut u);
+    assert!((w[0] - w[1]).abs() <= 1.0, "{w:?}");
+    // Written down, and read again.
+    u.main.update(u.cx, |m, _| m.save_prefs());
+    let saved = u.main.read_with(u.cx, |m, _| (m.open.as_ref().unwrap().project.load_prefs().shelves, m.prefs.shelves.clone()));
+    assert_eq!(saved.0, saved.1);
+    // Taken away everywhere at once, and brought back where it was.
+    u.main.update(u.cx, |m, _| m.open_in(0, c));
+    let before = state(&mut u);
+    u.menu_on(context::On::ShelfTab, &[&c.to_string()]);
+    u.pick("drop");
+    u.keys("enter");
+    assert_eq!((state(&mut u).0[0].clone(), state(&mut u).0[1].clone(), u.on_shelf().len()), ((vec![a], Some(a)), (vec![], None), 2));
+    u.keys("ctrl-z");
+    assert_eq!((state(&mut u).0, u.on_shelf().len()), (before.0, 3));
+    // The keyboard goes through all of it: tab, "+", next part.
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.use_part(0);
+        m.shelf.at = Some(SideRow::ShelfTab(c));
+        w.focus(&m.shelf.focus, cx);
+    });
+    u.keys("right right");
+    assert_eq!(state(&mut u).1, 1);
+    u.keys("alt-right");
+    assert_eq!(state(&mut u).0[1..], [(vec![], None), (vec![c, b], Some(c))]);
+    // Without the part its shelves are still saved.
+    for _ in 0..3 {
+        u.main.update(u.cx, |m, cx| m.unsplit_shelf(cx));
+    }
+    assert_eq!((state(&mut u).0.len(), u.on_shelf().len()), (1, 3));
 }
 
 #[gpui::test]

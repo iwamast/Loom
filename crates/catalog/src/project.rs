@@ -173,8 +173,23 @@ pub struct Prefs {
     pub expanded: Vec<String>,
     pub tabs: Vec<TabPref>,
     pub tab: usize,
-    /// Tab of the shelf.
+    /// Tab of the shelf. Only for versions before the shelf could be split.
     pub shelf: u64,
+    /// The parts of the shelf from left to right, and the one used last.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shelves: Vec<ShelfPane>,
+    pub shelf_part: usize,
+}
+
+/// One part of the shelf: what is open there. What is on the shelves is kept elsewhere.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShelfPane {
+    /// Of the width, in relation to the others.
+    pub share: f32,
+    /// Numbers of shelves, from left to right.
+    pub open: Vec<u64>,
+    pub at: u64,
 }
 
 #[derive(Clone, Debug)]

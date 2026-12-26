@@ -21,6 +21,7 @@ mod quick;
 mod setup;
 mod shelf;
 mod sidebar;
+mod splits;
 mod stores;
 mod tabs;
 mod widths;
@@ -397,6 +398,7 @@ impl Main {
         self.sync_search(cx);
         self.load_marks(&project);
         self.load_places(&project);
+        self.load_splits();
         self.adopt_views();
         self.saved = self.prefs.clone();
         self.expanded = self.prefs.expanded.iter().cloned().collect();
@@ -666,6 +668,7 @@ impl Main {
         match self.drag.take() {
             Some(Drag::Slider) => self.keep_size(cx),
             Some(Drag::Width) => self.drop_edge(cx),
+            Some(Drag::Shelf) => self.drop_shelf_tab(cx),
             Some(Drag::Part) => {
                 self.part = None;
                 self.save_set(cx);
@@ -801,8 +804,9 @@ impl Main {
             }
             return;
         }
-        if matches!(self.drag, Some(Drag::SideRow | Drag::Column | Drag::SetRow | Drag::Width)) {
+        if matches!(self.drag, Some(Drag::SideRow | Drag::Column | Drag::SetRow | Drag::Width | Drag::Shelf)) {
             if k.key == "escape" {
+                self.shelf.tab_to = None;
                 if self.drag == Some(Drag::Width) {
                     self.give_up_edge();
                 }

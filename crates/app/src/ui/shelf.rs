@@ -1,28 +1,34 @@
 //! The shelf below the title bar: tabs with short cuts to folders and files of the project.
 use super::context::On;
-use super::dialog::{Dialog, Link};
+use super::dialog::Link;
 use super::drop::Carry;
 use super::files::Back;
-use super::frame::{Drag, icon_button, text, tip};
-use super::places::TO_SHELF;
+use super::frame::{Drag, MARGIN, icon_button, text, tip};
+use super::splits::{PARTS, Spot};
 use super::sidebar::SideRow;
 use super::*;
-use clio_catalog::{BAR, Place, ROOT, ShelfItem, is_bar, is_program, outside, shift};
+use clio_catalog::{BAR, Place, ROOT, ShelfItem, is_bar, is_program, outside};
 
 const STRIP: f32 = 27.0;
 const BODY: f32 = 54.0;
-const MARGIN: f32 = 4.0;
 
 pub(super) struct Shelf {
     /// `ShelfTab` or `ShelfItem`: what the keyboard is at.
     pub at: Option<SideRow>,
     pub focus: FocusHandle,
     pub press: Option<(Point<Pixels>, u64, String)>,
-    scroll: ScrollHandle,
-    tab_scroll: ScrollHandle,
+    /// For each part of the shelf: how far it is scrolled, where it was drawn, and whether not all of it fits.
+    scroll: [ScrollHandle; PARTS],
+    pub tab_scroll: [ScrollHandle; PARTS],
+    body: [Rc<Cell<Bounds<Pixels>>>; PARTS],
+    part_at: [Rc<Cell<Bounds<Pixels>>>; PARTS],
+    long: [Rc<Cell<bool>>; PARTS],
     /// The dragged tab changed places and has not been drawn there yet.
     moved: bool,
-    body: Rc<Cell<Bounds<Pixels>>>,
+    /// The other part that the dragged tab is over, the place there, and where to draw a line for it.
+    pub tab_to: Option<(usize, usize, Pixels)>,
+    /// The edge that is dragged, where that began, and how wide the part left of it was.
+    pub held: Option<(usize, Pixels, f32)>,
     /// Programs outside of the project: whether they are there, and a number that changes with the file.
     there: HashMap<String, Option<u64>>,
     looked: Option<std::time::Instant>,
@@ -39,7 +45,12 @@ pub(super) fn real(path: &str) -> &str {
 
 impl Shelf {
     pub fn new(cx: &mut Context<Main>) -> Self {
-        Self { at: None, focus: cx.focus_handle(), press: None, scroll: ScrollHandle::new(), tab_scroll: ScrollHandle::new(), moved: false, body: Rc::default(), there: HashMap::new(), looked: None, looking: false }
+        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), long: Default::default(), moved: false, tab_to: None, held: None, there: HashMap::new(), looked: None, looking: false }
+    }
+
+    /// The parts are others now.
+    pub fn reset_scroll(&mut self) {
+        (self.scroll, self.tab_scroll, self.long) = Default::default();
     }
 }
 
@@ -49,18 +60,9 @@ impl Main {
         if self.open.is_none() { 0.0 } else { MARGIN + STRIP + if self.layout.shelf_open { BODY } else { 0.0 } }
     }
 
-    /// The tab on screen.
+    /// The shelf on screen in the part used last.
     pub(super) fn shelf_tab(&self) -> Option<u64> {
-        let t = &self.shelves.tabs;
-        t.iter().find(|t| t.id == self.prefs.shelf).or(t.first()).map(|t| t.id)
-    }
-
-    pub(super) fn show_shelf(&mut self, tab: u64) {
-        self.prefs.shelf = tab;
-        self.layout.shelf_open = true;
-        if let Some(i) = self.shelves.tabs.iter().position(|t| t.id == tab) {
-            self.shelf.tab_scroll.scroll_to_item(i);
-        }
+        self.shown_shelf(self.part())
     }
 
     /// `at`: place in the tab; far off for the end.
@@ -74,13 +76,14 @@ impl Main {
             self.note = Some(if rels.iter().any(|r| outside(r)) { "プロジェクトの外から置けるのは、アプリ（.exe）とショートカット（.lnk）だけです" } else { "シェルフに置くフォルダやファイルを選んでください" }.into());
             return cx.notify();
         }
-        let tab = tab.or(self.shelf_tab()).unwrap_or(0);
+        let tab = tab.or(self.shelf_for_new()).unwrap_or(0);
         let r = self.shelves.edit(|s| s.add(tab, at, &v));
         if let Some((id, n)) = self.kept(r, cx) {
             self.show_shelf(id);
-            self.note = Some(format!("シェルフに {n} 件を追加しました"));
+            self.note = Some(format!("シェルフ「{}」に {n} 件を追加しました", self.shelves.tab(id).map_or("", |t| t.name.as_str())));
         } else if self.error.is_none() {
-            self.note = Some("このシェルフにもうあります".into());
+            self.show_shelf(tab);
+            self.note = Some(format!("シェルフ「{}」にもうあります", self.shelves.tab(tab).map_or("", |t| t.name.as_str())));
         }
     }
 
@@ -151,26 +154,28 @@ impl Main {
     }
 
     pub(super) fn new_shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tidy_splits();
         let r = self.shelves.edit(|s| Some(s.add_tab()));
         if let Some(id) = self.kept(r, cx) {
-            self.show_shelf(id);
+            self.open_in(self.part(), id);
             self.start_naming(SideRow::ShelfTab(id), window, cx);
         }
     }
 
-    /// Asks first if there is something on it.
-    pub(super) fn drop_shelf(&mut self, id: u64, asked: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(t) = self.shelves.tab(id) else { return };
-        if !asked && t.items.iter().any(|i| !i.is_bar()) {
-            return self.show_dialog(Dialog::DropShelf { id }, window, cx);
-        }
+    /// Away for good, but for Ctrl+Z.
+    pub(super) fn drop_shelf(&mut self, id: u64, cx: &mut Context<Self>) {
+        let open = self.open_places(id);
         let r = self.shelves.edit(|s| {
             let at = s.tabs.iter().position(|t| t.id == id)?;
             Some((at, s.tabs.remove(at)))
         });
         if let Some((at, tab)) = self.kept(r, cx) {
             self.shelf.at = None;
-            self.took(format!("シェルフのタブ「{}」の削除", tab.name), Back::ShelfTab { at, tab });
+            open.iter().for_each(|&(p, i)| {
+                self.prefs.shelves[p].open.remove(i);
+            });
+            self.tidy_splits();
+            self.took(format!("シェルフ「{}」の削除", tab.name), Back::ShelfTab { at, tab, open });
         }
     }
 
@@ -183,7 +188,7 @@ impl Main {
 
     /// Before `before` on that tab, or at the end of the current one. `kind`: `BAR` or `GAP`.
     pub(super) fn add_bar(&mut self, tab: Option<u64>, before: &str, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = tab.or(self.shelf_tab()).unwrap_or(0);
+        let tab = tab.or(self.shelf_for_new()).unwrap_or(0);
         let r = self.shelves.edit(|s| {
             let at = s.tab(tab).and_then(|t| t.items.iter().position(|i| i.place.path == before)).unwrap_or(usize::MAX);
             s.add_bar(tab, at, kind)
@@ -218,7 +223,7 @@ impl Main {
     fn shelf_reveal(&self) {
         if let Some(SideRow::ShelfItem(tab, p)) = &self.shelf.at {
             if let Some(i) = self.shelves.tab(*tab).and_then(|t| t.items.iter().position(|x| x.place.path == *p)) {
-                self.shelf.scroll.scroll_to_item(i);
+                self.shelf.scroll[self.part()].scroll_to_item(i);
             }
         }
     }
@@ -238,21 +243,38 @@ impl Main {
 
     #[cfg(test)]
     pub(super) fn shelf_left(&self) -> Pixels {
-        self.shelf.body.get().left()
+        self.shelf_left_of(self.part())
+    }
+
+    #[cfg(test)]
+    pub(super) fn shelf_left_of(&self, p: usize) -> Pixels {
+        self.shelf.body[p].get().left()
+    }
+
+    #[cfg(test)]
+    pub(super) fn part_place(&self, p: usize) -> Bounds<Pixels> {
+        self.shelf.part_at[p].get()
     }
 
     #[cfg(test)]
     pub(super) fn shelf_tab_at(&self, i: usize) -> Point<Pixels> {
-        self.shelf.tab_scroll.bounds_for_item(i).unwrap().center()
+        self.shelf_tab_in(self.part(), i)
+    }
+
+    #[cfg(test)]
+    pub(super) fn shelf_tab_in(&self, p: usize, i: usize) -> Point<Pixels> {
+        // Left of the cross.
+        let b = self.shelf.tab_scroll[p].bounds_for_item(i).unwrap();
+        point(b.left() + px(8.0), b.center().y)
     }
 
     // ---- keyboard ----
 
     /// Goes to the shelf, where it was before or to its first item.
     pub(super) fn enter_shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.shelf_tab() else { return self.leave_shelf(false, window, cx) };
+        let tab = self.shelf_tab().unwrap_or(0);
         let ok = self.shelf.at.as_ref().is_some_and(|r| match r {
-            SideRow::ShelfTab(i) => *i == tab,
+            SideRow::ShelfTab(i) => *i == tab || *i == 0,
             SideRow::ShelfItem(i, p) => *i == tab && self.shelves.tab(tab).is_some_and(|t| t.items.iter().any(|x| x.place.path == *p)),
             _ => false,
         });
@@ -282,7 +304,15 @@ impl Main {
             return true;
         };
         let by: isize = if k == "left" { -1 } else { 1 };
+        let part = self.part();
         match (k, &at) {
+            ("left" | "right", SideRow::ShelfEdge(i)) => self.step_part_edge(*i, by as f32, window, cx),
+            ("up" | "down" | "enter", SideRow::ShelfEdge(_)) => self.shelf.at = Some(SideRow::ShelfTab(self.shelf_tab().unwrap_or(0))),
+            // The "+" behind the tabs has no number of its own.
+            ("enter" | "down", SideRow::ShelfTab(0)) => {
+                let b = self.shelf.part_at[part].get();
+                self.open_context(On::Saved, vec![], b.origin + point(s(40.0), s(STRIP)), window, cx);
+            }
             ("left" | "right", SideRow::ShelfItem(tab, p)) => {
                 let Some(t) = self.shelves.tab(*tab) else { return true };
                 let Some(i) = t.items.iter().position(|x| x.place.path == *p) else { return true };
@@ -296,15 +326,35 @@ impl Main {
                 }
             }
             ("left" | "right", SideRow::ShelfTab(id)) => {
-                let id = *id;
-                let Some(i) = self.shelves.tabs.iter().position(|t| t.id == id) else { return true };
-                let Some(to) = i.checked_add_signed(by).filter(|n| *n < self.shelves.tabs.len()) else { return true };
-                if m.alt {
-                    self.move_shelf(id, if by > 0 { to + 1 } else { to }, cx);
-                } else {
-                    let id = self.shelves.tabs[to].id;
-                    self.show_shelf(id);
-                    self.shelf.at = Some(SideRow::ShelfTab(id));
+                let (id, open) = (*id, self.open_shelves(part));
+                let i = open.iter().position(|t| *t == id).unwrap_or(open.len());
+                let to = i.checked_add_signed(by);
+                if m.alt && id != 0 {
+                    match to {
+                        Some(to) if to < open.len() => self.order_shelf(part, id, if by > 0 { to + 1 } else { to }, cx),
+                        // Past the last one it goes to the part beside.
+                        _ => if let Some(p) = part.checked_add_signed(by) {
+                            self.move_shelf_to(part, id, p, if by > 0 { 0 } else { usize::MAX }, cx)
+                        }
+                    }
+                } else if !m.alt {
+                    // Tabs, the "+" behind them, then the next part.
+                    match to {
+                        Some(to) if to < open.len() => {
+                            self.open_in(part, open[to]);
+                            self.shelf.at = Some(SideRow::ShelfTab(open[to]));
+                        }
+                        Some(to) if to == open.len() => self.shelf.at = Some(SideRow::ShelfTab(0)),
+                        _ => if let Some(p) = part.checked_add_signed(by).filter(|p| *p < self.parts()) {
+                            self.use_part(p);
+                            self.shelf.at = Some(SideRow::ShelfTab(if by > 0 { self.open_shelves(p).first().copied().unwrap_or(0) } else { 0 }));
+                            if let (Some(SideRow::ShelfTab(t)), true) = (&self.shelf.at, by > 0) {
+                                if *t != 0 {
+                                    self.open_in(p, *t);
+                                }
+                            }
+                        }
+                    }
                 }
             }
             ("up", SideRow::ShelfItem(tab, _)) => self.shelf.at = Some(SideRow::ShelfTab(*tab)),
@@ -317,7 +367,7 @@ impl Main {
             ("enter", SideRow::ShelfItem(tab, p)) => self.open_shelved(*tab, p.clone(), window, cx),
             (_, SideRow::ShelfItem(_, p)) if cmd.is_some_and(|c| c.id == "rename") && is_bar(p) => {}
             _ if cmd.is_some_and(|c| c.id == "rename") => self.start_naming(at, window, cx),
-            ("delete", SideRow::ShelfTab(id)) if !m.modified() => self.drop_shelf(*id, false, window, cx),
+            ("delete", SideRow::ShelfTab(id)) if !m.modified() && *id != 0 => self.note = Some("シェルフの削除は、右クリックの「削除…」からできます（閉じるだけなら ✕）".into()),
             ("delete", SideRow::ShelfItem(tab, p)) if !m.modified() => {
                 let (tab, p) = (*tab, p.clone());
                 let i = self.shelves.tab(tab).and_then(|t| t.items.iter().position(|x| x.place.path == p)).unwrap_or(0);
@@ -336,12 +386,15 @@ impl Main {
     fn shelf_context(&mut self, at: &SideRow, window: &mut Window, cx: &mut Context<Self>) {
         match at {
             SideRow::ShelfTab(id) => {
-                let b = self.shelves.tabs.iter().position(|t| t.id == *id).and_then(|i| self.shelf.tab_scroll.bounds_for_item(i));
-                self.open_context(On::ShelfTab, vec![id.to_string()], b.map_or(point(px(60.0), px(60.0)), |b| b.center() + self.shelf.tab_scroll.offset()), window, cx);
+                let scroll = &self.shelf.tab_scroll[self.part()];
+                let b = self.open_shelves(self.part()).iter().position(|t| t == id).and_then(|i| scroll.bounds_for_item(i));
+                let at = b.map_or(self.shelf.part_at[self.part()].get().origin + point(s(40.0), s(STRIP)), |b| b.center() + scroll.offset());
+                let (on, rels) = if *id == 0 { (On::ShelfPart, vec![]) } else { (On::ShelfTab, vec![id.to_string()]) };
+                self.open_context(on, rels, at, window, cx);
             }
             SideRow::ShelfItem(tab, p) => {
-                let b = self.shelves.tab(*tab).and_then(|t| t.items.iter().position(|i| i.place.path == *p)).and_then(|i| self.shelf.scroll.bounds_for_item(i));
-                self.open_context(On::Shelf(*tab), vec![p.clone()], b.map_or(point(px(60.0), px(80.0)), |b| b.center() + self.shelf.scroll.offset()), window, cx);
+                let b = self.shelves.tab(*tab).and_then(|t| t.items.iter().position(|i| i.place.path == *p)).and_then(|i| self.shelf.scroll[self.part()].bounds_for_item(i));
+                self.open_context(On::Shelf(*tab), vec![p.clone()], b.map_or(point(px(60.0), px(80.0)), |b| b.center() + self.shelf.scroll[self.part()].offset()), window, cx);
             }
             _ => {}
         }
@@ -349,23 +402,40 @@ impl Main {
 
     // ---- dragging ----
 
-    fn move_shelf(&mut self, id: u64, to: usize, cx: &mut Context<Self>) {
-        let r = self.shelves.edit(|s| {
-            let i = s.tabs.iter().position(|t| t.id == id)?;
-            shift(&mut s.tabs, i, to)
+    /// Moves the current shelf along with the mouse: at once within its part, when let go into another one.
+    pub(super) fn drag_shelf(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let own = self.part();
+        let Some(id) = self.shelf_tab().filter(|_| !self.shelf.moved) else { return };
+        let places = |p: usize| -> Option<Vec<(f32, f32)>> {
+            (0..self.open_shelves(p).len()).map(|i| self.shelf.tab_scroll[p].bounds_for_item(i)).map(|b| b.map(|b| (f32::from(b.left()), f32::from(b.size.width)))).collect()
+        };
+        let over = (0..self.parts()).find(|p| *p != own && self.shelf.part_at[*p].get().contains(&at));
+        let to = over.and_then(|p| {
+            let (v, off) = (places(p)?, f32::from(self.shelf.tab_scroll[p].offset().x));
+            let x = f32::from(at.x) - off;
+            let i = v.iter().position(|b| x < b.0 + b.1 / 2.0).unwrap_or(v.len());
+            let line = v.get(i).map(|b| b.0).or(v.last().map(|b| b.0 + b.1)).unwrap_or(f32::from(self.shelf.tab_scroll[p].bounds().left()));
+            Some((p, i, px(line + off)))
         });
-        self.kept(r, cx);
+        let mine = places(own);
+        if self.shelf.tab_to != to {
+            self.shelf.tab_to = to;
+            cx.notify();
+        }
+        if over.is_some() {
+            return;
+        }
+        let (Some(b), Some(i)) = (mine, self.open_shelves(own).iter().position(|t| *t == id)) else { return };
+        let to = work::drop_place(&b, i, f32::from(at.x - self.shelf.tab_scroll[own].offset().x));
+        if to != i {
+            self.shelf.moved = true;
+            self.order_shelf(own, id, if to > i { to + 1 } else { to }, cx);
+        }
     }
 
-    /// Moves the current shelf tab along with the mouse.
-    pub(super) fn drag_shelf(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let Some(id) = self.shelf_tab().filter(|_| !self.shelf.moved) else { return };
-        let bounds: Option<Vec<_>> = (0..self.shelves.tabs.len()).map(|i| self.shelf.tab_scroll.bounds_for_item(i)).map(|b| b.map(|b| (f32::from(b.left()), f32::from(b.size.width)))).collect();
-        let (Some(b), Some(at)) = (bounds, self.shelves.tabs.iter().position(|t| t.id == id)) else { return };
-        let to = work::drop_place(&b, at, f32::from(x - self.shelf.tab_scroll.offset().x));
-        if to != at {
-            self.shelf.moved = true;
-            self.move_shelf(id, if to > at { to + 1 } else { to }, cx);
+    pub(super) fn drop_shelf_tab(&mut self, cx: &mut Context<Self>) {
+        if let (Some((p, i, _)), Some(id)) = (self.shelf.tab_to.take(), self.shelf_tab()) {
+            self.move_shelf_to(self.part(), id, p, i, cx);
         }
     }
 
@@ -377,11 +447,11 @@ impl Main {
         cx.notify();
     }
 
-    /// Before which item of the current tab something let go at `at` would come, and where to draw a line for it.
-    pub(super) fn shelf_gap(&self, at: Point<Pixels>) -> (usize, Bounds<Pixels>) {
-        let (body, off) = (self.shelf.body.get(), self.shelf.scroll.offset().x);
-        let n = self.shelf_tab().and_then(|t| self.shelves.tab(t)).map_or(0, |t| t.items.len());
-        let b: Vec<_> = (0..n).map_while(|i| self.shelf.scroll.bounds_for_item(i)).collect();
+    /// Before which item of the shelf in that part something let go at `at` would come, and where to draw a line for it.
+    pub(super) fn shelf_gap(&self, p: usize, at: Point<Pixels>) -> (usize, Bounds<Pixels>) {
+        let (body, off) = (self.shelf.body[p].get(), self.shelf.scroll[p].offset().x);
+        let n = self.shown_shelf(p).and_then(|t| self.shelves.tab(t)).map_or(0, |t| t.items.len());
+        let b: Vec<_> = (0..n).map_while(|i| self.shelf.scroll[p].bounds_for_item(i)).collect();
         let i = b.iter().position(|b| at.x < b.center().x + off).unwrap_or(n);
         let x = match (b.get(i), b.last()) {
             (Some(b), _) => b.left() + off - s(3.0),
@@ -392,47 +462,82 @@ impl Main {
         (i, Bounds::new(point(x, body.top() + s(4.0)), size(px(2.0), s(46.0))))
     }
 
-    /// `to`: the zone of the shelf, or of one of its tabs.
+    /// `to`: the zone of a part, or of one of its tabs.
     pub(super) fn drop_on_shelf(&mut self, to: &str, c: Carry, cx: &mut Context<Self>) {
-        let (own, at) = (self.shelf_tab(), self.shelf_gap(c.at).0);
-        let tab = to.strip_prefix(TO_SHELF).and_then(|t| t.strip_prefix('/')).and_then(|t| t.parse::<u64>().ok());
-        let at = if tab.is_some() { usize::MAX } else { at };
-        let tab = tab.or(own);
+        let Some(spot) = Spot::of(to) else { return };
+        let (p, tab, at) = match spot {
+            Spot::Part(p) => (p, self.shown_shelf(p), self.shelf_gap(p, c.at).0),
+            Spot::Tab(p, t) => (p, Some(t), usize::MAX),
+        };
+        self.use_part(p);
         let Some((from, path)) = c.shelf else {
             let Some(o) = &self.open else { return };
             let v: Vec<_> = c.paths.iter().map(|p| o.project.rel(p)).collect();
-            return self.add_to_shelf(&v, tab, at, cx);
+            // Onto an empty part: there is nothing it could go to, so it gets a shelf of its own.
+            return self.add_to_shelf(&v, Some(tab.unwrap_or(0)), at, cx);
         };
-        let Some(tab) = tab else { return };
-        let r = self.shelves.edit(|s| s.move_item(from, &path, tab, at));
-        if self.kept(r, cx).is_none() && from != tab && self.error.is_none() {
-            self.note = Some("そのシェルフにもうあります".into());
+        // The same shelf, in this part or another: only the order changes.
+        let r = self.shelves.edit(|s| {
+            s.tab(from)?.items.iter().find(|i| i.place.path == path)?;
+            let to = tab.unwrap_or_else(|| s.add_tab());
+            s.move_item(from, &path, to, at).map(|()| to)
+        });
+        let r = self.kept(r, cx);
+        self.shelf.at = r.or(tab.filter(|t| *t == from)).filter(|to| tab.is_none() || self.shown_shelf(p) == Some(*to)).map(|to| SideRow::ShelfItem(to, path.clone()));
+        match r {
+            Some(to) if tab.is_none() => self.open_in(p, to),
+            None if tab.is_some_and(|t| t != from) && self.error.is_none() => self.note = Some("そのシェルフにもうあります".into()),
+            _ => {}
         }
     }
 
     // ---- drawing ----
 
     pub(super) fn shelf_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let t = th();
         self.shelf.moved = false;
-        let (open, now) = (self.layout.shelf_open, self.shelf_tab());
-        let here = self.shelf.focus.is_focused(window);
+        self.tidy_splits();
+        let (open, here) = (self.layout.shelf_open, self.shelf.focus.is_focused(window));
+        let all: Vec<ShelfItem> = if open { (0..self.parts()).filter_map(|p| self.shelves.tab(self.shown_shelf(p)?)).flat_map(|t| t.items.clone()).collect() } else { vec![] };
+        self.look_for_programs(&all, cx);
+        let widths = self.part_widths(window);
+        let mut row = div().flex_none().mx(s(MARGIN)).mt(s(MARGIN)).h(s(STRIP + if open { BODY } else { 0.0 })).flex()
+            .child(div().absolute().size_0().track_focus(&self.shelf.focus));
+        for (p, w) in widths.into_iter().enumerate() {
+            if p > 0 {
+                row = row.child(self.part_edge(p - 1, here, cx));
+            }
+            row = row.child(self.shelf_part(p, w, window, cx));
+        }
+        row
+    }
+
+    fn shelf_part(&mut self, p: usize, width: f32, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = th();
+        let (open, now, own) = (self.layout.shelf_open, self.shown_shelf(p), p == self.part());
+        let here = own && self.shelf.focus.is_focused(window);
         let ring = |r: &SideRow| if here && self.shelf.at.as_ref() == Some(r) { rgb(t.focus) } else { rgba(0) };
-        let head = div().id("shelf-head").flex_none().h(s(24.0)).pl(s(2.0)).pr(s(10.0)).flex().items_center().gap(s(4.0)).cursor_pointer().text_size(s(t.size_small)).font_weight(FontWeight::BOLD).text_color(rgb(t.heading))
+        let head = (p == 0).then(|| div().id("shelf-head").flex_none().h(s(24.0)).pl(s(2.0)).pr(s(10.0)).flex().items_center().gap(s(4.0)).cursor_pointer().text_size(s(t.size_small)).font_weight(FontWeight::BOLD).text_color(rgb(t.heading))
             .tooltip(tip(if open { "シェルフをたたむ" } else { "シェルフを開く" })).hover(|x| x.text_color(rgb(t.strong)))
             .child(icon(if open { "down" } else { "right" }, 9.0, t.dim)).child("シェルフ")
             .on_click(cx.listener(|m, _, _, cx| {
                 m.layout.shelf_open = !m.layout.shelf_open;
                 cx.notify();
-            }));
-        let tabs: Vec<_> = self.shelves.tabs.iter().map(|tab| {
+            })));
+        let tabs: Vec<_> = self.open_shelves(p).into_iter().filter_map(|i| self.shelves.tab(i)).map(|tab| {
             let (id, on, row) = (tab.id, now == Some(tab.id), SideRow::ShelfTab(tab.id));
-            let d = div().id(("shelf-tab", id as usize)).relative().flex_none().h(s(24.0)).max_w(s(180.0)).flex().items_center().px(s(11.0)).rounded_t(s(3.0)).border_1().border_color(ring(&row)).text_size(s(t.size_small)).text_color(rgb(if on { t.strong } else { t.dim }))
+            let d = div().id(("shelf-tab", id as usize)).relative().flex_none().h(s(24.0)).max_w(s(180.0)).flex().items_center().pl(s(11.0)).pr(s(if on { 0.0 } else { 11.0 })).rounded_t(s(3.0)).border_1().border_color(ring(&row)).text_size(s(t.size_small)).text_color(rgb(if on { t.strong } else { t.dim }))
                 .when(on, |d| d.bg(rgb(t.shelf))).when(!on, |d| d.hover(|x| x.bg(rgb(t.side))));
-            if self.naming.as_ref() == Some(&row) {
+            if own && self.naming.as_ref() == Some(&row) {
                 return d.px(s(2.0)).child(self.name_box().h(s(20.0)).w(s(110.0)));
             }
-            d.children(self.zone(&format!("{TO_SHELF}/{id}"), cx)).child(text(tab.name.clone()).min_w_0()).tooltip(tip(format!("{}（{} 件）{}", tab.name, tab.items.iter().filter(|i| !i.is_bar()).count(), self.rename_hint("名前を変更"))))
+            let close = on.then(|| div().id("shelf-close").flex_none().w(s(24.0)).h_full().flex().items_center().justify_center().text_color(rgb(t.dim)).hover(|x| x.text_color(rgb(t.strong)).bg(rgb(t.hover))).rounded_tr(s(3.0)).child(icon("close", 10.0, t.dim))
+                .tooltip(tip("閉じる（シェルフは保存されています。＋ からまた開けます）"))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
+                    cx.stop_propagation();
+                    m.close_shelf(p, id, cx)
+                })));
+            d.children(self.zone(&Spot::Tab(p, id).zone(), cx)).child(text(tab.name.clone()).min_w_0()).children(close)
+                .tooltip(tip(format!("{}（{} 件）{}{}", tab.name, tab.items.iter().filter(|i| !i.is_bar()).count(), self.also_open(p, id), self.rename_hint("名前を変更"))))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
                     if e.click_count == 2 {
@@ -441,33 +546,49 @@ impl Main {
                     w.focus(&m.shelf.focus, cx);
                     m.shelf.at = Some(SideRow::ShelfTab(id));
                     m.drag = Some(Drag::Shelf);
-                    m.show_shelf(id);
+                    m.open_in(p, id);
                     cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |m, _, _, cx| {
+                    cx.stop_propagation();
+                    m.close_shelf(p, id, cx)
                 }))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
-                    m.show_shelf(id);
+                    m.open_in(p, id);
                     m.open_context(On::ShelfTab, vec![id.to_string()], e.position, w, cx)
                 }))
         }).collect();
-        let strip = div().h(s(STRIP)).flex_none().pt(s(3.0)).px(s(8.0)).flex().items_center().gap(s(2.0)).bg(rgb(t.shelf_tabs)).rounded_t(s(t.r_panel)).when(!open, |d| d.rounded_b(s(t.r_panel)))
-            .child(div().absolute().size_0().track_focus(&self.shelf.focus))
-            .child(head)
-            .child(div().id("shelf-tabs").min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.shelf.tab_scroll).children(tabs))
-            .child(icon_button("shelf-new", "plus", "シェルフのタブを追加", false).on_click(cx.listener(|m, _, w, cx| m.new_shelf(w, cx))));
-        div().flex_none().mx(s(MARGIN)).mt(s(MARGIN)).child(strip).children(open.then(|| self.shelf_body(now, window, cx)))
+        let small = |id: (&'static str, usize), pic: &'static str, help: &'static str, on: On, cx: &mut Context<Self>| {
+            icon_button(id, pic, help, false).on_click(cx.listener(move |m, e: &ClickEvent, w, cx| {
+                m.use_part(p);
+                m.open_context(on, vec![], e.position(), w, cx)
+            }))
+        };
+        let strip = div().h(s(STRIP)).flex_none().pt(s(3.0)).pl(s(8.0)).pr(s(3.0)).flex().items_center().gap(s(2.0)).bg(rgb(t.shelf_tabs)).rounded_t(s(t.r_panel)).when(!open, |d| d.rounded_b(s(t.r_panel)))
+            .children(head)
+            .child(div().id(("shelf-tabs", p)).min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.shelf.tab_scroll[p]).children(tabs))
+            .child(small(("shelf-saved", p), "plus", "保存したシェルフを開く・新しく作る", On::Saved, cx).border_1().border_color(ring(&SideRow::ShelfTab(0))))
+            .child(div().flex_1())
+            .child(small(("shelf-part", p), "down", "分割・移動", On::ShelfPart, cx));
+        let at = self.shelf.part_at[p].clone();
+        let line = self.shelf.tab_to.filter(|x| x.0 == p).map(|x| div().absolute().top(s(3.0)).left((x.2 - self.shelf.part_at[p].get().left()).max(px(0.0))).w(px(2.0)).h(s(24.0)).bg(rgb(t.accent)));
+        div().id(("shelf-part-box", p)).relative().flex_none().w(s(width)).h_full().flex().flex_col()
+            .capture_any_mouse_down(cx.listener(move |m, _, _, _| m.use_part(p)))
+            .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full())
+            .child(strip).children(open.then(|| self.shelf_body(p, now, window, cx))).children(line)
     }
 
-    fn shelf_body(&mut self, now: Option<u64>, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn shelf_body(&mut self, p: usize, now: Option<u64>, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = th();
+        let own = p == self.part();
         let items = now.and_then(|n| self.shelves.tab(n)).map_or(vec![], |t| t.items.clone());
-        let (here, tab, empty) = (self.shelf.focus.is_focused(window), now.unwrap_or(0), items.is_empty());
+        let (here, tab, empty) = (own && self.shelf.focus.is_focused(window), now.unwrap_or(0), items.is_empty());
         let scale = window.scale_factor();
-        self.look_for_programs(&items, cx);
         let items: Vec<_> = items.into_iter().enumerate().map(|(i, it)| {
             let path = it.place.path.clone();
             let row = SideRow::ShelfItem(tab, path.clone());
-            let on = self.shelf.at.as_ref() == Some(&row);
+            let on = own && self.shelf.at.as_ref() == Some(&row);
             if is_bar(&path) {
                 let line = path.starts_with(BAR);
                 let light = rgba(0xffffff14);
@@ -512,7 +633,7 @@ impl Main {
             let edge = if on && here { t.focus } else if lost { t.lost_edge } else if on { t.accent } else { t.item_edge };
             let d = div().id(("shelved", i)).relative().flex_none().w(s(66.0)).h(s(46.0)).flex().flex_col().items_center().justify_center().gap(s(3.0)).px(s(2.0)).rounded(s(t.r_button)).border_1().border_color(rgb(edge))
                 .bg(rgb(if on { t.selected } else { t.raised })).text_size(s(t.size_tiny)).line_height(s(14.0)).text_color(rgb(if lost { t.faint } else { t.text })).child(pic);
-            if self.naming.as_ref() == Some(&row) {
+            if own && self.naming.as_ref() == Some(&row) {
                 return d.child(self.name_box().flex_none().w(s(60.0)).h(s(16.0)).px(px(1.0)));
             }
             let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(real(&path), self.prefs.full_paths || root));
@@ -540,22 +661,52 @@ impl Main {
                     m.open_context(On::Shelf(tab), vec![p2.clone()], e.position, w, cx)
                 }))
         }).collect();
-        let add = div().id("shelf-add").flex_none().h(s(46.0)).px(s(12.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_size(s(t.size_small)).text_color(rgb(t.dim)).cursor_pointer()
+        let add = div().id(("shelf-add", p)).flex_none().h(s(46.0)).px(s(12.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_size(s(t.size_small)).text_color(rgb(t.dim)).cursor_pointer()
             .hover(|x| x.bg(rgb(t.raised)))
             .child(div().child("＋ 追加…").when(empty, |d| d.child("よく使うフォルダやアセットを、ここへドラッグして置けます（右クリックの「シェルフに追加」でも）")))
             .on_click(cx.listener(|m, e: &ClickEvent, w, cx| m.open_context(On::ShelfAdd, vec![], e.position(), w, cx)));
-        let at = self.shelf.body.clone();
-        let zone = self.zone(TO_SHELF, cx);
-        div().relative().h(s(BODY)).flex_none().bg(rgb(t.shelf)).rounded_b(s(t.r_panel))
+        let at = self.shelf.body[p].clone();
+        let zone = self.zone(&Spot::Part(p).zone(), cx);
+        let body = div().relative().h(s(BODY)).flex_none().bg(rgb(t.shelf)).rounded_b(s(t.r_panel))
             .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full())
-            .children(zone)
-            .child(div().id("shelf-items").size_full().px(s(8.0)).flex().items_center().gap(s(4.0)).overflow_x_scroll().track_scroll(&self.shelf.scroll).children(items).child(add))
+            .children(zone);
+        if now.is_none() && !self.shelves.tabs.is_empty() {
+            return body.flex().items_center().px(s(12.0)).text_size(s(t.size_small)).text_color(rgb(t.dim)).child(div().min_w_0().line_clamp(2).child("上の ＋ から、保存したシェルフを開けます。"))
+                .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| m.open_context(On::Saved, vec![], e.position, w, cx)));
+        }
+        let (scroll, long) = (self.shelf.scroll[p].clone(), self.shelf.long[p].clone());
+        let was = long.get();
+        // Known only once it is laid out: then it is drawn again, with or without the buttons.
+        let see = canvas(|_, _, _| {}, move |_, _, w, _| {
+            let now = scroll.max_offset().x > px(0.5);
+            if now != long.get() {
+                long.set(now);
+                w.on_next_frame(|w, _| w.refresh());
+            }
+        }).absolute().size_0();
+        let (off, most) = (-self.shelf.scroll[p].offset().x, self.shelf.scroll[p].max_offset().x);
+        let push = |by: f32, can: bool, cx: &mut Context<Self>| {
+            div().id((if by < 0.0 { "shelf-back" } else { "shelf-on" }, p)).flex_none().w(s(18.0)).h(s(46.0)).flex().items_center().justify_center().rounded(s(t.r_button)).text_color(rgb(if can { t.item } else { t.mute }))
+                .when(can, |d| d.cursor_pointer().hover(|x| x.bg(rgb(t.hover)))).child(if by < 0.0 { "‹" } else { "›" })
+                .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
+                    cx.stop_propagation();
+                    let h = &m.shelf.scroll[p];
+                    let step = (h.bounds().size.width - s(70.0)).max(s(70.0));
+                    h.set_offset(point((h.offset().x - step * by).clamp(-h.max_offset().x, px(0.0)), h.offset().y));
+                    cx.notify();
+                }))
+        };
+        let (back, on) = if was { (Some(push(-1.0, off > px(0.5), cx)), Some(push(1.0, off < most - px(0.5), cx))) } else { (None, None) };
+        body.child(div().size_full().flex().items_center().children(back)
+                .child(div().id(("shelf-items", p)).flex_1().min_w_0().h_full().px(s(8.0)).flex().items_center().gap(s(4.0)).overflow_x_scroll().track_scroll(&self.shelf.scroll[p]).children(items).child(add))
+                .children(on))
+            .child(see)
             .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| m.open_context(On::ShelfAdd, vec![], e.position, w, cx)))
     }
 
     /// Pictures of files on the shelf.
     pub(super) fn shelf_files(&self) -> impl Iterator<Item = &Entry> {
-        let tab = self.shelf_tab().filter(|_| self.layout.shelf_open).and_then(|t| self.shelves.tab(t));
-        tab.into_iter().flat_map(|t| &t.items).filter_map(|i| self.entries.get(&i.place.path))
+        let parts = if self.layout.shelf_open { 0..self.parts() } else { 0..0 };
+        parts.filter_map(|p| self.shelves.tab(self.shown_shelf(p)?)).flat_map(|t| &t.items).filter_map(|i| self.entries.get(&i.place.path))
     }
 }
