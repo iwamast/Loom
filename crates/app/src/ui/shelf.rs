@@ -18,6 +18,30 @@ const ITEM: f32 = 62.0;
 /// In a window lower than this the shelf is by so much lower, or hardly a row of the list would be left.
 const LOW: f32 = 420.0;
 const LESS: f32 = 16.0;
+/// The shelf folds itself up where a pane would show fewer rows of a list than this, and comes back once there is
+/// this much more room, so that it never flickers.
+const ROWS: f32 = 3.0;
+const SPARE: f32 = 14.0;
+/// The heads of the list.
+const HEADS: f32 = 32.0;
+
+/// Where the height is not enough for the shelf. What the user chose is in the layout, and stays.
+#[derive(Default)]
+struct Fold {
+    on: bool,
+    /// The user wants to see it all the same, until the window is this high no more.
+    but: Option<f32>,
+    height: f32,
+    /// How high the window was when the panes were drawn, then for each of them the room for rows if the shelf were
+    /// folded, and the pane's share of the height.
+    seen: (f32, Vec<(f32, f32)>),
+}
+
+/// `rooms` are for a folded shelf that would take `body`.
+fn folds(now: bool, rooms: impl Iterator<Item = (f32, f32)>, body: f32, row: f32) -> bool {
+    let least = ROWS * row + if now { SPARE } else { 0.0 };
+    rooms.map(|(room, share)| room - body * share).any(|r| r < least)
+}
 
 pub(super) struct Shelf {
     /// `ShelfTab` or `ShelfItem`: what the keyboard is at.
@@ -32,6 +56,7 @@ pub(super) struct Shelf {
     long: [Rc<Cell<bool>>; PARTS],
     /// The window is so low that the shelf takes less.
     pub low: bool,
+    fold: Fold,
     /// The dragged tab changed places and has not been drawn there yet.
     moved: bool,
     /// The other part that the dragged tab is over, the place there, and where to draw a line for it.
@@ -56,7 +81,7 @@ pub(super) fn real(path: &str) -> &str {
 
 impl Shelf {
     pub fn new(cx: &mut Context<Main>) -> Self {
-        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), long: Default::default(), low: false, moved: false, tab_to: None, tab_from: Point::default(), held: None, there: HashMap::new(), looked: None, looking: false }
+        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), long: Default::default(), low: false, fold: Fold::default(), moved: false, tab_to: None, tab_from: Point::default(), held: None, there: HashMap::new(), looked: None, looking: false }
     }
 
     pub fn see_window(&mut self, height: f32) {
@@ -88,12 +113,67 @@ impl Main {
         if self.shelf.low { BODY - LESS } else { BODY }
     }
 
+    /// Whether what is on the shelf can be seen.
+    pub(super) fn shelf_open(&self) -> bool {
+        self.layout.shelf_open && (!self.shelf.fold.on || self.shelf.fold.but.is_some())
+    }
+
+    pub(super) fn unfold_shelf(&mut self) {
+        self.layout.shelf_open = true;
+        if self.shelf.fold.on {
+            self.shelf.fold.but = Some(self.shelf.fold.height);
+        }
+    }
+
+    pub(super) fn turn_shelf_panel(&mut self) {
+        if !self.shelf_open() {
+            self.unfold_shelf();
+        } else if self.shelf.fold.on {
+            self.shelf.fold.but = None;
+        } else {
+            self.layout.shelf_open = false;
+        }
+    }
+
+    fn fits(&self) -> bool {
+        let f = &self.shelf.fold;
+        !folds(f.on, f.seen.1.iter().map(|(room, share)| (room + (f.height - f.seen.0) * share, *share)), self.body_h(), th().list_row)
+    }
+
+    /// Before drawing: with what is known from the last time, so that nothing jumps while the window is resized.
+    pub(super) fn fold_shelf(&mut self, height: f32) {
+        self.shelf.see_window(height);
+        self.shelf.fold.height = height;
+        self.shelf.fold.but.take_if(|h| *h != height);
+        self.shelf.fold.on = !self.fits();
+    }
+
+    /// After the panes were drawn. Something else than the height may have changed.
+    pub(super) fn see_rooms(&mut self, window: &Window) {
+        if self.setup_front() || self.arranging || self.open.is_none() {
+            return;
+        }
+        let (t, body) = (self.tabs.tab(), if self.shelf_open() { self.body_h() } else { 0.0 });
+        let rooms = (0..t.panes.len()).map(|i| {
+            let share = match (t.vertical && t.panes.len() > 1, i) {
+                (false, _) => 1.0,
+                (true, 0) => t.ratio,
+                _ => 1.0 - t.ratio,
+            };
+            (f32::from(self.pane_at[i].get().size.height) / th().scale - HEADS + body * share, share)
+        }).collect();
+        self.shelf.fold.seen = (self.shelf.fold.height, rooms);
+        if self.fits() == self.shelf.fold.on {
+            window.request_animation_frame();
+        }
+    }
+
     fn item_h(&self) -> f32 {
         self.body_h() - BODY + ITEM
     }
 
     pub(super) fn shelf_h(&self) -> f32 {
-        if self.open.is_none() { 0.0 } else { MARGIN + STRIP + if self.layout.shelf_open { self.body_h() } else { 0.0 } }
+        if self.open.is_none() { 0.0 } else { MARGIN + STRIP + if self.shelf_open() { self.body_h() } else { 0.0 } }
     }
 
     /// The shelf on screen in the part used last.
@@ -314,8 +394,8 @@ impl Main {
             SideRow::ShelfItem(i, p) => *i == tab && self.shelves.tab(tab).is_some_and(|t| t.items.iter().any(|x| x.place.path == *p)),
             _ => false,
         });
-        if !ok || !self.layout.shelf_open {
-            let first = self.shelves.tab(tab).and_then(|t| t.items.first()).filter(|_| self.layout.shelf_open);
+        if !ok || !self.shelf_open() {
+            let first = self.shelves.tab(tab).and_then(|t| t.items.first()).filter(|_| self.shelf_open());
             self.shelf.at = Some(first.map_or(SideRow::ShelfTab(tab), |i| SideRow::ShelfItem(tab, i.place.path.clone())));
         }
         window.focus(&self.shelf.focus, cx);
@@ -395,7 +475,7 @@ impl Main {
             }
             ("up", SideRow::ShelfItem(tab, _)) => self.shelf.at = Some(SideRow::ShelfTab(*tab)),
             ("down" | "enter", SideRow::ShelfTab(tab)) => {
-                self.layout.shelf_open = true;
+                self.unfold_shelf();
                 if let Some(i) = self.shelves.tab(*tab).and_then(|t| t.items.first()) {
                     self.shelf.at = Some(SideRow::ShelfItem(*tab, i.place.path.clone()));
                 }
@@ -556,7 +636,7 @@ impl Main {
     pub(super) fn shelf_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> Div {
         self.shelf.moved = false;
         self.tidy_splits();
-        let (open, here) = (self.layout.shelf_open, self.shelf.focus.is_focused(window));
+        let (open, here) = (self.shelf_open(), self.shelf.focus.is_focused(window));
         let all: Vec<ShelfItem> = if open { (0..self.parts()).filter_map(|p| self.shelves.tab(self.shown_shelf(p)?)).flat_map(|t| t.items.clone()).collect() } else { vec![] };
         self.look_for_programs(&all, cx);
         let widths = self.part_widths(window);
@@ -573,14 +653,14 @@ impl Main {
 
     fn shelf_part(&mut self, p: usize, width: f32, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = th();
-        let (open, now, own) = (self.layout.shelf_open, self.shown_shelf(p), p == self.part());
+        let (open, now, own) = (self.shelf_open(), self.shown_shelf(p), p == self.part());
         let here = own && self.shelf.focus.is_focused(window);
         let ring = |r: &SideRow| if here && self.shelf.at.as_ref() == Some(r) { rgb(t.focus) } else { rgba(0) };
         let head = (p == 0).then(|| div().id("shelf-head").flex_none().h(s(24.0)).pl(s(2.0)).pr(s(10.0)).flex().items_center().gap(s(4.0)).cursor_pointer().text_size(s(t.size_small)).font_weight(FontWeight::BOLD).text_color(rgb(t.heading))
-            .tooltip(tip(if open { "シェルフをたたむ" } else { "シェルフを開く" })).hover(|x| x.text_color(rgb(t.strong)))
+            .tooltip(tip(if open { "シェルフをたたむ" } else if self.layout.shelf_open { "シェルフを開く（高さが足りないので、たたんでいます）" } else { "シェルフを開く" })).hover(|x| x.text_color(rgb(t.strong)))
             .child(icon(if open { "down" } else { "right" }, 9.0, t.dim)).children((width >= 260.0).then_some("シェルフ"))
             .on_click(cx.listener(|m, _, _, cx| {
-                m.layout.shelf_open = !m.layout.shelf_open;
+                m.turn_shelf_panel();
                 cx.notify();
             })));
         let tabs: Vec<_> = self.open_shelves(p).into_iter().filter_map(|i| self.shelves.tab(i)).map(|tab| {
@@ -774,7 +854,24 @@ impl Main {
 
     /// Pictures of files on the shelf.
     pub(super) fn shelf_files(&self) -> impl Iterator<Item = &Entry> {
-        let parts = if self.layout.shelf_open { 0..self.parts() } else { 0..0 };
+        let parts = if self.shelf_open() { 0..self.parts() } else { 0..0 };
         parts.filter_map(|p| self.shelves.tab(self.shown_shelf(p)?)).flat_map(|t| &t.items).filter_map(|i| self.entries.get(&i.place.path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn folds_without_flicker() {
+        // Rows of 26: three need 78. The window grows and shrinks by single steps around the limit.
+        let one = |now: bool, room: f32| folds(now, [(room, 1.0)].into_iter(), 70.0, 26.0);
+        assert_eq!([one(false, 148.0), one(false, 147.0), one(true, 148.0), one(true, 161.0), one(true, 162.0)], [false, true, true, true, false]);
+        // The lower of two panes one above the other counts, too; each gives only its share.
+        assert!(folds(false, [(200.0, 0.7), (90.0, 0.3)].into_iter(), 70.0, 26.0));
+        assert!(!folds(false, [(200.0, 0.7), (100.0, 0.3)].into_iter(), 70.0, 26.0));
+        assert!(!folds(false, [].into_iter(), 70.0, 26.0));
     }
 }

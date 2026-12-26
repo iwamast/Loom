@@ -140,7 +140,7 @@ impl Main {
             v.open.push(tab);
         }
         v.at = tab;
-        self.layout.shelf_open = true;
+        self.unfold_shelf();
         self.prefs.shelf_part = p;
         self.tidy_splits();
         if let Some(i) = self.open_shelves(p).iter().position(|t| *t == tab) {
@@ -180,7 +180,7 @@ impl Main {
         let share = self.prefs.shelves[p].share / 2.0;
         self.prefs.shelves[p].share = share;
         self.prefs.shelves.insert(p + 1, ShelfPane { share, ..Default::default() });
-        self.layout.shelf_open = true;
+        self.unfold_shelf();
         self.shelf.reset_scroll();
         match shown {
             Some(tab) => self.move_shelf_to(p, tab, p + 1, usize::MAX, cx),

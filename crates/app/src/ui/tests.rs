@@ -1053,6 +1053,45 @@ fn tabs_become_panes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_shelf_makes_way_for_rows(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "b.txt"]);
+    u.main.update(u.cx, |m, cx| m.add_to_shelf(&["A".into()], None, usize::MAX, cx));
+    let high = |u: &mut Ui, h: f32| {
+        u.cx.simulate_resize(size(px(1200.0), px(h)));
+        for _ in 0..3 {
+            u.main.update(u.cx, |_, cx| cx.notify());
+            u.settle();
+        }
+        // What is seen, and what the user chose.
+        u.main.read_with(u.cx, |m, _| (m.shelf_open(), m.layout.shelf_open))
+    };
+    let turn = |u: &mut Ui| {
+        u.main.update(u.cx, |m, cx| {
+            m.turn_shelf_panel();
+            cx.notify();
+        });
+        u.settle();
+    };
+    assert_eq!([high(&mut u, 800.0), high(&mut u, 300.0), high(&mut u, 800.0), high(&mut u, 300.0)], [(true, true), (false, true), (true, true), (false, true)]);
+    // Opened by hand it stays open until the height changes.
+    turn(&mut u);
+    assert_eq!(high(&mut u, 300.0), (true, true));
+    assert_eq!([high(&mut u, 301.0), high(&mut u, 800.0)], [(false, true), (true, true)]);
+    // The limit: once folded, a few pixels more do not bring it back.
+    let limit = (300..800).rev().step_by(4).find(|h| !high(&mut u, *h as f32).0).unwrap() as f32;
+    assert_eq!([high(&mut u, limit + 4.0).0, high(&mut u, limit).0, high(&mut u, limit + 20.0).0, high(&mut u, limit + 6.0).0], [false, false, true, true]);
+    // Two panes one above the other need more.
+    assert!(high(&mut u, limit + 60.0).0);
+    u.keys("ctrl-shift-j");
+    assert!(!high(&mut u, limit + 60.0).0);
+    u.keys("ctrl-shift-w");
+    assert!(high(&mut u, limit + 60.0).0);
+    // Folded by hand it stays so.
+    turn(&mut u);
+    assert_eq!([high(&mut u, 800.0), high(&mut u, 300.0), high(&mut u, 800.0)], [(false, false); 3]);
+}
+
+#[gpui::test]
 fn things_make_room(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["A/a.txt", "B/b.txt", "C/c.txt", "d.txt"]);
     crate::win::EFFECTS.set(true);

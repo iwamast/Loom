@@ -390,7 +390,7 @@ impl Render for Main {
         let timed = [Drag::Width, Drag::ShelfEdge, Drag::Column, Drag::Tab, Drag::SideRow].iter().any(|d| self.drag == Some(*d));
         QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || matches!(self.drag, Some(Drag::Column | Drag::Tab | Drag::Shelf)) || self.help.is_open());
         self.help_starts();
-        self.shelf.see_window(f32::from(window.viewport_size().height) / th().scale);
+        self.fold_shelf(f32::from(window.viewport_size().height) / th().scale);
         self.zones.clear();
         self.slides.frame();
         self.check_cut();
@@ -420,7 +420,10 @@ impl Render for Main {
             div().size_full().flex().flex_col().child(self.tab_strip(cx)).children(self.arranging.then(|| self.bars_editor(cx))).child(panes)
         };
         // Runs after both panes know what they show.
-        let ask = canvas(cx.processor(|m, _: Bounds<Pixels>, w, _| m.request(w)), |_, _, _, _| {}).absolute().size_0();
+        let ask = canvas(cx.processor(|m, _: Bounds<Pixels>, w, _| {
+            m.see_rooms(w);
+            m.request(w)
+        }), |_, _, _, _| {}).absolute().size_0();
         let wide = self.details_shown(window);
         let details = (!setup).then(|| if wide { self.details(details_w, window, cx).into_any_element() } else { self.details_strip(cx).into_any_element() });
         self.help.on(Layer::Quick);
