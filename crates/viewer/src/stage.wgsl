@@ -68,9 +68,9 @@ struct Grid {
     // Two axes in the plane with their colours, and the middle of the square that is drawn; w: half its side.
     u: vec4<f32>, v: vec4<f32>, u_ink: vec4<f32>, v_ink: vec4<f32>, mid: vec4<f32>,
     // Step, strength, thickness, how many are in use.
-    lines: array<vec4<f32>, 8>,
+    lines: array<vec4<f32>, 5>,
     // Where the middle lies between the lines of each step.
-    off: array<vec4<f32>, 8>,
+    off: array<vec4<f32>, 5>,
     // Middle in the plane's coordinates, largest step, distance where it ends.
     more: vec4<f32>,
 };

@@ -505,6 +505,28 @@ mod tests {
         }
     }
 
+    /// The picture just before a level of the grid begins is that of just after.
+    #[test]
+    fn levels_of_the_grid_meet() {
+        let g = Gpu::new().unwrap();
+        let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
+        let d = tempfile::tempdir().unwrap();
+        let m = upload(&g, &cube(d.path(), Vec3::ZERO, 0.001)).unwrap();
+        let shot = |view, dist| {
+            let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            let cam = Orbit { view, dist, yaw: 0.6, pitch: 0.35, ..Default::default() };
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Stage { person: false, ..Default::default() } });
+            read(&g, &t)
+        };
+        for view in [View::Persp, View::Top, View::Front, View::Side] {
+            for dist in [0.4f32, 2.0, 10.0, 50.0, 250.0] {
+                let (a, b) = (shot(view, dist * 0.99999), shot(view, dist * 1.00001));
+                let other = a.iter().zip(&b).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 12)).count();
+                assert!(other < 20, "{view:?} {dist}: {other} pixels");
+            }
+        }
+    }
+
     /// `CLIO_TIMES`: models, with | between them. Times to read, to hand over and to draw one picture.
     #[test]
     #[ignore]
@@ -515,6 +537,23 @@ mod tests {
         let pipes = Pipes::new(&g);
         let b = t.elapsed().as_millis();
         let letters = Letters::new(&g, "Inter");
+        // The grid alone.
+        let dir = tempfile::tempdir().unwrap();
+        let m = upload(&g, &cube(dir.path(), Vec3::ZERO, 0.001)).unwrap();
+        let to = g.texture((1920, 1080), g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        for dist in [0.3, 1.5, 7.0, 90.0] {
+            let (mut v, mut targets, mut cam) = (vec![], None, Orbit { dist, ..Default::default() });
+            for _ in 0..300 {
+                let t = std::time::Instant::now();
+                cam.rotate(Vec2::new(3.0, 0.0));
+                let stage = Stage { person: false, ..Default::default() };
+                pipes.draw(&g, &to.create_view(&Default::default()), (1920, 1080), &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage });
+                g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                v.push(t.elapsed().as_secs_f32() * 1000.0);
+            }
+            v.sort_by(f32::total_cmp);
+            println!("grid from {dist} m: {:.2} ms (95 of 100 under {:.2})", v[150], v[285]);
+        }
         println!("GPU ready after {a} ms, pipelines after {b} ms, letters after {} ms", t.elapsed().as_millis());
         for file in std::env::var("CLIO_TIMES").unwrap().split('|') {
             let t = std::time::Instant::now();
@@ -545,7 +584,7 @@ mod tests {
         }
     }
 
-    /// `CLIO_SHOTS`: a model, and the folder for pictures of it.
+    /// `CLIO_SHOTS`: a model, and the folder for pictures of it. `CLIO_DISTANCES`: 0.5,2 for the grid from there in each view instead.
     #[test]
     #[ignore]
     fn pictures() {
@@ -555,20 +594,36 @@ mod tests {
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Inter"));
         let m = upload(&g, &clio_media::model::load(file.as_ref()).unwrap()).unwrap();
         let size = (1280, 800);
+        for (i, dist) in std::env::var("CLIO_DISTANCES").iter().flat_map(|v| v.split(',')).enumerate() {
+            for (j, view) in [View::Persp, View::Top, View::Front, View::Side].into_iter().enumerate() {
+                let cam = Orbit { view, dist: dist.parse().unwrap(), ..Default::default() };
+                let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+                pipes.draw(&g, &t.create_view(&Default::default()), size, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Default::default() });
+                save(&g, &t, format!("{out}/{}.bmp", i * 4 + j));
+            }
+        }
+        if std::env::var("CLIO_DISTANCES").is_ok() {
+            return;
+        }
         for (i, (view, zoom, look, pitch)) in [(View::Persp, 0.8, Look::Lit, 0.32), (View::Persp, 4.0, Look::Wire, 0.32), (View::Persp, 0.05, Look::Lit, 0.5), (View::Persp, 30.0, Look::Lit, 0.6), (View::Front, 0.7, Look::Lit, 0.0), (View::Side, 0.7, Look::Lit, 0.0), (View::Top, 0.7, Look::Lit, 0.0), (View::Persp, 1.0, Look::Uv, 0.0)].into_iter().enumerate() {
             let mut cam = Orbit { view, pitch, ..Default::default() };
             cam.frame(m.center(), m.radius(), size);
             cam.zoom(zoom, m.center().with_y(m.min.y));
             let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
             pipes.draw(&g, &t.create_view(&Default::default()), size, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Stage { look, ..Default::default() } });
-            // A bitmap from the top down.
-            let n = size.0 * size.1 * 4;
-            let mut f = b"BM".to_vec();
-            for v in [n + 54, 0, 54, 40, size.0, size.1.wrapping_neg(), 1 | 32 << 16, 0, n, 0, 0, 0, 0] {
-                f.extend(v.to_le_bytes());
-            }
-            f.extend(read(&g, &t).into_iter().flat_map(|p| [p[2], p[1], p[0], 255]));
-            std::fs::write(format!("{out}/{i}.bmp"), f).unwrap();
+            save(&g, &t, format!("{out}/{i}.bmp"));
         }
+    }
+
+    fn save(g: &Gpu, t: &wgpu::Texture, to: String) {
+        let size = (t.width(), t.height());
+        // A bitmap from the top down.
+        let n = size.0 * size.1 * 4;
+        let mut f = b"BM".to_vec();
+        for v in [n + 54, 0, 54, 40, size.0, size.1.wrapping_neg(), 1 | 32 << 16, 0, n, 0, 0, 0, 0] {
+            f.extend(v.to_le_bytes());
+        }
+        f.extend(read(g, t).into_iter().flat_map(|p| [p[2], p[1], p[0], 255]));
+        std::fs::write(to, f).unwrap();
     }
 }
