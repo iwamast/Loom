@@ -411,8 +411,19 @@ impl Main {
     fn excluded_changed(&mut self, cx: &mut Context<Self>) {
         if let (Some(o), Some(x)) = (&mut self.open, &self.setup) {
             o.project.exclude = x.excluded.names.clone();
-            o.engine.exclude(o.project.exclude.clone());
+            o.engine.exclude(&o.project);
         }
+        cx.notify();
+    }
+
+    pub(super) fn show_hidden(&mut self, on: bool, cx: &mut Context<Self>) {
+        (self.set.hidden, self.outside.hidden) = (on, on);
+        if let Some(o) = &mut self.open {
+            o.project.hidden = on;
+            o.engine.exclude(&o.project);
+            self.outside.refresh(|r| o.project.abs(r));
+        }
+        self.save_set(cx);
         cx.notify();
     }
 
@@ -477,7 +488,7 @@ impl Main {
         let none = rows.is_empty().then(|| say("まだありません").px(s(8.0)));
         let shared = (!o.project.shared.ignore.is_empty()).then(|| say(format!("プロジェクトの共有設定でも除外しています: {}", o.project.shared.ignore.join("、"))).px(s(8.0)));
         div()
-            .child(self.head_help("除外するフォルダと名前（自分用）", "exclude-help", &["除外したものは、一覧にも検索にも出なくなります。除外をやめると、元どおりに出ます。", ".git や Thumbs.db などは、最初から除外しています。"], cx))
+            .child(self.head_help("除外するフォルダと名前（自分用）", "exclude-help", &["除外したものは、一覧にも検索にも出なくなります。除外をやめると、元どおりに出ます。", "最初から除外しているものはありません。Windows で「隠しファイル」になっているもの（.git など）は、除外とは別に、「表示」の「隠しファイルとフォルダを表示」がオフのあいだ出しません。"], cx))
             .children(rows).children(none).children(shared)
             .child(div().flex().flex_wrap().items_center().gap(s(6.0)).child(field(&x.skip, window, cx)).child(plain("exclude", "名前を追加").on_click(cx.listener(|m, _, _, cx| m.exclude_typed(cx)))).child(plain("exclude-dir", "フォルダを選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_excluded(w, cx)))))
             .child(say("除外しても、ファイルやタグは消えません"))

@@ -359,6 +359,12 @@ impl Main {
                 m.build_tree();
                 m.save_set(cx);
             })))
+            .child(self.head_help("隠しファイル", "hidden-help", &[
+                "Windows のプロパティで「隠しファイル」になっているものです。Git が作る .git フォルダも、ふつうはこれです。",
+                "オフのあいだは中も読まないので、一覧・検索・タグの集計のどれにも出ません。",
+                "オンにしても、Windows が使うファイル（$RECYCLE.BIN、desktop.ini、Thumbs.db など）は出しません。エクスプローラーと同じです。",
+            ], cx))
+            .child(tick("hidden", "隠しファイルとフォルダを表示", self.set.hidden).on_click(cx.listener(|m, _, _, cx| m.show_hidden(!m.set.hidden, cx))))
             .text_color(rgb(t.item))
     }
 

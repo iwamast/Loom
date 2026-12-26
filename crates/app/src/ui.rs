@@ -368,11 +368,12 @@ impl Main {
         .detach();
     }
 
-    fn switch_to(&mut self, project: Project, window: &mut Window, cx: &mut Context<Self>) {
+    fn switch_to(&mut self, mut project: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
         self.close_quick(cx);
         self.forget_undo();
         self.open = None; // stops the old engine and its worker
+        (project.hidden, self.outside.hidden) = (self.set.hidden, self.set.hidden);
         self.images.clear(window);
         self.entries.clear();
         self.sent_visible = Default::default();

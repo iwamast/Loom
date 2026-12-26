@@ -10,8 +10,8 @@ use std::time::UNIX_EPOCH;
 const SCHEMA: i32 = 2;
 /// Files whose content is only fetched when it is read.
 const ONLINE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
-const IGNORED: &[&str] =
-    &[".git", ".svn", ".hg", ".vs", "$recycle.bin", "system volume information", "thumbs.db", "desktop.ini", "cliotheca.project.json.tmp"];
+const HIDDEN: u32 = 0x2;
+const SYSTEM: u32 = 0x4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -118,9 +118,11 @@ fn time(t: std::io::Result<std::time::SystemTime>) -> i64 {
     t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| (d.as_nanos() / 100) as i64)
 }
 
-/// What is left out besides the built-in names. All in lower case.
+/// What is left out: hidden files as in the Explorer, and what the user names. All in lower case.
 #[derive(Default)]
 struct Skip {
+    /// Hidden files are wanted. Those that belong to Windows as well stay out, as in the Explorer.
+    hidden: bool,
     names: Vec<String>,
     /// From the root, for those that were given with a `/`.
     paths: Vec<String>,
@@ -128,7 +130,7 @@ struct Skip {
 
 impl Skip {
     fn new(p: &Project) -> Self {
-        let mut s = Self::default();
+        let mut s = Self { hidden: p.hidden, ..Self::default() };
         for x in p.shared.ignore.iter().chain(&p.exclude) {
             let x = x.trim().replace('\\', "/").to_lowercase();
             let path = x.trim_matches('/');
@@ -143,8 +145,12 @@ impl Skip {
     fn hits(&self, rel: &str) -> bool {
         let rel = rel.to_lowercase();
         let n = rel.rsplit('/').next().unwrap();
-        // Files being unpacked wait in folders of this name (crates/files/src/archive.rs).
-        n.starts_with(".cliotheca-tmp-") || IGNORED.contains(&n) || self.names.iter().any(|x| x == n) || self.paths.contains(&rel)
+        // Our own, half written: files being unpacked (crates/files/src/archive.rs) and the shared settings.
+        n.starts_with(".cliotheca-tmp-") || n == "cliotheca.project.json.tmp" || self.names.iter().any(|x| x == n) || self.paths.contains(&rel)
+    }
+
+    fn unseen(&self, attributes: u32) -> bool {
+        attributes & HIDDEN != 0 && (!self.hidden || attributes & SYSTEM != 0)
     }
 }
 
@@ -158,7 +164,7 @@ fn scan(dir: &Path, rel: &str, skip: &Skip) -> std::io::Result<Vec<Found>> {
         let Ok(m) = e.metadata() else { continue };
         // Links and junctions are skipped: they can loop back into the project.
         let rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-        if skip.hits(&rel) || m.is_symlink() {
+        if m.is_symlink() || skip.unseen(m.file_attributes()) || skip.hits(&rel) {
             continue;
         }
         out.push(if m.is_dir() {
@@ -172,8 +178,9 @@ fn scan(dir: &Path, rel: &str, skip: &Skip) -> std::io::Result<Vec<Found>> {
 
 /// A folder outside of the project. Nothing is opened, so nothing is downloaded.
 /// `online`: the drive does not tell which files are only online, so any may be.
-pub fn look(dir: &Path, rel: &str, online: bool) -> std::io::Result<Vec<Entry>> {
-    let found = scan(dir, rel, &Skip::default())?;
+/// `hidden`: with the hidden files.
+pub fn look(dir: &Path, rel: &str, online: bool, hidden: bool) -> std::io::Result<Vec<Entry>> {
+    let found = scan(dir, rel, &Skip { hidden, ..Skip::default() })?;
     Ok(found.into_iter().map(|f| {
         let on = (f.online || online) && f.kind != Kind::Dir;
         let mut e = Entry::new(f);
@@ -613,6 +620,7 @@ mod tests {
         fs::create_dir_all(root.join("Tex/Sub")).unwrap();
         fs::create_dir_all(root.join(".git")).unwrap();
         fs::write(root.join(".git/x.png"), "x").unwrap();
+        mark(&root.join(".git"), "+h");
         fs::write(root.join("Tex/a.png"), "aaa").unwrap();
         fs::write(root.join("Tex/Sub/b.fbx"), "bb").unwrap();
         fs::write(root.join("Tex/c.hda"), "c").unwrap();
@@ -620,6 +628,10 @@ mod tests {
         let mut c = Catalog::open(&p).unwrap();
         c.sync_all().unwrap();
         T { _tmp: tmp, p, c }
+    }
+
+    fn mark(p: &Path, how: &str) {
+        assert!(std::process::Command::new("attrib").args(how.split(' ')).arg(p).status().unwrap().success());
     }
 
     fn names(c: &Catalog) -> Vec<&str> {
@@ -641,6 +653,59 @@ mod tests {
         check(&mut t);
         let again = Catalog::open(&t.p).unwrap();
         assert_eq!(again.entries(), t.c.entries());
+    }
+
+    #[test]
+    fn hidden_as_in_the_explorer() {
+        let mut t = setup();
+        let n = names(&t.c).len();
+        let (git, a, sub) = (t.p.abs(".git"), t.p.abs("Tex/a.png"), t.p.abs("Tex/Sub"));
+        // Nothing is left out by its name: without the mark it is there.
+        mark(&git, "-h");
+        assert_eq!(t.c.sync_paths(&[git.clone()]).unwrap().upserted.len(), 2);
+        check(&mut t);
+        mark(&git, "+h");
+        mark(&a, "+h");
+        mark(&sub, "+h");
+        let d = t.c.sync_paths(&[git.clone(), a.clone(), sub.clone()]).unwrap();
+        assert_eq!((d.removed.len(), names(&t.c)), (5, vec!["Tex", "Tex/c.hda"]));
+        check(&mut t);
+        // What changes inside of a hidden folder means nothing.
+        fs::write(t.p.abs(".git/y.png"), "y").unwrap();
+        assert!(t.c.sync_paths(&[t.p.abs(".git/y.png")]).unwrap().is_empty());
+        // Wanted, but not what belongs to Windows.
+        mark(&a, "+h +s");
+        t.p.hidden = true;
+        t.c.set_skip(&t.p);
+        t.c.sync_all().unwrap();
+        assert_eq!(names(&t.c).len(), n + 3 - 1);
+        assert!(!t.c.entries().contains_key("Tex/a.png"));
+        assert_eq!(look(&t.p.abs("Tex"), "G:/Tex", false, true).unwrap().len(), 2);
+        assert_eq!(look(&t.p.abs("Tex"), "G:/Tex", false, false).unwrap().len(), 1);
+        mark(&a, "-h -s");
+        t.c.sync_paths(&[a]).unwrap();
+        assert!(t.c.entries().contains_key("Tex/a.png"));
+        check(&mut t);
+    }
+
+    /// `CLIO_WALK=folder cargo test --release walk_time -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn walk_time() {
+        let root = PathBuf::from(std::env::var("CLIO_WALK").unwrap());
+        for hidden in [false, true, false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let mut p = Project::open_in(&root, &tmp.path().join("R"), &tmp.path().join("L")).unwrap();
+            p.hidden = hidden;
+            let mut c = Catalog::open(&p).unwrap();
+            let mut ms = vec![];
+            for _ in 0..3 {
+                let t = std::time::Instant::now();
+                c.sync_all().unwrap();
+                ms.push(t.elapsed().as_millis());
+            }
+            println!("hidden {hidden}: {} entries, first {} ms, again {} {} ms", c.entries().len(), ms[0], ms[1], ms[2]);
+        }
     }
 
     #[test]
@@ -701,13 +766,13 @@ mod tests {
     #[test]
     fn looks_into_other_folders() {
         let t = setup();
-        let v = look(&t.p.abs("Tex"), "D:/Tex", false).unwrap();
+        let v = look(&t.p.abs("Tex"), "D:/Tex", false, false).unwrap();
         let mut n: Vec<_> = v.iter().map(|e| (e.rel.as_str(), e.thumb)).collect();
         n.sort_by_key(|x| x.0);
         assert_eq!(n, [("D:/Tex/Sub", ThumbState::None), ("D:/Tex/a.png", ThumbState::Pending), ("D:/Tex/c.hda", ThumbState::None)]);
-        let v = look(&t.p.abs("Tex"), "G:", true).unwrap();
+        let v = look(&t.p.abs("Tex"), "G:", true, false).unwrap();
         assert!(v.iter().all(|e| e.online == (e.kind != Kind::Dir) && e.thumb == ThumbState::None));
-        assert!(look(&t.p.abs("gone"), "x", false).is_err());
+        assert!(look(&t.p.abs("gone"), "x", false, false).is_err());
     }
 
     #[test]

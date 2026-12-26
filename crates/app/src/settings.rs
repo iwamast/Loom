@@ -150,6 +150,8 @@ pub struct Settings {
     pub tree_order: bool,
     pub keys: Keys,
     pub list: ListLook,
+    /// Hidden files and folders are shown.
+    pub hidden: bool,
     /// Extensions of the filters that the user changed.
     pub kinds: crate::filter::Exts,
 }

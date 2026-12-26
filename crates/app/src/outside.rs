@@ -50,6 +50,8 @@ pub struct Outside {
     walks: HashMap<String, Walk>,
     /// Files that may only be online, but that the user asked to see.
     fetched: HashSet<String>,
+    /// Hidden files are shown.
+    pub hidden: bool,
     tickets: u64,
     tx: UnboundedSender<News>,
 }
@@ -71,7 +73,7 @@ fn parent(rel: &str) -> &str {
 
 impl Outside {
     pub fn new(tx: UnboundedSender<News>) -> Self {
-        Self { entries: Entries::new(), dirs: HashMap::new(), walks: HashMap::new(), fetched: HashSet::new(), tickets: 0, tx }
+        Self { entries: Entries::new(), dirs: HashMap::new(), walks: HashMap::new(), fetched: HashSet::new(), hidden: false, tickets: 0, tx }
     }
 
     pub fn entries(&self) -> &Entries {
@@ -132,12 +134,12 @@ impl Outside {
         let (watched, seen) = self.dirs.get_mut(dir).map_or((None, false), |d| (d._watch.take(), d.seen));
         let new = watched.is_none();
         self.dirs.insert(dir.into(), Dir { ticket, since: Instant::now(), seen, error: None, _watch: watched });
-        let (tx, dir) = (self.tx.clone(), dir.to_string());
+        let (tx, dir, hidden) = (self.tx.clone(), dir.to_string(), self.hidden);
         std::thread::spawn(move || {
             // Watched before it is read, so that nothing can slip in between.
             let (t, d) = (tx.clone(), dir.clone());
             let watch = new.then(|| watch(&path, false, move |_| drop(t.unbounded_send(News::Changed(d.clone())))).ok()).flatten();
-            let found = look(&path, &dir, mute(&path)).map_err(|e| clio_files::win::why_io(&e));
+            let found = look(&path, &dir, mute(&path), hidden).map_err(|e| clio_files::win::why_io(&e));
             let _ = tx.unbounded_send(News::Read { dir, ticket, found, watch });
         });
     }
@@ -178,7 +180,7 @@ impl Outside {
     fn start_walk(&mut self, dir: &str, path: PathBuf) {
         let (ticket, cancel) = (self.ticket(), Arc::new(AtomicBool::new(false)));
         self.walks.insert(dir.into(), Walk { ticket, cancel: cancel.clone(), entries: Entries::new(), over: false, stopped: false });
-        let (tx, dir) = (self.tx.clone(), dir.to_string());
+        let (tx, dir, hidden) = (self.tx.clone(), dir.to_string(), self.hidden);
         std::thread::spawn(move || {
             let mute = mute(&path);
             let (mut stack, mut batch, mut n, mut last) = (vec![(path, dir.clone())], vec![], 0, Instant::now());
@@ -187,7 +189,7 @@ impl Outside {
                     break;
                 }
                 // What may not be read is left out.
-                let v = look(&path, &rel, mute).unwrap_or_default();
+                let v = look(&path, &rel, mute, hidden).unwrap_or_default();
                 n += v.len();
                 stack.extend(v.iter().filter(|e| e.kind == clio_catalog::Kind::Dir).map(|e| (path.join(e.name()), e.rel.clone())));
                 batch.extend(v);
@@ -319,7 +321,7 @@ mod tests {
         let mut o = Outside::new(tx);
         let d = tempfile::tempdir().unwrap();
         fs::write(d.path().join("a.png"), "x").unwrap();
-        for e in look(d.path(), "G:", true).unwrap() {
+        for e in look(d.path(), "G:", true, false).unwrap() {
             o.entries.insert(e.rel.clone(), e);
         }
         assert!(o.get("G:/a.png").unwrap().online);

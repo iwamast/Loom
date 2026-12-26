@@ -181,6 +181,8 @@ pub struct Project {
     pub shared: SharedConfig,
     /// Names, and folders as paths, that the user leaves out of the catalog.
     pub exclude: Vec<String>,
+    /// Shows what Windows marks as hidden, a choice for all projects.
+    pub hidden: bool,
 }
 
 pub(crate) fn read_json<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
@@ -254,6 +256,7 @@ impl Project {
         let key = format!("{folder}_{}", mark(&root));
         let p = Self {
             name: shared.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or(folder),
+            hidden: false,
             exclude: read_json::<crate::Excluded>(&roaming.join(&key).join("pref").join("excluded.json")).ok().flatten().unwrap_or_default().names,
             pref_dir: roaming.join(&key).join("pref"),
             cache_dir: local.join(&key).join("cache"),

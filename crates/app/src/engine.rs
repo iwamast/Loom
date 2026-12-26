@@ -37,8 +37,8 @@ enum Msg {
     Worker(u32, Worker),
     Visible(Vec<String>, Vec<Entry>),
     ThumbLost(String, u64),
-    /// Names and folders to leave out.
-    Exclude(Vec<String>),
+    /// Names and folders to leave out, and whether hidden files are wanted.
+    Exclude(Vec<String>, bool),
     Rebuild,
     /// Makes all pictures again.
     Pictures,
@@ -77,8 +77,8 @@ impl Engine {
         let _ = self.tx.send(Msg::ThumbLost(rel, key));
     }
 
-    pub fn exclude(&self, names: Vec<String>) {
-        let _ = self.tx.send(Msg::Exclude(names));
+    pub fn exclude(&self, p: &Project) {
+        let _ = self.tx.send(Msg::Exclude(p.exclude.clone(), p.hidden));
     }
 
     /// Reads the whole project anew.
@@ -210,9 +210,9 @@ impl State {
                     self.pending.insert(rel);
                 }
             }
-            Msg::Exclude(names) => {
+            Msg::Exclude(names, hidden) => {
                 self.send(Event::Indexed(false));
-                self.project.exclude = names;
+                (self.project.exclude, self.project.hidden) = (names, hidden);
                 self.cat.set_skip(&self.project);
                 self.resync_at = Some(Instant::now());
             }
