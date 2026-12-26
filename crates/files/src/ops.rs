@@ -438,6 +438,20 @@ pub fn new_folder(parent: &Path, host: &dyn Host) -> Outcome {
     r.out
 }
 
+/// Moves `items` into a folder that is made for them in `parent`.
+pub fn gather(items: &[PathBuf], parent: &Path, root: Option<&Path>, host: &dyn Host) -> Outcome {
+    let mut o = new_folder(parent, host);
+    let Some(p) = o.made.first().cloned() else { return o };
+    let m = transfer(items, &p, false, root, host);
+    (o.failed, o.cancelled) = (m.failed, m.cancelled);
+    // Nothing could be moved: the empty folder is of no use. It goes only while it is empty.
+    if m.steps.is_empty() && std::fs::remove_dir(&p).is_ok() {
+        (o.steps, o.made) = (vec![], vec![]);
+    }
+    o.steps.extend(m.steps);
+    o
+}
+
 pub fn recycle(items: &[PathBuf], root: Option<&Path>, host: &dyn Host) -> Outcome {
     let mut r = Run::new(host, root);
     r.total = items.len() as u64;

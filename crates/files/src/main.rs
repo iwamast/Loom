@@ -10,6 +10,8 @@ fn main() {
         Some("unpack") if a.len() > 3 => unpack::run(a[1] == "sjis", a[2].as_ref(), &a[3..]),
         Some("menu") => shell::run(false),
         Some("menu-names") => shell::run(true),
+        Some("menu-list") => shell::list(),
+        Some("properties") => shell::properties(),
         _ => std::process::exit(2),
     }
 }
