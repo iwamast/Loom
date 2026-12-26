@@ -7,6 +7,8 @@ mod marks;
 mod pane;
 mod quick;
 mod sidebar;
+mod tabs;
+mod work;
 
 use crate::engine::{Engine, Event};
 use crate::filter::{self, Filter};
@@ -58,7 +60,10 @@ pub struct Main {
     /// Closed by the current press; keeps the same click from opening it again.
     menu_before: Menu,
     search: Entity<input::TextInput>,
-    filter: Filter,
+    tabs: work::Tabs,
+    tab_scroll: ScrollHandle,
+    /// The dragged tab changed places and has not been drawn there yet.
+    tab_moved: bool,
     marks: Marks,
     tag_input: Entity<input::TextInput>,
     name_input: Entity<input::TextInput>,
@@ -79,7 +84,6 @@ pub struct Main {
     prefs: Prefs,
     saved: Prefs,
     expanded: HashSet<String>,
-    items: Vec<String>,
     tree: Vec<TreeRow>,
     /// Place of each folder in `tree`.
     tree_at: HashMap<String, usize>,
@@ -91,13 +95,10 @@ pub struct Main {
     indexed: bool,
     layout: Layout,
     saved_layout: Layout,
-    selected: BTreeSet<String>,
-    /// Last clicked item: shift-range anchor and the one shown in the details panel.
-    anchor: Option<String>,
     press: Option<(Point<Pixels>, String, bool)>,
     images: Images,
-    scroll: UniformListScrollHandle,
-    slider: Rc<Cell<Bounds<Pixels>>>,
+    /// Rows on screen in each pane and the size of their pictures, gathered while drawing.
+    asks: [Option<(Range<usize>, f32)>; 2],
     drag: Option<Drag>,
     sent_visible: Vec<String>,
     pending: usize,
@@ -167,9 +168,12 @@ impl Main {
         let recent = Recent::load();
         let search = cx.new(input::TextInput::new);
         cx.subscribe(&search, |m, s, _: &input::Changed, cx| {
-            m.typed = Some(std::time::Instant::now());
-            m.filter.text = s.read(cx).text().to_string();
-            m.refilter(cx);
+            let text = s.read(cx).text().to_string();
+            if m.tabs.cur().filter.text != text {
+                m.typed = Some(std::time::Instant::now());
+                m.tabs.cur_mut().filter.text = text;
+                m.refilter(cx);
+            }
         })
         .detach();
         let tag_input = cx.new(input::TextInput::new);
@@ -180,11 +184,11 @@ impl Main {
         cx.on_blur(&naming_focus, window, |m, _, cx| m.finish_naming(cx)).detach();
         let start = arg.or_else(|| recent.roots.first().cloned());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, filter: Filter::default(), marks: Marks::default(), tag_input, name_input, naming: None, favorite: None, meta_changed: false, relisting: false, typed: None, error: None, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, marks: Marks::default(), tag_input, name_input, naming: None, favorite: None, meta_changed: false, relisting: false, typed: None, error: None, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
-            items: vec![], tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, selected: BTreeSet::new(), anchor: None, press: None,
+            tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
-            scroll: UniformListScrollHandle::new(), slider: Rc::default(), drag: None, sent_visible: vec![],
+            asks: [None, None], drag: None, sent_visible: vec![],
             pending: 0, quick: Default::default(), ready_logged: false,
         };
         if let Some(p) = start {
@@ -205,6 +209,9 @@ impl Main {
         let mut e: Vec<_> = self.expanded.iter().cloned().collect();
         e.sort();
         self.prefs.expanded = e;
+        if self.drag.is_none() {
+            (self.prefs.tabs, self.prefs.tab) = (self.tabs.save(), self.tabs.at);
+        }
         if self.prefs != self.saved {
             match o.project.save_prefs(&self.prefs) {
                 Ok(()) => self.saved = self.prefs.clone(),
@@ -239,16 +246,15 @@ impl Main {
     fn switch_to(&mut self, project: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
         self.close_quick(cx);
-        self.clear_filter(cx);
         self.open = None; // stops the old engine and its worker
         self.images.clear(window);
         self.entries.clear();
-        self.selected.clear();
-        self.anchor = None;
         self.sent_visible.clear();
         (self.error, self.note, self.loaded, self.pending, self.ready_logged) = (None, None, false, 0, false);
         (self.indexed, self.assets) = (false, 0);
         self.prefs = project.load_prefs();
+        self.tabs = work::Tabs::load(&self.prefs);
+        self.sync_search(cx);
         self.load_marks(&project);
         self.saved = self.prefs.clone();
         self.expanded = self.prefs.expanded.iter().cloned().collect();
@@ -296,7 +302,6 @@ impl Main {
                     window.on_next_frame(move |w, _| w.on_next_frame(move |_, _| log(|| format!("shown {}", what.join(" ")))));
                     for r in &d.removed {
                         self.entries.remove(r);
-                        self.selected.remove(r);
                     }
                     for e in &d.upserted {
                         self.entries.insert(e.rel.clone(), e.clone());
@@ -353,48 +358,48 @@ impl Main {
     // ---- navigation and selection ----
 
     fn relist(&mut self) {
-        // Before the first load the catalog is empty: keep the remembered folder.
+        // Before the first load the catalog is empty: keep the remembered folders.
         if self.loaded {
-            while !self.prefs.folder.is_empty() && self.entries.get(&self.prefs.folder).is_none_or(|e| e.kind != Kind::Dir) {
-                self.prefs.folder = self.prefs.folder.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string());
-            }
+            let all = &self.entries;
+            self.tabs.climb(|r| all.get(r).is_some_and(|e| e.kind == Kind::Dir));
         }
+        for i in 0..self.tabs.tab().panes.len() {
+            self.list_pane(i);
+        }
+        self.build_tree();
+    }
+
+    fn list_pane(&mut self, i: usize) {
         let t = std::time::Instant::now();
-        let p = &self.prefs;
-        self.items = filter::list(&self.entries, &self.marks, &p.folder, &self.filter, p.deep, p.sort, p.descending);
-        log(|| format!("listed {} of {} in {:.1} ms", self.items.len(), self.entries.len(), t.elapsed().as_secs_f64() * 1e3));
-        if self.loaded && !self.selected.is_empty() {
+        let v = &mut self.tabs.tab_mut().panes[i];
+        v.items = filter::list(&self.entries, &self.marks, &v.p.folder, &v.filter, v.p.deep, v.p.sort, v.p.descending);
+        log(|| format!("listed {} of {} in {:.1} ms", v.items.len(), self.entries.len(), t.elapsed().as_secs_f64() * 1e3));
+        if self.loaded && !v.selected.is_empty() {
             // What is not listed must not be copied or dragged along unseen.
-            let listed: HashSet<&String> = self.items.iter().collect();
-            self.selected.retain(|r| listed.contains(r));
-            if self.selected.is_empty() {
-                self.anchor = None;
+            let listed: HashSet<&String> = v.items.iter().collect();
+            v.selected.retain(|r| listed.contains(r));
+            if v.selected.is_empty() {
+                v.anchor = None;
             }
         }
+        if v.anchor.as_ref().is_some_and(|a| !self.entries.contains_key(a)) {
+            v.anchor = None;
+        }
+    }
+
+    fn build_tree(&mut self) {
         self.tree = listing::tree(&self.entries, &self.expanded);
         self.build_side();
-        if self.anchor.as_ref().is_some_and(|a| !self.entries.contains_key(a)) {
-            self.anchor = None;
-        }
     }
 
     fn go(&mut self, rel: String, cx: &mut Context<Self>) {
-        let mut up = rel.as_str();
-        while let Some((d, _)) = up.rsplit_once('/') {
-            self.expanded.insert(d.to_string());
-            up = d;
-        }
-        self.prefs.folder = rel;
-        self.selected.clear();
-        self.anchor = None;
-        self.scroll.0.borrow().base_handle.set_offset(point(px(0.0), px(0.0)));
-        self.relist();
-        cx.notify();
+        self.tabs.cur_mut().go(rel);
+        self.arrived(cx);
     }
 
     fn up(&mut self, cx: &mut Context<Self>) {
-        if !self.prefs.folder.is_empty() {
-            let d = self.prefs.folder.rsplit_once('/').map_or("", |(d, _)| d).to_string();
+        if !self.tabs.cur().p.folder.is_empty() {
+            let d = self.tabs.cur().p.folder.rsplit_once('/').map_or("", |(d, _)| d).to_string();
             self.go(d, cx);
         }
     }
@@ -409,24 +414,24 @@ impl Main {
         }
         let mut narrow = false;
         if e.modifiers.control {
-            if !self.selected.remove(rel) {
-                self.selected.insert(rel.to_string());
+            if !self.tabs.cur_mut().selected.remove(rel) {
+                self.tabs.cur_mut().selected.insert(rel.to_string());
             }
         } else if e.modifiers.shift {
-            let at = |r: &str| self.items.iter().position(|i| i == r);
-            if let (Some(a), Some(b)) = (self.anchor.as_deref().and_then(at), at(rel)) {
-                self.selected = self.items[a.min(b)..=a.max(b)].iter().cloned().collect();
+            let at = |r: &str| self.tabs.cur().items.iter().position(|i| i == r);
+            if let (Some(a), Some(b)) = (self.tabs.cur().anchor.as_deref().and_then(at), at(rel)) {
+                self.tabs.cur_mut().selected = self.tabs.cur().items[a.min(b)..=a.max(b)].iter().cloned().collect();
             } else {
-                self.selected = [rel.to_string()].into();
+                self.tabs.cur_mut().selected = [rel.to_string()].into();
             }
-        } else if self.selected.contains(rel) {
+        } else if self.tabs.cur().selected.contains(rel) {
             // Might be the start of dragging the whole selection: decide on release.
             narrow = true;
         } else {
-            self.selected = [rel.to_string()].into();
+            self.tabs.cur_mut().selected = [rel.to_string()].into();
         }
-        if !e.modifiers.shift || self.anchor.is_none() {
-            self.anchor = Some(rel.to_string());
+        if !e.modifiers.shift || self.tabs.cur().anchor.is_none() {
+            self.tabs.cur_mut().anchor = Some(rel.to_string());
         }
         self.press = Some((e.position, rel.to_string(), narrow));
         cx.notify();
@@ -447,8 +452,8 @@ impl Main {
             return;
         }
         let Some(o) = &self.open else { return };
-        let paths: Vec<PathBuf> = if self.selected.contains(rel) {
-            self.selected.iter().map(|r| o.project.abs(r)).collect()
+        let paths: Vec<PathBuf> = if self.tabs.cur().selected.contains(rel) {
+            self.tabs.cur().selected.iter().map(|r| o.project.abs(r)).collect()
         } else {
             vec![o.project.abs(rel)]
         };
@@ -473,25 +478,25 @@ impl Main {
         self.drag = None;
         self.menu_before = Menu::None;
         if let Some((_, rel, true)) = self.press.take() {
-            self.selected = [rel].into();
+            self.tabs.cur_mut().selected = [rel].into();
             cx.notify();
         }
     }
 
     fn slide(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let b = self.slider.get();
+        let b = self.tabs.cur().slider.get();
         let t = ((x - b.left() - s(5.0)) / (b.size.width - s(10.0)).max(px(1.0))).clamp(0.0, 1.0);
-        self.prefs.tile_size = (MIN_TILE + t * (MAX_TILE - MIN_TILE)).round();
+        self.tabs.cur_mut().p.tile_size = (MIN_TILE + t * (MAX_TILE - MIN_TILE)).round();
         cx.notify();
     }
 
     fn copy_paths(&mut self, cx: &mut Context<Self>) {
         let Some(o) = &self.open else { return };
         let full = self.prefs.full_paths;
-        let v: Vec<_> = if self.selected.is_empty() {
-            vec![o.project.display_path(&self.prefs.folder, full)]
+        let v: Vec<_> = if self.tabs.cur().selected.is_empty() {
+            vec![o.project.display_path(&self.tabs.cur().p.folder, full)]
         } else {
-            self.selected.iter().map(|r| o.project.display_path(r, full)).collect()
+            self.tabs.cur().selected.iter().map(|r| o.project.display_path(r, full)).collect()
         };
         self.note = Some(if v.len() == 1 { format!("コピーしました: {}", v[0]) } else { format!("{} 件のパスをコピーしました", v.len()) });
         cx.write_to_clipboard(ClipboardItem::new_string(v.join("\n")));
@@ -500,28 +505,38 @@ impl Main {
 
     /// Selects the item `by` places further on and scrolls to it.
     fn step(&mut self, by: isize, files_only: bool, window: &Window, cx: &mut Context<Self>) {
-        let at = self.anchor.as_ref().and_then(|a| self.items.iter().position(|i| i == a));
+        let at = self.tabs.cur().anchor.as_ref().and_then(|a| self.tabs.cur().items.iter().position(|i| i == a));
         let is_file = |r: &String| self.entries.get(r).is_some_and(|e| e.kind != Kind::Dir);
-        let last = self.items.len() as isize - 1;
+        let last = self.tabs.cur().items.len() as isize - 1;
         let mut i = match at {
             Some(i) => i as isize + by,
             None => 0,
         };
-        while files_only && self.items.get(i as usize).is_some_and(|r| !is_file(r)) {
+        while files_only && self.tabs.cur().items.get(i as usize).is_some_and(|r| !is_file(r)) {
             i += by.signum();
         }
         if !(0..=last).contains(&i) {
             return;
         }
-        let rel = self.items[i as usize].clone();
-        self.selected = [rel.clone()].into();
-        self.anchor = Some(rel);
-        let row = if self.prefs.view == ViewMode::Tile { i as usize / self.columns(window) } else { i as usize };
-        self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        let rel = self.tabs.cur().items[i as usize].clone();
+        self.tabs.cur_mut().selected = [rel.clone()].into();
+        self.tabs.cur_mut().anchor = Some(rel);
+        let row = if self.tabs.cur().p.view == ViewMode::Tile { i as usize / self.columns(window) } else { i as usize };
+        self.tabs.cur().scroll.scroll_to_item(row, ScrollStrategy::Nearest);
         cx.notify();
     }
 
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let k = &e.keystroke;
+        if !self.quick.is_open() {
+            match k.key.as_str() {
+                "w" if k.modifiers.control => return self.close_tab(cx),
+                "left" if k.modifiers.alt => return self.travel(true, cx),
+                "right" if k.modifiers.alt => return self.travel(false, cx),
+                "up" if k.modifiers.alt => return self.up(cx),
+                _ => {}
+            }
+        }
         if self.search.read(cx).focus.is_focused(window) {
             return self.search_key(e, window, cx);
         }
@@ -532,11 +547,11 @@ impl Main {
             return self.quick_key(e, window, cx);
         }
         let m = &e.keystroke.modifiers;
-        let row = if self.prefs.view == ViewMode::Tile { self.columns(window) as isize } else { 1 };
+        let row = if self.tabs.cur().p.view == ViewMode::Tile { self.columns(window) as isize } else { 1 };
         match e.keystroke.key.as_str() {
             "c" if m.control => self.copy_paths(cx),
             "a" if m.control => {
-                self.selected = self.items.iter().cloned().collect();
+                self.tabs.cur_mut().selected = self.tabs.cur().items.iter().cloned().collect();
                 cx.notify();
             }
             "f" if m.control => self.focus_search(window, cx),
@@ -554,14 +569,14 @@ impl Main {
             "up" => self.step(-row, false, window, cx),
             "down" => self.step(row, false, window, cx),
             "enter" => {
-                if let Some(a) = self.anchor.clone().filter(|a| self.entries.get(a).is_some_and(|e| e.kind == Kind::Dir)) {
+                if let Some(a) = self.tabs.cur().anchor.clone().filter(|a| self.entries.get(a).is_some_and(|e| e.kind == Kind::Dir)) {
                     self.clear_filter(cx);
                     self.go(a, cx);
                 }
             }
             "escape" => {
                 self.menu = Menu::None;
-                self.selected.clear();
+                self.tabs.cur_mut().selected.clear();
                 cx.notify();
             }
             _ => {}

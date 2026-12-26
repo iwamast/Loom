@@ -44,35 +44,54 @@ pub enum SortKey {
     Type,
 }
 
-/// Per-user, per-project view state (`pref/view.json`).
+/// What one pane shows, and how.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Prefs {
+pub struct PanePref {
     pub view: ViewMode,
     pub tile_size: f32,
-    pub full_paths: bool,
-    /// Last opened folder, relative to the root.
+    /// Relative to the root.
     pub folder: String,
-    pub expanded: Vec<String>,
     pub sort: SortKey,
     pub descending: bool,
     /// Searches also look into sub-folders.
     pub deep: bool,
 }
 
-impl Default for Prefs {
+impl Default for PanePref {
     fn default() -> Self {
         Self {
             view: ViewMode::Tile,
             tile_size: 108.0,
-            full_paths: false,
             folder: String::new(),
-            expanded: vec![],
             sort: SortKey::Name,
             descending: false,
             deep: true,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabPref {
+    /// One or two.
+    pub panes: Vec<PanePref>,
+    /// The pane being worked in.
+    pub at: usize,
+    /// One above the other instead of side by side.
+    pub vertical: bool,
+    /// Share of the first pane.
+    pub ratio: f32,
+}
+
+/// Per-user, per-project view state (`pref/view.json`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub full_paths: bool,
+    pub expanded: Vec<String>,
+    pub tabs: Vec<TabPref>,
+    pub tab: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -146,8 +165,19 @@ impl Project {
 
     /// Unreadable preferences fall back to defaults rather than blocking the project.
     pub fn load_prefs(&self) -> Prefs {
-        let mut p: Prefs = read_json(&self.pref_dir.join("view.json")).ok().flatten().unwrap_or_default();
-        p.tile_size = if p.tile_size.is_finite() { p.tile_size.clamp(96.0, 180.0) } else { 108.0 };
+        let file = self.pref_dir.join("view.json");
+        let mut p: Prefs = read_json(&file).ok().flatten().unwrap_or_default();
+        if p.tabs.is_empty() {
+            // Written before there were tabs: the pane's values are at the top level.
+            let one: PanePref = read_json(&file).ok().flatten().unwrap_or_default();
+            p.tabs = vec![TabPref { panes: vec![one], ratio: 0.5, ..Default::default() }];
+        }
+        for t in &mut p.tabs {
+            t.ratio = if t.ratio.is_finite() { t.ratio.clamp(0.1, 0.9) } else { 0.5 };
+            for v in &mut t.panes {
+                v.tile_size = if v.tile_size.is_finite() { v.tile_size.clamp(96.0, 180.0) } else { 108.0 };
+            }
+        }
         p
     }
 
@@ -185,7 +215,6 @@ pub struct Layout {
     pub side: f32,
     pub details: f32,
     pub details_open: bool,
-    pub filters_open: bool,
     /// Folded sections of the side bar.
     pub closed: Vec<String>,
     pub window: Option<SavedWindow>,
@@ -193,7 +222,7 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { side: 220.0, details: 316.0, details_open: true, filters_open: false, closed: vec![], window: None }
+        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], window: None }
     }
 }
 
@@ -235,5 +264,24 @@ impl Recent {
         self.roots.insert(0, root.to_path_buf());
         self.roots.truncate(10);
         write_json(&Self::file()?, self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_from_before_tabs_become_one_tab() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::open_in(d.path(), &d.path().join("r"), &d.path().join("l")).unwrap();
+        std::fs::create_dir_all(&p.pref_dir).unwrap();
+        std::fs::write(p.pref_dir.join("view.json"), r#"{"view":"list","tile_size":999,"full_paths":true,"folder":"a/b","expanded":["a"]}"#).unwrap();
+        let old = p.load_prefs();
+        assert!(old.full_paths && old.expanded == ["a"] && old.tabs.len() == 1);
+        let v = &old.tabs[0].panes[0];
+        assert!(v.view == ViewMode::List && v.tile_size == 180.0 && v.folder == "a/b" && v.deep);
+        p.save_prefs(&old).unwrap();
+        assert_eq!(p.load_prefs(), old);
     }
 }

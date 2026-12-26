@@ -5,6 +5,11 @@ use std::borrow::Cow;
 const ICONS: &[(&str, &str, &str)] = &[
     ("logo", "1.8", r#"<path d="M6 4h12a2 2 0 0 1 0 4h-1v10a2 2 0 0 1-2 2H5"/><path d="M6 4a2 2 0 0 0-2 2v12a2 2 0 1 0 4 0V6a2 2 0 0 0-2-2z"/><path d="M10 10h4M10 13h4M10 16h3"/>"#),
     ("search", "2", r#"<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>"#),
+    ("back", "2", r#"<path d="M19 12H5M12 5l-7 7 7 7"/>"#),
+    ("forward", "2", r#"<path d="M5 12h14M12 5l7 7-7 7"/>"#),
+    ("split-h", "2", r#"<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M12 4v16"/>"#),
+    ("split-v", "2", r#"<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 12h18"/>"#),
+    ("plus", "2.2", r#"<path d="M12 5v14M5 12h14"/>"#),
     ("up", "2", r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#),
     ("filter", "2", r#"<path d="M3 5h18l-7 8v6l-4-2v-4z"/>"#),
     ("sort", "2", r#"<path d="M7 4v16M3 16l4 4 4-4M13 6h8M13 11h6M13 16h4"/>"#),

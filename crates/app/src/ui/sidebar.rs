@@ -121,7 +121,7 @@ impl Main {
                     )
                     .into_any_element()
             }
-            SideRow::Hint(h) => div().h(s(t.side_row)).pl(s(26.0)).flex().items_center().text_color(rgb(t.faint)).text_size(s(t.size_small)).child(*h).into_any_element(),
+            SideRow::Hint(h) => div().h(s(t.side_row)).pl(s(26.0)).flex().items_center().text_color(rgb(t.faint)).text_size(s(t.size_small)).child(div().min_w_0().truncate().child(*h)).into_any_element(),
             SideRow::Favorite(path) => self.favorite_row(path, line(("fav", i), self.favorite.as_ref() == Some(path)), cx).into_any_element(),
             SideRow::Folder(rel) => {
                 let Some(r) = self.tree_at.get(rel).and_then(|i| self.tree.get(*i)) else { return div().into_any_element() };
@@ -131,7 +131,7 @@ impl Main {
                 };
                 let (go, toggle) = (rel.clone(), rel.clone());
                 let mark = (r.has_children && r.depth > 0).then(|| icon(if r.open { "down" } else { "right" }, 9.0, t.faint));
-                line(("tree", i), *rel == self.prefs.folder)
+                line(("tree", i), *rel == self.tabs.cur().p.folder)
                     .pl(s(6.0 + r.depth as f32 * 12.0))
                     .gap(s(4.0))
                     .child(
@@ -153,7 +153,7 @@ impl Main {
                     .into_any_element()
             }
             SideRow::Tag(tag) => {
-                let on = self.filter.tags.contains(tag);
+                let on = self.tabs.cur().filter.tags.contains(tag);
                 let name = tag.clone();
                 line(("tag", i), on)
                     .pl(s(26.0))

@@ -39,18 +39,18 @@ impl Main {
         let panel = div().id("details-panel").w(s(width)).flex_none().h_full().overflow_y_scroll().bg(rgb(t.side)).border_1().border_color(rgb(t.pane_edge));
         let panel = panel.rounded(s(t.r_panel)).flex().flex_col().text_size(s(t.size_list)).child(head);
         let copy = button("copy", "パスをコピー").flex_1().justify_center().h(s(28.0)).on_click(cx.listener(|m, _, _, cx| m.copy_paths(cx)));
-        if self.selected.len() > 1 {
-            let sum = self.selected.iter().filter_map(|r| self.entries.get(r)).map(|e| e.size).sum();
+        if self.tabs.cur().selected.len() > 1 {
+            let sum = self.tabs.cur().selected.iter().filter_map(|r| self.entries.get(r)).map(|e| e.size).sum();
             return panel
                 .child(
                     div().flex_none().px(s(12.0)).py(s(10.0))
-                        .child(div().text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(format!("{} 個を選択中", self.selected.len())))
+                        .child(div().text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(format!("{} 個を選択中", self.tabs.cur().selected.len())))
                         .child(div().text_color(rgb(t.dim)).child(format!("合計 {}", listing::file_size(sum)))),
                 )
                 .child(self.tag_panel(cx))
                 .child(div().flex_none().flex().p(s(12.0)).child(copy));
         }
-        let sel = self.selected.first().and_then(|r| self.entries.get(r)).cloned();
+        let sel = self.tabs.cur().selected.first().and_then(|r| self.entries.get(r)).cloned();
         let (Some(e), Some(o)) = (sel, &self.open) else {
             return panel.child(
                 div().flex_1().flex().flex_col().items_center().justify_center().gap(s(12.0)).p(s(24.0)).text_size(s(t.size)).text_color(rgb(t.faint))
@@ -62,7 +62,7 @@ impl Main {
         let abs = o.project.abs(&e.rel);
         let rel = e.rel.clone();
         let open = button("locate", "フォルダを開く").flex_1().justify_center().h(s(28.0)).on_click(cx.listener(move |m, _, w, cx| m.show_in_folder(rel.clone(), w, cx)));
-        let open = (self.flat() && e.kind != Kind::Dir).then_some(open);
+        let open = (self.tabs.cur().flat() && e.kind != Kind::Dir).then_some(open);
         let reveal = button("reveal", "エクスプローラーで表示").flex_1().justify_center().h(s(28.0)).on_click(move |_, _, cx| cx.reveal_path(&abs));
         let height = (width - 2.0) * 0.75;
         let pic = self.picture(&e, f32::from(s(height)), window.scale_factor());

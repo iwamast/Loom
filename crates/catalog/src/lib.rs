@@ -5,7 +5,7 @@ mod project;
 
 pub use catalog::{Catalog, Delta, Entry, Kind, Meta, ThumbState, watch};
 pub use marks::{Favorite, Marks};
-pub use project::{Layout, Prefs, Project, Recent, SavedWindow, SharedConfig, SortKey, ViewMode, data_roots};
+pub use project::{Layout, PanePref, TabPref, Prefs, Project, Recent, SavedWindow, SharedConfig, SortKey, ViewMode, data_roots};
 
 /// Stable across runs and Rust versions, unlike `DefaultHasher`.
 pub(crate) fn fnv1a(parts: &[&[u8]]) -> u64 {

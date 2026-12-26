@@ -15,7 +15,7 @@ impl Main {
             Ok(true) => {
                 log(|| "marks saved".into());
                 self.build_side();
-                if !self.filter.tags.is_empty() {
+                if self.tabs.tab().panes.iter().any(|v| !v.filter.tags.is_empty()) {
                     self.relist();
                 }
             }
@@ -26,13 +26,13 @@ impl Main {
     }
 
     fn chosen(&self) -> Vec<Entry> {
-        self.selected.iter().filter_map(|r| self.entries.get(r)).cloned().collect()
+        self.tabs.cur().selected.iter().filter_map(|r| self.entries.get(r)).cloned().collect()
     }
 
     fn add_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
         let t = std::time::Instant::now();
         let r = self.marks.add_tag(&self.chosen(), tag);
-        log(|| format!("tagging {} took {:.0} ms", self.selected.len(), t.elapsed().as_secs_f64() * 1e3));
+        log(|| format!("tagging {} took {:.0} ms", self.tabs.cur().selected.len(), t.elapsed().as_secs_f64() * 1e3));
         self.marked(r, cx);
     }
 
@@ -46,7 +46,7 @@ impl Main {
     }
 
     pub(super) fn focus_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
+        if self.tabs.cur().selected.is_empty() {
             return;
         }
         self.layout.details_open = true;
@@ -80,7 +80,7 @@ impl Main {
     pub(super) fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
         let mut of = self.chosen();
         if of.is_empty() {
-            of.extend(self.entries.get(&self.prefs.folder).cloned());
+            of.extend(self.entries.get(&self.tabs.cur().p.folder).cloned());
         }
         let on = !of.iter().all(|e| self.marks.is_favorite(&e.rel));
         let r = self.marks.set_favorite(&of, on);
@@ -88,7 +88,7 @@ impl Main {
     }
 
     pub(super) fn toggle_folder_favorite(&mut self, cx: &mut Context<Self>) {
-        let Some(e) = self.entries.get(&self.prefs.folder).cloned() else { return };
+        let Some(e) = self.entries.get(&self.tabs.cur().p.folder).cloned() else { return };
         let on = !self.marks.is_favorite(&e.rel);
         let r = self.marks.set_favorite(&[e], on);
         self.marked(r, cx);
@@ -96,8 +96,8 @@ impl Main {
 
     /// F2: the favourite clicked last, or else the selected item, or the open folder.
     pub(super) fn start_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let one = self.selected.first().filter(|_| self.selected.len() == 1);
-        let Some(path) = [self.favorite.as_ref(), one, Some(&self.prefs.folder)].into_iter().flatten().find(|p| self.marks.is_favorite(p)).cloned() else {
+        let one = self.tabs.cur().selected.first().filter(|_| self.tabs.cur().selected.len() == 1);
+        let Some(path) = [self.favorite.as_ref(), one, Some(&self.tabs.cur().p.folder)].into_iter().flatten().find(|p| self.marks.is_favorite(p)).cloned() else {
             self.note = Some("F2 は、お気に入りの表示名を変えるキーです（ファイル名は変わりません）".into());
             return cx.notify();
         };
@@ -141,7 +141,7 @@ impl Main {
 
     /// Favourite button, tags of the selection, and a box to add more.
     pub(super) fn tag_panel(&mut self, cx: &mut Context<Self>) -> Div {
-        let sel: Vec<String> = self.selected.iter().filter(|r| self.entries.contains_key(*r)).cloned().collect();
+        let sel: Vec<String> = self.tabs.cur().selected.iter().filter(|r| self.entries.contains_key(*r)).cloned().collect();
         let mut have: std::collections::BTreeMap<String, usize> = Default::default();
         for t in sel.iter().flat_map(|r| self.marks.tags(r)) {
             *have.entry(t.to_string()).or_default() += 1;
@@ -208,10 +208,9 @@ impl Main {
             Ok(false) => {}
             Err(e) => self.error = Some(format!("{e:#}")),
         }
+        let all = &self.entries;
+        self.tabs.follow(moved, |r| r.is_empty() || all.contains_key(r));
         for (a, b) in moved {
-            if *a == self.prefs.folder && !self.entries.contains_key(a) {
-                self.prefs.folder = b.clone();
-            }
             if self.expanded.remove(a) {
                 self.expanded.insert(b.clone());
             }

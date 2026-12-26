@@ -1,0 +1,343 @@
+//! What is open: browser tabs, each with one or two panes. Only data, nothing about drawing.
+use super::*;
+use clio_catalog::{PanePref, TabPref};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const HISTORY: usize = 100;
+
+fn next_id() -> usize {
+    static NEXT: AtomicUsize = AtomicUsize::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// One file pane.
+pub struct View {
+    pub id: usize,
+    pub p: PanePref,
+    pub filter: Filter,
+    pub filters_open: bool,
+    /// What is listed. Empty while the tab is in the background.
+    pub items: Vec<String>,
+    pub selected: BTreeSet<String>,
+    /// Last clicked item: shift-range anchor and the one shown in the details panel.
+    pub anchor: Option<String>,
+    pub scroll: UniformListScrollHandle,
+    pub slider: Rc<Cell<Bounds<Pixels>>>,
+    back: Vec<String>,
+    forward: Vec<String>,
+}
+
+impl View {
+    pub fn new(p: PanePref) -> Self {
+        Self {
+            id: next_id(), p, filter: Filter::default(), filters_open: false, items: vec![], selected: BTreeSet::new(), anchor: None,
+            scroll: UniformListScrollHandle::new(), slider: Rc::default(), back: vec![], forward: vec![],
+        }
+    }
+
+    /// The list may hold files from below the folder.
+    pub fn flat(&self) -> bool {
+        self.filter.active() && self.p.deep
+    }
+
+    pub fn to_top(&self) {
+        self.scroll.0.borrow().base_handle.set_offset(point(px(0.0), px(0.0)));
+    }
+
+    /// Opens another folder and remembers the one before.
+    pub fn go(&mut self, rel: String) {
+        if rel != self.p.folder {
+            self.back.push(std::mem::take(&mut self.p.folder));
+            if self.back.len() > HISTORY {
+                self.back.remove(0);
+            }
+            self.forward.clear();
+        }
+        self.land(rel);
+    }
+
+    fn land(&mut self, rel: String) {
+        self.p.folder = rel;
+        self.selected.clear();
+        self.anchor = None;
+        self.to_top();
+    }
+
+    /// Whether there is a folder to go back or forward to. Deleted ones do not count.
+    pub fn can_travel(&self, back: bool, exists: impl Fn(&str) -> bool) -> bool {
+        if back { &self.back } else { &self.forward }.iter().any(|r| *r != self.p.folder && exists(r))
+    }
+
+    pub fn travel(&mut self, back: bool, exists: impl Fn(&str) -> bool) -> bool {
+        let (from, to) = if back { (&mut self.back, &mut self.forward) } else { (&mut self.forward, &mut self.back) };
+        while let Some(r) = from.pop() {
+            if r != self.p.folder && exists(&r) {
+                to.push(std::mem::take(&mut self.p.folder));
+                self.land(r);
+                return true;
+            }
+        }
+        false
+    }
+}
+
+pub struct Tab {
+    pub id: usize,
+    pub panes: Vec<View>,
+    /// The pane being worked in.
+    pub at: usize,
+    /// One above the other instead of side by side.
+    pub vertical: bool,
+    /// Share of the first pane.
+    pub ratio: f32,
+}
+
+impl Tab {
+    pub fn new(p: PanePref) -> Self {
+        Self { id: next_id(), panes: vec![View::new(p)], at: 0, vertical: false, ratio: 0.5 }
+    }
+
+    /// Splits, or turns an existing split.
+    pub fn split(&mut self, vertical: bool) {
+        self.vertical = vertical;
+        if self.panes.len() == 1 {
+            self.panes.push(View::new(self.panes[0].p.clone()));
+            (self.at, self.ratio) = (1, 0.5);
+        }
+    }
+
+    pub fn close_pane(&mut self) {
+        if self.panes.len() > 1 {
+            self.panes.remove(self.at);
+            self.at = 0;
+        }
+    }
+}
+
+/// Never empty.
+pub struct Tabs {
+    pub list: Vec<Tab>,
+    pub at: usize,
+}
+
+impl Tabs {
+    pub fn load(p: &Prefs) -> Self {
+        let mut list: Vec<Tab> = p.tabs.iter().filter(|t| !t.panes.is_empty()).map(|t| Tab {
+            id: next_id(),
+            panes: t.panes.iter().take(2).cloned().map(View::new).collect(),
+            at: t.at.min(t.panes.len().min(2) - 1),
+            vertical: t.vertical,
+            ratio: t.ratio,
+        }).collect();
+        if list.is_empty() {
+            list.push(Tab::new(PanePref::default()));
+        }
+        Self { at: p.tab.min(list.len() - 1), list }
+    }
+
+    pub fn save(&self) -> Vec<TabPref> {
+        self.list.iter().map(|t| TabPref { panes: t.panes.iter().map(|v| v.p.clone()).collect(), at: t.at, vertical: t.vertical, ratio: t.ratio }).collect()
+    }
+
+    pub fn tab(&self) -> &Tab {
+        &self.list[self.at]
+    }
+
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.list[self.at]
+    }
+
+    /// Pane `i` of the tab on screen.
+    pub fn pane(&self, i: usize) -> &View {
+        &self.tab().panes[i]
+    }
+
+    /// The pane being worked in: search, keys, side bar and details all refer to it.
+    pub fn cur(&self) -> &View {
+        let t = self.tab();
+        &t.panes[t.at]
+    }
+
+    pub fn cur_mut(&mut self) -> &mut View {
+        let t = self.tab_mut();
+        &mut t.panes[t.at]
+    }
+
+    pub fn views(&mut self) -> impl Iterator<Item = &mut View> {
+        self.list.iter_mut().flat_map(|t| &mut t.panes)
+    }
+
+    pub fn add(&mut self) {
+        let p = self.cur().p.clone();
+        self.at += 1;
+        self.list.insert(self.at, Tab::new(p));
+    }
+
+    /// The last tab is replaced by one at the project's root.
+    pub fn close(&mut self, id: usize) {
+        let Some(i) = self.list.iter().position(|t| t.id == id) else { return };
+        let p = PanePref { folder: String::new(), ..self.cur().p.clone() };
+        self.list.remove(i);
+        if self.list.is_empty() {
+            self.list.push(Tab::new(p));
+        }
+        if i < self.at || self.at == self.list.len() {
+            self.at -= 1;
+        }
+    }
+
+    /// Lists of background tabs are made again when they are shown.
+    pub fn rest(&mut self) {
+        let at = self.at;
+        for (_, t) in self.list.iter_mut().enumerate().filter(|(i, _)| *i != at) {
+            t.panes.iter_mut().for_each(|v| v.items = vec![]);
+        }
+    }
+
+    /// Keeps open folders and histories on folders that were moved or renamed.
+    pub fn follow(&mut self, moved: &[(String, String)], exists: impl Fn(&str) -> bool) {
+        let map: HashMap<&str, &str> = moved.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let place = |r: &mut String| {
+            if exists(r) {
+                return;
+            }
+            // The folder itself, or else the nearest folder above that moved.
+            let ends = std::iter::once(r.len()).chain(r.rmatch_indices('/').map(|(i, _)| i));
+            let new = ends.filter_map(|i| map.get(&r[..i]).map(|to| format!("{to}{}", &r[i..]))).find(|n| exists(n));
+            if let Some(n) = new {
+                *r = n;
+            }
+        };
+        for v in self.views() {
+            place(&mut v.p.folder);
+            v.back.iter_mut().chain(&mut v.forward).for_each(place);
+        }
+    }
+
+    /// Panes whose folder is gone show the nearest one above that is left.
+    pub fn climb(&mut self, exists: impl Fn(&str) -> bool) {
+        for v in self.views() {
+            while !v.p.folder.is_empty() && !exists(&v.p.folder) {
+                v.p.folder = v.p.folder.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_string());
+            }
+        }
+    }
+}
+
+/// Where the tab dragged from place `at` belongs when the mouse is at `x`; `tabs` are (left, width).
+/// It moves only once it would end up below the mouse, so that tabs of unequal width do not flicker.
+pub fn drop_place(tabs: &[(f32, f32)], at: usize, x: f32) -> usize {
+    let (left, width) = tabs[at];
+    let mut to = at;
+    if x > left + width {
+        while to + 1 < tabs.len() && x > tabs[to + 1].0 + tabs[to + 1].1 - width {
+            to += 1;
+        }
+    } else if x < left {
+        while to > 0 && x < tabs[to - 1].0 + width {
+            to -= 1;
+        }
+    }
+    to
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // gpui exports a macro of the same name.
+    use core::prelude::v1::test;
+
+    fn view(folder: &str) -> View {
+        View::new(PanePref { folder: folder.into(), ..Default::default() })
+    }
+
+    #[test]
+    fn history_goes_both_ways_and_skips_what_is_gone() {
+        let all = |_: &str| true;
+        let mut v = view("a");
+        v.go("b".into());
+        v.go("b".into()); // the same folder again leaves no trace
+        v.go("c".into());
+        assert!(v.travel(true, all) && v.p.folder == "b");
+        assert!(v.travel(true, all) && v.p.folder == "a");
+        assert!(!v.can_travel(true, all) && !v.travel(true, all) && v.p.folder == "a");
+        assert!(v.travel(false, |r| r != "b") && v.p.folder == "c");
+        v.travel(true, all);
+        assert_eq!(v.p.folder, "a");
+        v.go("d".into());
+        assert!(!v.can_travel(false, all));
+        assert!(!v.can_travel(true, |r| r != "a"));
+    }
+
+    #[test]
+    fn renamed_and_deleted_folders_in_every_tab() {
+        let mut t = Tabs { list: vec![Tab::new(PanePref::default())], at: 0 };
+        t.cur_mut().go("Old/Sub".into());
+        t.cur_mut().go("Other".into());
+        t.list.push(Tab::new(PanePref { folder: "Old/Sub".into(), ..Default::default() }));
+        let moved = [("Old".to_string(), "New".to_string())];
+        let now = |r: &str| ["", "New", "New/Sub", "Other"].contains(&r);
+        t.follow(&moved, now);
+        assert_eq!(t.list[1].panes[0].p.folder, "New/Sub");
+        assert!(t.cur_mut().travel(true, now) && t.cur().p.folder == "New/Sub");
+        t.climb(|r| r == "New");
+        assert_eq!([&t.list[0].panes[0].p.folder, &t.list[1].panes[0].p.folder], ["New", "New"]);
+        t.climb(|_| false);
+        assert_eq!(t.cur().p.folder, "");
+    }
+
+    #[test]
+    fn closing_tabs_and_panes_keeps_a_valid_place() {
+        let mut t = Tabs::load(&Prefs::default());
+        t.cur_mut().go("x".into());
+        t.add();
+        t.add();
+        let ids: Vec<_> = t.list.iter().map(|t| t.id).collect();
+        assert_eq!((t.at, t.cur().p.folder.as_str()), (2, "x"));
+        t.close(ids[0]);
+        assert_eq!((t.at, t.tab().id), (1, ids[2]));
+        t.close(ids[2]);
+        assert_eq!((t.at, t.tab().id), (0, ids[1]));
+        t.close(ids[1]);
+        assert_eq!((t.list.len(), t.at, t.cur().p.folder.as_str()), (1, 0, ""));
+        t.tab_mut().split(false);
+        t.tab_mut().split(true);
+        assert!(t.tab().panes.len() == 2 && t.tab().at == 1 && t.tab().vertical);
+        t.tab_mut().at = 0;
+        let stay = t.pane(1).id;
+        t.tab_mut().close_pane();
+        t.tab_mut().close_pane();
+        assert_eq!((t.tab().panes.len(), t.cur().id), (1, stay));
+    }
+
+    #[test]
+    fn saved_and_restored() {
+        let mut t = Tabs::load(&Prefs::default());
+        t.cur_mut().go("a".into());
+        t.tab_mut().split(true);
+        t.cur_mut().go("b".into());
+        t.tab_mut().ratio = 0.3;
+        t.add();
+        t.at = 0;
+        let p = Prefs { tabs: t.save(), tab: t.at, ..Default::default() };
+        let u = Tabs::load(&p);
+        assert_eq!((u.save(), u.at, u.list.len()), (p.tabs.clone(), 0, 2));
+        assert_eq!(u.cur().p.folder, "b");
+        let odd = Prefs { tabs: vec![TabPref { at: 9, ..p.tabs[0].clone() }, TabPref { panes: vec![], ..p.tabs[0].clone() }], tab: 7, ..p };
+        let u = Tabs::load(&odd);
+        assert_eq!((u.at, u.tab().at), (0, 1));
+    }
+
+    #[test]
+    fn dragged_tabs_do_not_flicker() {
+        let tabs = [(0.0, 50.0), (50.0, 200.0), (250.0, 50.0)];
+        assert_eq!(drop_place(&tabs, 0, 30.0), 0);
+        assert_eq!(drop_place(&tabs, 0, 100.0), 0); // would land away from the mouse
+        assert_eq!(drop_place(&tabs, 0, 210.0), 1);
+        assert_eq!(drop_place(&tabs, 0, 299.0), 2);
+        assert_eq!(drop_place(&tabs, 1, 240.0), 1);
+        assert_eq!(drop_place(&tabs, 1, 260.0), 2);
+        assert_eq!(drop_place(&tabs, 2, 60.0), 1);
+        assert_eq!(drop_place(&tabs, 2, 10.0), 0);
+    }
+}

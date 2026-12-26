@@ -124,7 +124,7 @@ impl Main {
 
     /// Shows the current item. `keep` leaves the camera as it is.
     pub(super) fn open_quick(&mut self, keep: bool, cx: &mut Context<Self>) {
-        let Some(e) = self.anchor.as_ref().and_then(|a| self.entries.get(a)).filter(|e| e.kind != Kind::Dir).cloned() else { return };
+        let Some(e) = self.tabs.cur().anchor.as_ref().and_then(|a| self.entries.get(a)).filter(|e| e.kind != Kind::Dir).cloned() else { return };
         let Some(path) = self.open.as_ref().map(|o| o.project.abs(&e.rel)) else { return };
         self.menu = Menu::None;
         self.quick.seq += 1;
@@ -182,7 +182,7 @@ impl Main {
         match self.entries.get(&i.rel) {
             None => self.close_quick(cx),
             Some(e) if e.key != i.key => {
-                self.anchor = Some(i.rel.clone());
+                self.tabs.cur_mut().anchor = Some(i.rel.clone());
                 self.open_quick(true, cx);
             }
             _ => {}
@@ -198,9 +198,9 @@ impl Main {
     }
 
     fn quick_step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
-        let before = self.anchor.clone();
+        let before = self.tabs.cur().anchor.clone();
         self.step(by, true, window, cx);
-        if self.anchor != before {
+        if self.tabs.cur().anchor != before {
             self.open_quick(false, cx);
         }
     }
