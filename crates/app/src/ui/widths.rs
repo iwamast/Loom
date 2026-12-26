@@ -46,10 +46,15 @@ impl Main {
         self.widths_in(p).clone()
     }
 
+    pub(super) fn own_width(&self, p: &PanePref, id: &str) -> Option<f32> {
+        self.widths_in(p).get(id).copied().filter(|w| w.is_finite()).map(|w| w.clamp(least(id), MOST))
+    }
+
     /// Without one the name takes what is left.
     pub(super) fn width_of(&self, p: &PanePref, id: &str) -> Option<f32> {
-        let own = self.widths_in(p).get(id).copied().filter(|w| w.is_finite()).map(|w| w.clamp(least(id), MOST));
-        own.or((id != NAME).then(|| column_width(id)))
+        // The folder beside the name, where it is no column of its own.
+        let beside = id == "path" && !self.columns_in(p).contains(&"path");
+        self.own_width(p, id).or(beside.then_some(pane::PLACE_W)).or((id != NAME).then(|| column_width(id)))
     }
 
     fn write_width(&mut self, pane: usize, id: &str, w: f32) {
@@ -60,8 +65,9 @@ impl Main {
         (p.columns, p.widths) = (Some(columns.into_iter().map(str::to_string).collect()), widths);
     }
 
+    /// As it is on screen. The folder beside the name is not among the heads that can be moved.
     fn drawn(&self, pane: usize, id: &str) -> Option<f32> {
-        self.head_at[pane].borrow().iter().find(|c| c.0 == id).map(|c| f32::from(c.1.size.width) / th().scale)
+        self.head_at[pane].borrow().iter().find(|c| c.0 == id).map(|c| f32::from(c.1.size.width) / th().scale).or_else(|| self.width_of(&self.tabs.pane(pane).p, id))
     }
 
     /// The name stops filling the pane, or the border would not stay with the mouse.

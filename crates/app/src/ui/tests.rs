@@ -1554,6 +1554,20 @@ fn widths_of_columns(cx: &mut TestAppContext) {
     u.main.update(u.cx, |m, cx| m.first_columns(cx));
     u.settle();
     assert_eq!((wide(&mut u, "name"), wide(&mut u, "time")), (filled, 108.0));
+    // The folder beside the name, where files of several folders are listed, has a border as well.
+    u.keys("escape");
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.tabs.cur_mut().p.folder = "::recent".into();
+        m.relist();
+        m.settle(w, cx);
+        cx.notify();
+    });
+    u.settle();
+    let before = head(&mut u, "time").left();
+    let at = point(before - px(8.0), head(&mut u, "time").center().y);
+    drag(&mut u, at, 30.0);
+    u.drop(at + point(px(30.0), px(0.0)));
+    assert_eq!(head(&mut u, "time").left(), before + px(30.0));
 }
 
 #[gpui::test]

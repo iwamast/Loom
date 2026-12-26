@@ -13,6 +13,9 @@ const STRIP: f32 = 27.0;
 /// Where the things are, and one of them: 4 are left free above and below.
 const BODY: f32 = 70.0;
 const ITEM: f32 = 62.0;
+/// In a window lower than this the shelf is by so much lower, or hardly a row of the list would be left.
+const LOW: f32 = 420.0;
+const LESS: f32 = 16.0;
 
 pub(super) struct Shelf {
     /// `ShelfTab` or `ShelfItem`: what the keyboard is at.
@@ -25,6 +28,8 @@ pub(super) struct Shelf {
     body: [Rc<Cell<Bounds<Pixels>>>; PARTS],
     part_at: [Rc<Cell<Bounds<Pixels>>>; PARTS],
     long: [Rc<Cell<bool>>; PARTS],
+    /// The window is so low that the shelf takes less.
+    pub low: bool,
     /// The dragged tab changed places and has not been drawn there yet.
     moved: bool,
     /// The other part that the dragged tab is over, the place there, and where to draw a line for it.
@@ -47,7 +52,11 @@ pub(super) fn real(path: &str) -> &str {
 
 impl Shelf {
     pub fn new(cx: &mut Context<Main>) -> Self {
-        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), long: Default::default(), moved: false, tab_to: None, held: None, there: HashMap::new(), looked: None, looking: false }
+        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), long: Default::default(), low: false, moved: false, tab_to: None, held: None, there: HashMap::new(), looked: None, looking: false }
+    }
+
+    pub fn see_window(&mut self, height: f32) {
+        self.low = height < LOW;
     }
 
     /// The parts are others now.
@@ -58,8 +67,16 @@ impl Shelf {
 
 impl Main {
     /// Height that the shelf takes from the rest.
+    fn body_h(&self) -> f32 {
+        if self.shelf.low { BODY - LESS } else { BODY }
+    }
+
+    fn item_h(&self) -> f32 {
+        self.body_h() - BODY + ITEM
+    }
+
     pub(super) fn shelf_h(&self) -> f32 {
-        if self.open.is_none() { 0.0 } else { MARGIN + STRIP + if self.layout.shelf_open { BODY } else { 0.0 } }
+        if self.open.is_none() { 0.0 } else { MARGIN + STRIP + if self.layout.shelf_open { self.body_h() } else { 0.0 } }
     }
 
     /// The shelf on screen in the part used last.
@@ -502,7 +519,7 @@ impl Main {
         let all: Vec<ShelfItem> = if open { (0..self.parts()).filter_map(|p| self.shelves.tab(self.shown_shelf(p)?)).flat_map(|t| t.items.clone()).collect() } else { vec![] };
         self.look_for_programs(&all, cx);
         let widths = self.part_widths(window);
-        let mut row = div().flex_none().mx(s(MARGIN)).mt(s(MARGIN)).h(s(STRIP + if open { BODY } else { 0.0 })).flex()
+        let mut row = div().flex_none().mx(s(MARGIN)).mt(s(MARGIN)).h(s(STRIP + if open { self.body_h() } else { 0.0 })).flex()
             .child(div().absolute().size_0().track_focus(&self.shelf.focus));
         for (p, w) in widths.into_iter().enumerate() {
             if p > 0 {
@@ -596,9 +613,9 @@ impl Main {
                 let light = rgba(0xffffff14);
                 let edge = if on && here { rgb(t.focus) } else if on { rgb(t.accent) } else { rgba(0) };
                 let (p1, p2) = (path.clone(), path);
-                return div().id(("shelved", i)).relative().flex_none().w(s(if line { 11.0 } else { 18.0 })).h(s(ITEM)).flex().items_center().justify_center().rounded(s(t.r_button)).border_1().border_color(edge)
+                return div().id(("shelved", i)).relative().flex_none().w(s(if line { 11.0 } else { 18.0 })).h(s(self.item_h())).flex().items_center().justify_center().rounded(s(t.r_button)).border_1().border_color(edge)
                     .when(on, |d| d.bg(light)).when(!line && !on, |d| d.hover(|x| x.bg(light)))
-                    .when(line, |d| d.child(div().w(px(t.bar_w)).h(s(50.0)).bg(rgb(t.bar))))
+                    .when(line, |d| d.child(div().w(px(t.bar_w)).h(s(self.item_h() - 12.0)).bg(rgb(t.bar))))
                     .tooltip(tip(format!("{}　ドラッグか Alt+←→ で移動、Delete で削除、右クリックでメニュー", it.label())))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                         cx.stop_propagation();
@@ -633,7 +650,7 @@ impl Main {
                 None => icon(if it.place.is_file() { "file" } else { "folder" }, 22.0, t.dim).into_any_element(),
             };
             let edge = if on && here { t.focus } else if lost { t.lost_edge } else if on { t.accent } else { t.item_edge };
-            let d = div().id(("shelved", i)).relative().flex_none().w(s(66.0)).h(s(ITEM)).flex().flex_col().items_center().justify_center().gap(s(3.0)).px(s(2.0)).rounded(s(t.r_button)).border_1().border_color(rgb(edge))
+            let d = div().id(("shelved", i)).relative().flex_none().w(s(66.0)).h(s(self.item_h())).flex().flex_col().items_center().justify_center().gap(s(3.0)).px(s(2.0)).rounded(s(t.r_button)).border_1().border_color(rgb(edge))
                 .bg(rgb(if on { t.selected } else { t.raised })).text_size(s(t.size_tiny)).line_height(s(14.0)).text_color(rgb(if lost { t.faint } else { t.text })).child(pic);
             if own && self.naming.as_ref() == Some(&row) {
                 return d.child(self.name_box().flex_none().w(s(60.0)).h(s(16.0)).px(px(1.0)));
@@ -663,13 +680,13 @@ impl Main {
                     m.open_context(On::Shelf(tab), vec![p2.clone()], e.position, w, cx)
                 }))
         }).collect();
-        let add = div().id(("shelf-add", p)).flex_none().h(s(ITEM)).px(s(12.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_size(s(t.size_small)).text_color(rgb(t.dim)).cursor_pointer()
+        let add = div().id(("shelf-add", p)).flex_none().h(s(self.item_h())).px(s(12.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_size(s(t.size_small)).text_color(rgb(t.dim)).cursor_pointer()
             .hover(|x| x.bg(rgb(t.raised)))
             .child(div().child("＋ 追加…").when(empty, |d| d.child("よく使うフォルダやアセットを、ここへドラッグして置けます（右クリックの「シェルフに追加」でも）")))
             .on_click(cx.listener(|m, e: &ClickEvent, w, cx| m.open_context(On::ShelfAdd, vec![], e.position(), w, cx)));
         let at = self.shelf.body[p].clone();
         let zone = self.zone(&Spot::Part(p).zone(), cx);
-        let body = div().relative().h(s(BODY)).flex_none().bg(rgb(t.shelf)).rounded_b(s(t.r_panel))
+        let body = div().relative().h(s(self.body_h())).flex_none().bg(rgb(t.shelf)).rounded_b(s(t.r_panel))
             .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full())
             .children(zone);
         if now.is_none() && !self.shelves.tabs.is_empty() {
@@ -688,7 +705,7 @@ impl Main {
         }).absolute().size_0();
         let (off, most) = (-self.shelf.scroll[p].offset().x, self.shelf.scroll[p].max_offset().x);
         let push = |by: f32, can: bool, cx: &mut Context<Self>| {
-            div().id((if by < 0.0 { "shelf-back" } else { "shelf-on" }, p)).flex_none().w(s(18.0)).h(s(ITEM)).flex().items_center().justify_center().rounded(s(t.r_button)).text_color(rgb(if can { t.item } else { t.mute }))
+            div().id((if by < 0.0 { "shelf-back" } else { "shelf-on" }, p)).flex_none().w(s(18.0)).h(s(self.item_h())).flex().items_center().justify_center().rounded(s(t.r_button)).text_color(rgb(if can { t.item } else { t.mute }))
                 .when(can, |d| d.cursor_pointer().hover(|x| x.bg(rgb(t.hover)))).child(if by < 0.0 { "‹" } else { "›" })
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
                     cx.stop_propagation();

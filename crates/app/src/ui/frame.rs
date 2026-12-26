@@ -390,6 +390,7 @@ impl Render for Main {
         let timed = [Drag::Width, Drag::ShelfEdge].iter().any(|d| self.drag == Some(*d));
         QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || self.drag == Some(Drag::Column) || self.help.is_open());
         self.help_starts();
+        self.shelf.see_window(f32::from(window.viewport_size().height) / th().scale);
         self.zones.clear();
         self.check_cut();
         if self.carry.as_ref().is_some_and(|c| c.outside) && !cx.has_active_drag() {
