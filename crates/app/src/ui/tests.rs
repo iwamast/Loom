@@ -449,10 +449,10 @@ fn search_panel_with_keyboard_and_mouse(cx: &mut TestAppContext) {
     u.listed(&["D/b.fbx"]);
     u.keys("down space");
     u.listed(&["D/a.png", "D/b.fbx", "x.png"]);
-    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [1, 2, 1, 0, 0]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().asked.0), [1, 2, 1, 0, 0]);
     // Back up on the button, Delete takes the filter off.
     u.keys("up up delete");
-    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().filter.count()), 0);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().query.count()), 0);
     // Up again to the places; the whole way around leads back to the text.
     u.keys("up left enter");
     assert!(on_text(&mut u) && u.main.read_with(u.cx, |m, _| m.tabs.cur().p.scope()) == Scope::Folder);
@@ -593,16 +593,72 @@ fn paths_sorting_and_chips(cx: &mut TestAppContext) {
     u.listed(&["D", "a.png", "b.fbx"]);
     // Counted where the filters look.
     u.main.update(u.cx, |m, cx| {
-        m.tabs.cur_mut().p.set_scope(Scope::Folder);
         m.tabs.cur_mut().filters_open = true;
         m.refilter(cx);
     });
     assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [1, 1, 0, 0, 0]);
     put(&u.root.join("new.hda"), "h");
     u.until("counted", |m| m.tabs.cur().kinds == [1, 1, 1, 0, 0]);
+    // With sub-folders; where the search looks does not matter.
+    u.main.update(u.cx, |m, cx| {
+        m.tabs.cur_mut().p.set_scope(Scope::Folder);
+        m.turn_below(cx);
+    });
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [1, 2, 1, 0, 0]);
     u.main.update(u.cx, |m, _| m.tabs.cur_mut().p.set_scope(Scope::Project));
     u.go("D");
-    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [1, 2, 1, 0, 0]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [0, 1, 0, 0, 0]);
+}
+
+#[gpui::test]
+fn search_and_filters_apart(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/E/rock.png", "D/E/rock.fbx", "D/tree.png", "D/stone.fbx", "rock.png"]);
+    u.go("D");
+    let look = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.tabs.cur().p.scope(), m.tabs.cur().p.below, m.tabs.cur().filter.kinds, m.tabs.cur().query.active()));
+    u.main.update(u.cx, |m, cx| {
+        m.tabs.cur_mut().filters_open = true;
+        m.tabs.cur_mut().filter.kinds = 2;
+        m.refilter(cx);
+    });
+    u.listed(&["D/tree.png"]);
+    // The search does not care about the filters, and leaves them and where they look alone.
+    u.keys("ctrl-shift-f");
+    u.cx.simulate_input("rock");
+    u.listed(&["D/E/rock.fbx", "D/E/rock.png"]);
+    u.keys("ctrl-k");
+    u.listed(&["D/E/rock.fbx", "D/E/rock.png", "rock.png"]);
+    assert_eq!(look(&mut u), (Scope::Project, false, 2, true));
+    // A condition of the panel counts as a search, also without a text.
+    u.main.update(u.cx, |m, cx| {
+        m.tabs.cur_mut().query.kinds = 1;
+        m.refilter(cx);
+    });
+    u.listed(&["D/E/rock.fbx"]);
+    u.keys("ctrl-k backspace");
+    u.listed(&["D/E/rock.fbx", "D/stone.fbx"]);
+    u.main.update(u.cx, |m, cx| m.stop_search(cx));
+    u.listed(&["D/tree.png"]);
+    assert_eq!(look(&mut u), (Scope::Project, false, 2, false));
+    // Sub-folders for the filters only.
+    u.main.update(u.cx, |m, cx| m.turn_below(cx));
+    u.listed(&["D/E/rock.png", "D/tree.png"]);
+    assert_eq!(look(&mut u), (Scope::Project, true, 2, false));
+    // What is kept as a collection is what decides about the list.
+    let rule = |u: &mut Ui| {
+        u.main.update_in(u.cx, |m, w, cx| m.save_rule(w, cx));
+        u.settle();
+        u.main.read_with(u.cx, |m, _| {
+            let r = m.colls.list.last().unwrap().rule.clone().unwrap();
+            (r.dir.map(|d| d.path), r.deep, r.filter["kinds"].as_u64().unwrap(), r.filter["text"].as_str().unwrap().to_string())
+        })
+    };
+    assert_eq!(rule(&mut u), (Some("D".into()), true, 2, "".into()));
+    u.keys("escape ctrl-k");
+    u.cx.simulate_input("tree");
+    u.settle();
+    assert_eq!(rule(&mut u), (None, false, 0, "tree".into()));
+    // An old file knows nothing of it: only the folder.
+    assert!(!serde_json::from_str::<clio_catalog::PanePref>(r#"{"deep":true}"#).unwrap().below);
 }
 
 impl Ui<'_> {
@@ -1404,9 +1460,9 @@ fn own_filters_and_what_folders_offer(cx: &mut TestAppContext) {
     assert!(u.main.read_with(u.cx, |m, _| m.form.is_none()));
     let id = u.main.read_with(u.cx, |m, _| m.mine.list.iter().find(|f| f.name == "岩の絵").unwrap().id);
     // It is on at once.
-    u.listed(&["A/B/rock.png", "rock.png"]);
-    u.main.update(u.cx, |m, cx| m.set_scope_for_test(Scope::Folder, cx));
     u.listed(&["rock.png"]);
+    u.main.update(u.cx, |m, cx| m.turn_below(cx));
+    u.listed(&["A/B/rock.png", "rock.png"]);
     u.main.update(u.cx, |m, cx| m.toggle_my(id, cx));
     // Other folders below follow what a folder offers, until they get a setting of their own.
     let my = format!("my:{id}");
@@ -1547,7 +1603,7 @@ fn changing_a_key(cx: &mut TestAppContext) {
     u.keys("ctrl-f");
     u.cx.simulate_input("g");
     u.keys("g");
-    assert!(u.main.read_with(u.cx, |m, _| m.tabs.cur().p.view == ViewMode::List && m.tabs.cur().filter.text.starts_with('g')));
+    assert!(u.main.read_with(u.cx, |m, _| m.tabs.cur().p.view == ViewMode::List && m.tabs.cur().query.text.starts_with('g')));
     u.keys("escape escape g");
     assert!(u.main.read_with(u.cx, |m, _| m.tabs.cur().p.view == ViewMode::Tile));
 }

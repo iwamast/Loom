@@ -88,7 +88,7 @@ pub enum SortKey {
     Type,
 }
 
-/// Where a pane's search and filters look.
+/// Where a pane's search looks, or its filters, which know nothing of the project.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Folder,
@@ -117,9 +117,13 @@ pub struct PanePref {
     pub deep: bool,
     /// Searches look through the whole project, whatever `deep` says.
     pub whole: bool,
+    /// The filters of the pane count and show sub-folders, too. Not what a search does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub below: bool,
 }
 
 impl PanePref {
+    /// Of the search.
     pub fn scope(&self) -> Scope {
         match (self.whole, self.deep) {
             (true, _) => Scope::Project,
@@ -148,6 +152,7 @@ impl Default for PanePref {
             widths: BTreeMap::new(),
             deep: true,
             whole: false,
+            below: false,
         }
     }
 }

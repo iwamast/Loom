@@ -17,10 +17,10 @@ impl Main {
             Ok(true) => {
                 log(|| "marks saved".into());
                 self.build_side();
-                if self.tabs.tab().panes.iter().any(|v| !v.filter.tags.is_empty() || !v.filter.my.is_empty() || places::coll_of(&v.p.folder).is_some()) {
+                if self.tabs.tab().panes.iter().any(|v| !v.query.tags.is_empty() || !v.filter.my.is_empty() || places::coll_of(&v.p.folder).is_some()) {
                     self.relist();
                 } else if !self.mine.list.is_empty() {
-                    self.tabs.views().for_each(|v| v.counted = None);
+                    self.tabs.views().for_each(|v| v.uncount());
                     (0..self.tabs.tab().panes.len()).for_each(|i| self.count_kinds(i));
                 }
                 self.count_soon(cx);

@@ -285,9 +285,9 @@ impl Main {
         let search = cx.new(input::TextInput::new);
         cx.subscribe(&search, |m, s, _: &input::Changed, cx| {
             let text = s.read(cx).text().to_string();
-            if m.tabs.cur().filter.text != text {
+            if m.tabs.cur().query.text != text {
                 m.typed = Some(std::time::Instant::now());
-                m.tabs.cur_mut().filter.text = text;
+                m.tabs.cur_mut().query.text = text;
                 m.refilter(cx);
             }
         })
@@ -534,7 +534,7 @@ impl Main {
             let (all, colls, ext) = (&self.entries, &self.colls, &self.external);
             self.tabs.climb(|r| places::there(r, all, colls, ext));
         }
-        self.tabs.views().for_each(|v| v.counted = None);
+        self.tabs.views().for_each(|v| v.uncount());
         for i in 0..self.tabs.tab().panes.len() {
             self.list_pane(i);
         }
@@ -545,8 +545,9 @@ impl Main {
         let t = std::time::Instant::now();
         self.tend_outside();
         let v = self.tabs.pane(i);
-        let (mut seen, skip) = self.seen_by(v, v.filter.active());
-        filter::narrow(&mut seen, &self.marks, &v.filter, skip);
+        let (f, scope) = v.asks();
+        let (mut seen, skip) = self.seen_by(&v.p.folder, if f.active() { scope } else { Scope::Folder });
+        filter::narrow(&mut seen, &self.marks, f, skip);
         let items = filter::order(seen, v.p.sort, v.p.descending);
         let gone = v.anchor.as_ref().is_some_and(|a| self.entry(a).is_none());
         let v = &mut self.tabs.tab_mut().panes[i];

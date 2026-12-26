@@ -149,7 +149,7 @@ impl Main {
     fn form_changed(&mut self, cx: &mut Context<Self>) {
         let Some(f) = &self.form else { return };
         let my = f.filter(cx);
-        let hits = Check::new(&my).map(|_| filter::count_my(&self.seen_by(self.tabs.cur(), true).0, &self.marks, &my));
+        let hits = Check::new(&my).map(|_| filter::count_my(&self.seen_by(&self.tabs.cur().p.folder, self.tabs.cur().row_scope()).0, &self.marks, &my));
         if let Some(f) = &mut self.form {
             (f.hits, f.error) = (hits, None);
         }
@@ -452,7 +452,7 @@ impl Main {
         }
         let say = match (f.error, &f.hits) {
             (Some(e), _) => (e.to_string(), t.warn),
-            (None, Ok(n)) => (format!("いまの検索場所で {} 件が一致", listing::thousands(*n as u64)), t.dim),
+            (None, Ok(n)) => (format!("{}で {} 件が一致", if self.tabs.cur().p.below { "サブフォルダも含めて" } else { "この場所" }, listing::thousands(*n as u64)), t.dim),
             (None, Err(e)) => (e.to_string(), t.dim),
         };
         let room = (f32::from(window.viewport_size().height) / t.scale - 330.0 - self.shelf_h()).clamp(60.0, 240.0);

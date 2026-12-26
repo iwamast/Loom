@@ -165,7 +165,7 @@ impl Main {
 
     /// The search box belongs to the current pane.
     pub(super) fn sync_search(&mut self, cx: &mut Context<Self>) {
-        let t = self.tabs.cur().filter.text.clone();
+        let t = self.tabs.cur().query.text.clone();
         if self.search.read(cx).text() != t {
             self.search.update(cx, |s, cx| s.set_text(&t, cx));
         }

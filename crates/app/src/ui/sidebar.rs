@@ -552,7 +552,7 @@ impl Main {
             SideRow::Outside(rel) => self.tree_row(rel, line(("outside", i), rel == open), true, cx),
             SideRow::Coll(id) => self.coll_row(id, line(("coll", i), coll_of(open) == Some(id)), naming, cx),
             SideRow::Tag(tag) => {
-                let on = self.tabs.cur().filter.tags.contains(tag);
+                let on = self.tabs.cur().query.tags.contains(tag);
                 let row = line(("tag", i), on).pl(s(26.0));
                 if naming {
                     return row.pr(s(4.0)).child(self.name_box()).into_any_element();
@@ -560,7 +560,7 @@ impl Main {
                 let (name, ask) = (tag.clone(), tag.clone());
                 row
                     .cursor_pointer()
-                    .tooltip(tip(format!("クリックでこのタグの付いたものに絞り込み{}", self.rename_hint("名前を変更・統合"))))
+                    .tooltip(tip(format!("クリックでこのタグの付いたものを検索{}", self.rename_hint("名前を変更・統合"))))
                     .child(icon("tag", 14.0, if on { t.dim_on } else { t.dim }))
                     .child(text(tag.clone()).flex_1().min_w_0())
                     .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, w, cx| {

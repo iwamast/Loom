@@ -228,7 +228,7 @@ impl Main {
                 [say("並び順")].into_iter().chain(keys).chain([line(), row("sort-up", "昇順 ▴", "", Some(!v.p.descending)), row("sort-down", "降順 ▾", "", Some(v.p.descending))]).collect()
             }
             On::Path => vec![row("full-paths", "絶対パスを表示", "", Some(self.prefs.full_paths)), row("copy-path", "パスをコピー", "", Some(false)), off(!outside(folder) && coll_of(folder).is_none(), row("copy-var", "変数つきパスをコピー", "", Some(false))), off(!outside(folder) && coll_of(folder).is_none(), row("shelf-here", "このフォルダをシェルフに追加", "", Some(false)))],
-            On::Tag => vec![row("tag-filter", "このタグで絞り込む", "", Some(v.filter.tags.contains(one))), row("tag-name", "名前を変更・統合…", rename.clone(), Some(false))],
+            On::Tag => vec![row("tag-filter", "このタグを検索", "", Some(v.query.tags.contains(one))), row("tag-name", "名前を変更・統合…", rename.clone(), Some(false))],
             On::ShelfTab => [row("name", "名前を変更", rename.clone(), None), row("shelf-close", "閉じる（保存は残ります）", "中クリック", None), line()].into_iter()
                 .chain(self.part_rows()).chain([line(), row("shelf-new", "新しいシェルフを作る", "", None), line(), row("drop", "削除…", "", None)]).collect(),
             On::Tab => vec![row("apart", "別々のタブに分ける", self.set.keys.of("apart").to_string(), None)],
@@ -265,7 +265,7 @@ impl Main {
             On::CollAdd => vec![
                 off(!v.selected.is_empty(), row("coll-with", "選択中のファイルで作る", "", None)),
                 row("coll-new", "空のコレクションを作る", "", None),
-                off(v.filter.active(), row("save-rule", "いまの検索と絞り込みを「条件のコレクション」に", "", None)),
+                off(v.narrowed(), row("save-rule", if v.searching() || !v.narrowed() { "いまの検索を「条件のコレクション」に" } else { "いまのフィルタを「条件のコレクション」に" }, "", None)),
             ],
             On::Collect => {
                 let own: Vec<_> = self.colls.list.iter().filter(|c| c.rule.is_none()).map(|c| row(format!("into:{}", c.id), c.name.clone(), "", None)).collect();

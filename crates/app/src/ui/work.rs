@@ -1,6 +1,6 @@
 //! What is open: browser tabs, each with one or two panes. Only data, nothing about drawing.
 use super::*;
-use clio_catalog::{PanePref, TabPref};
+use clio_catalog::{PanePref, Scope, TabPref};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const HISTORY: usize = 100;
@@ -14,13 +14,18 @@ fn next_id() -> usize {
 pub struct View {
     pub id: usize,
     pub p: PanePref,
+    /// What the search box asks for, with the conditions of its panel.
+    pub query: Filter,
+    /// The kinds and own filters of the row above the files. They wait while there is a search.
     pub filter: Filter,
     pub filters_open: bool,
     /// Files of each kind that the filters look at, and the folder and scope they were counted for.
     pub kinds: [usize; 5],
     /// The same for own filters, by their number.
     pub mine: HashMap<u64, usize>,
-    pub counted: Option<(String, clio_catalog::Scope)>,
+    pub counted: Option<(String, Scope)>,
+    /// The same kinds where the search looks.
+    pub asked: ([usize; 5], Option<(String, Scope)>),
     /// What is listed. Empty while the tab is in the background.
     pub items: Vec<String>,
     pub selected: BTreeSet<String>,
@@ -35,14 +40,43 @@ pub struct View {
 impl View {
     pub fn new(p: PanePref) -> Self {
         Self {
-            id: next_id(), p, filter: Filter::default(), filters_open: false, kinds: [0; 5], mine: HashMap::new(), counted: None, items: vec![], selected: BTreeSet::new(), anchor: None,
+            id: next_id(), p, query: Filter::default(), filter: Filter::default(), filters_open: false, kinds: [0; 5], mine: HashMap::new(), counted: None, asked: ([0; 5], None), items: vec![], selected: BTreeSet::new(), anchor: None,
             scroll: UniformListScrollHandle::new(), slider: Rc::default(), back: vec![], forward: vec![],
         }
     }
 
+    pub fn searching(&self) -> bool {
+        self.query.active()
+    }
+
+    /// Where the filters look.
+    pub fn row_scope(&self) -> Scope {
+        if self.p.below { Scope::Below } else { Scope::Folder }
+    }
+
+    /// What decides about the list: the search, or else the filters.
+    pub fn asks(&self) -> (&Filter, Scope) {
+        if self.searching() { (&self.query, self.p.scope()) } else { (&self.filter, self.row_scope()) }
+    }
+
+    pub fn narrowed(&self) -> bool {
+        self.asks().0.active()
+    }
+
+    /// Whether the list is one of everything below the folder.
+    pub fn looks_below(&self) -> bool {
+        let (f, scope) = self.asks();
+        f.active() && scope == Scope::Below
+    }
+
     /// The list may hold files from below the folder.
     pub fn flat(&self) -> bool {
-        places::coll_of(&self.p.folder).is_some() || self.filter.active() && self.p.scope() != clio_catalog::Scope::Folder
+        let (f, scope) = self.asks();
+        places::coll_of(&self.p.folder).is_some() || f.active() && scope != Scope::Folder
+    }
+
+    pub fn uncount(&mut self) {
+        (self.counted, self.asked.1) = (None, None);
     }
 
     pub fn to_top(&self) {

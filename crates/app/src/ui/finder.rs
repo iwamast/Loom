@@ -1,4 +1,4 @@
-//! The panel below the search box: where to search, and the filters. Everything in it can be reached with the keyboard.
+//! The panel below the search box: where to search, and the conditions. Then the row of filters of a pane, which has nothing to do with it. Everything in it can be reached with the keyboard.
 use super::context::On;
 use super::help::Layer;
 use super::frame::{button, choice, icon_button, text, tip};
@@ -99,6 +99,11 @@ enum Spot {
     Help,
 }
 
+/// What a search asks for besides the text.
+pub(super) fn conditions(f: &Filter) -> Vec<String> {
+    ALL.into_iter().map(|w| (w.label(), w.chosen(f))).filter(|x| !x.1.is_empty()).map(|(n, v)| format!("{n}: {}", v.join("・"))).collect()
+}
+
 impl Main {
     /// The three search keys, from anywhere in the window.
     pub(super) fn search_in(&mut self, scope: Scope, window: &mut Window, cx: &mut Context<Self>) {
@@ -121,11 +126,6 @@ impl Main {
             self.tabs.cur_mut().p.set_scope(scope);
             self.refilter(cx);
         }
-    }
-
-    #[cfg(test)]
-    pub(super) fn set_scope_for_test(&mut self, scope: Scope, cx: &mut Context<Self>) {
-        self.set_scope(scope, cx);
     }
 
     pub(super) fn show_finder(&mut self, cx: &mut Context<Self>) {
@@ -153,8 +153,14 @@ impl Main {
         let listed = self.finder.open && self.finder.section == Some(Which::Kinds) && i == self.tabs.tab().at;
         let v = self.tabs.pane(i);
         let now = (v.p.folder.clone(), v.p.scope());
-        if (v.filters_open || listed) && v.counted.as_ref() != Some(&now) {
-            let seen = self.seen_by(v, true).0;
+        if listed && v.asked.1.as_ref() != Some(&now) {
+            let kinds = filter::count_kinds(&self.seen_by(&now.0, now.1).0);
+            self.tabs.tab_mut().panes[i].asked = (kinds, Some(now));
+        }
+        let v = self.tabs.pane(i);
+        let now = (v.p.folder.clone(), v.row_scope());
+        if v.filters_open && v.counted.as_ref() != Some(&now) {
+            let seen = self.seen_by(&now.0, now.1).0;
             let kinds = filter::count_kinds(&seen);
             let mine = self.mine.list.iter().filter(|f| self.offers_my(&now.0, f.id)).map(|f| (f.id, filter::count_my(&seen, &self.marks, f))).collect();
             let v = &mut self.tabs.tab_mut().panes[i];
@@ -164,7 +170,7 @@ impl Main {
 
     fn tags_offered(&self) -> BTreeSet<String> {
         // A chosen tag stays listed even when nothing carries it any more.
-        self.marks.all_tags().union(&self.tabs.cur().filter.tags).cloned().collect()
+        self.marks.all_tags().union(&self.tabs.cur().query.tags).cloned().collect()
     }
 
     fn spots(&self) -> Vec<Spot> {
@@ -174,7 +180,7 @@ impl Main {
             Some(w) => v.extend((0..w.names().len()).map(|i| Spot::Choice(w, i))),
             None => {}
         }
-        if self.tabs.cur().filter.count() > 0 {
+        if self.tabs.cur().query.count() > 0 {
             v.push(Spot::Clear);
         }
         v.push(Spot::Help);
@@ -207,7 +213,7 @@ impl Main {
             }
             ("enter" | "space", _) => return self.press_spot(&here, window, cx),
             ("delete" | "backspace", Spot::Filter(w)) => {
-                w.clear(&mut self.tabs.cur_mut().filter);
+                w.clear(&mut self.tabs.cur_mut().query);
                 return self.refilter(cx);
             }
             ("tab", _) if e.keystroke.modifiers.shift => at.checked_sub(1),
@@ -247,7 +253,7 @@ impl Main {
                 self.count_kinds(self.tabs.tab().at);
             }
             Spot::Choice(w, i) => {
-                if let Some(m) = w.mask(&mut self.tabs.cur_mut().filter) {
+                if let Some(m) = w.mask(&mut self.tabs.cur_mut().query) {
                     *m ^= 1 << i;
                 }
                 self.refilter(cx);
@@ -262,9 +268,9 @@ impl Main {
         cx.notify();
     }
 
-    /// Everything off but the text.
+    /// All conditions off, but not the text.
     fn clear_filters(&mut self, cx: &mut Context<Self>) {
-        self.tabs.cur_mut().filter.clear();
+        self.tabs.cur_mut().query.clear();
         self.refilter(cx);
     }
 
@@ -293,7 +299,7 @@ impl Main {
                 .when(!key.is_empty(), |d| d.child(div().px(s(8.0)).py(s(2.0)).rounded(s(3.0)).bg(rgb(t.key)).text_color(rgb(t.text)).text_size(s(t.size_small)).font(t.mono.clone()).child(key)))
         });
         let pills: Vec<Div> = ALL.into_iter().map(|w| {
-            let on = w.chosen(&self.tabs.cur().filter);
+            let on = w.chosen(&self.tabs.cur().query);
             let label = match &on[..] {
                 [] => w.label().to_string(),
                 [one] => format!("{}: {one}", w.label()),
@@ -311,7 +317,7 @@ impl Main {
                     div().id(("unpill", w as usize)).flex_none().w(s(24.0)).h_full().flex().items_center().justify_center().cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover)))
                         .tooltip(tip("この条件を外す")).child(icon("close", 9.0, t.text))
                         .on_click(cx.listener(move |m, _, _, cx| {
-                            w.clear(&mut m.tabs.cur_mut().filter);
+                            w.clear(&mut m.tabs.cur_mut().query);
                             m.refilter(cx);
                         })),
                 ))
@@ -319,20 +325,20 @@ impl Main {
         // All in one line, or two halves: never one alone in the second line.
         let long: f32 = ALL.iter().map(|w| w.label().chars().count() as f32 * 12.0 + 42.0).sum();
         let room = f32::from(self.search_at.get().size.width) / t.scale - 34.0;
-        let whole = ALL.iter().all(|w| w.chosen(&self.tabs.cur().filter).is_empty()) && (room <= 0.0 || long <= room.max(366.0));
+        let whole = ALL.iter().all(|w| w.chosen(&self.tabs.cur().query).is_empty()) && (room <= 0.0 || long <= room.max(366.0));
         let mut pills = pills.into_iter();
         let half = |v: Vec<Div>| div().flex().flex_wrap().gap(s(6.0)).children(v);
         let pills = if whole { half(pills.collect()) } else { div().flex().flex_col().gap(s(6.0)).child(half(pills.by_ref().take(3).collect())).child(half(pills.collect())) };
         let row = |spot: Spot, i: usize, name: String, on: bool, cx: &mut Context<Self>| {
             choice(("find", i), name, on).rounded(s(3.0)).border_1().border_color(ring(&spot, rgba(0))).on_click(cx.listener(move |m, _, w, cx| m.press_spot(&spot, w, cx)))
         };
-        let f = &self.tabs.cur().filter;
+        let f = &self.tabs.cur().query;
         let choices: Option<Vec<Stateful<Div>>> = self.finder.section.map(|w| match w {
             Which::Tags => self.tags_offered().into_iter().enumerate().map(|(i, tag)| row(Spot::Tag(tag.clone()), i, tag.clone(), f.tags.contains(&tag), cx)).collect(),
             _ => {
                 let on = w.mask(&mut f.clone()).map_or(0, |m| *m);
                 w.names().iter().enumerate().map(|(i, n)| {
-                    let name = if w == Which::Kinds { format!("{n}　{}", listing::thousands(self.tabs.cur().kinds[i] as u64)) } else { n.to_string() };
+                    let name = if w == Which::Kinds { format!("{n}　{}", listing::thousands(self.tabs.cur().asked.0[i] as u64)) } else { n.to_string() };
                     row(Spot::Choice(w, i), i, name, on & 1 << i != 0, cx)
                 }).collect()
             }
@@ -343,16 +349,16 @@ impl Main {
             div().id("choices").max_h(s(room)).overflow_y_scroll().p(s(4.0)).rounded(s(6.0)).bg(rgb(t.side)).children(none).children(rows)
         });
         let clear = (f.count() > 0).then(|| {
-            button("clear-filters", "フィルターをすべて解除").border_color(ring(&Spot::Clear, rgb(t.raised_edge))).on_click(cx.listener(|m, _, w, cx| m.press_spot(&Spot::Clear, w, cx)))
+            button("clear-filters", "条件をすべて外す").border_color(ring(&Spot::Clear, rgb(t.raised_edge))).on_click(cx.listener(|m, _, w, cx| m.press_spot(&Spot::Clear, w, cx)))
         });
         self.help.on(Layer::Finder);
         let keys: Vec<_> = SCOPES.iter().map(|x| (self.set.keys.of(x.3), x.2)).filter(|k| !k.0.is_empty()).map(|(k, n)| format!("{k}＝{n}")).collect();
         let keys = format!("どこからでも開けます: {}", keys.join("　"));
-        let mut lines = vec!["入力に合わせて、すぐに絞り込みます。"];
+        let mut lines = vec!["入力に合わせて、すぐに絞り込みます。検索している間、ペインのフィルタは効きません。"];
         if keys.contains('＝') {
             lines.push(&keys);
         }
-        lines.extend(["Esc で検索語を消し、もう一度で閉じます。", "↓ か Tab で検索場所とフィルターへ移り、← → で選んで Enter で決めます。フィルターの上で Delete を押すと、その条件を外します。"]);
+        lines.extend(["Esc で検索語を消し、もう一度で閉じます。", "↓ か Tab で検索場所と条件へ移り、← → で選んで Enter で決めます。条件の上で Delete を押すと、その条件を外します。"]);
         let help = self.help_in("finder-help", "検索", &lines, 320.0, true, cx).border_color(ring(&Spot::Help, rgba(0)));
         self.help.on(Layer::Page);
         let panel = div()
@@ -387,14 +393,14 @@ impl Main {
             }))
             .child(div().flex().items_center().h(s(24.0)).child(head("検索場所").flex_1()).child(help))
             .child(div().flex().gap(s(6.0)).p(s(4.0)).pb(s(8.0)).rounded(s(6.0)).bg(rgb(t.side)).children(scopes))
-            .child(head("フィルター").mt(s(4.0)))
+            .child(head("条件").mt(s(4.0)))
             .child(pills)
             .children(choices)
             .children(clear.map(|c| div().flex().child(c)));
         Some(div().absolute().top(s(33.0)).left_0().w_full().child(deferred(panel).with_priority(1)))
     }
 
-    /// The row of filters below the pane's toolbar: the kinds that occur, and whatever else is set.
+    /// The row of filters below the pane's toolbar: kinds, own filters, and whether they look into sub-folders.
     pub(super) fn filter_bar(&self, i: usize, cx: &mut Context<Self>) -> Div {
         let t = th();
         let v = self.tabs.pane(i);
@@ -414,15 +420,6 @@ impl Main {
                     m.refilter(cx);
                 }))
         }).collect();
-        let more: Vec<_> = ALL.into_iter().skip(1).filter_map(|w| {
-            let on = w.chosen(&v.filter);
-            (!on.is_empty()).then(|| {
-                chip(("set", w as usize), format!("{}: {}", w.label(), on.join("・")), true).tooltip(tip("この条件を外す")).child(icon("close", 9.0, t.dim_on)).on_click(cx.listener(move |m, _, _, cx| {
-                    w.clear(&mut m.tabs.cur_mut().filter);
-                    m.refilter(cx);
-                }))
-            })
-        }).collect();
         let mine: Vec<_> = self.mine.list.iter().filter(|f| self.offers_my(&v.p.folder, f.id) || v.filter.has(f.id)).map(|f| {
             let (id, on) = (f.id, v.filter.has(f.id));
             chip(("mine", id as usize), f.name.clone(), on).max_w(s(200.0)).tooltip(tip("右クリックで編集・複製・並べ替え・削除"))
@@ -439,29 +436,39 @@ impl Main {
         let gap = (!mine.is_empty() && !kinds.is_empty()).then(|| div().flex_none().w(px(1.0)).h(s(16.0)).bg(rgb(t.raised_edge)));
         let make = div().id("make").flex_none().h(s(24.0)).px(s(8.0)).flex().items_center().rounded(s(3.0)).border_1().border_dashed().border_color(rgb(t.popup_edge)).quiet(t.dim).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.raised)).text_color(rgb(t.dim_on)))
             .tooltip(tip("条件を組み合わせて、自分のフィルタを作る")).child("＋ 作成").on_click(cx.listener(|m, _, w, cx| m.open_form(0, w, cx)));
-        let keep = v.filter.active().then(|| icon_button("save-rule", "auto", "いまの検索と絞り込みを「条件のコレクション」として保存", false).on_click(cx.listener(|m, _, w, cx| m.save_rule(w, cx))));
-        let place = match v.p.scope() {
-            Scope::Folder if places::coll_of(&v.p.folder).is_some() => "このコレクション",
-            Scope::Below if places::coll_of(&v.p.folder).is_some() => "このコレクション",
-            Scope::Folder => "このフォルダ",
-            Scope::Below => "サブフォルダも",
-            Scope::Project => "ライブラリ全体",
-        };
-        let none = (kinds.is_empty() && more.is_empty() && mine.is_empty()).then(|| div().quiet(t.faint).child("絞り込めるファイルがありません"));
+        let idle = v.searching();
+        let keep = v.narrowed().then(|| icon_button("save-rule", "auto", if idle { "いまの検索を「条件のコレクション」として保存" } else { "いまのフィルタを「条件のコレクション」として保存" }, false).on_click(cx.listener(|m, _, w, cx| m.save_rule(w, cx))));
+        let coll = places::coll_of(&v.p.folder).is_some();
+        let below = (!coll).then(|| {
+            chip(("below", 0), "サブフォルダも".into(), v.p.below).tooltip(tip("サブフォルダの中も数えて、絞り込む"))
+                .child(icon("folders", 12.0, if v.p.below { t.dim_on } else { t.dim }))
+                .on_click(cx.listener(|m, _, _, cx| m.turn_below(cx)))
+        });
+        let none = (kinds.is_empty() && mine.is_empty()).then(|| div().quiet(t.faint).child("表示するフィルタが選ばれていません"));
         let clear = (v.filter.count() > 0).then(|| {
             div().id("unfilter").flex_none().h(s(24.0)).px(s(6.0)).flex().items_center().text_color(rgb(t.text)).underline().cursor_pointer().hover(|x| x.text_color(rgb(t.strong))).child("解除")
-                .on_click(cx.listener(|m, _, _, cx| m.clear_filters(cx)))
+                .on_click(cx.listener(|m, _, _, cx| {
+                    m.tabs.cur_mut().filter.clear();
+                    m.refilter(cx);
+                }))
         });
         div().flex_none().flex().items_center().gap(s(6.0)).px(s(8.0)).py(s(4.0)).bg(rgb(t.side)).border_b_1().border_color(rgb(t.edge)).text_size(s(t.size_small))
             .child(make)
             .child(
-                div().id("filter-place").flex_none().h(s(24.0)).flex().items_center().quiet(t.faint).cursor_pointer().hover(|x| x.text_color(rgb(t.strong)))
-                    .tooltip(tip("数える範囲・絞り込む範囲。クリックで変更")).child(format!("{place}:"))
-                    .on_click(cx.listener(|m, _, w, cx| m.search_in(m.tabs.cur().p.scope(), w, cx))),
+                div().flex_1().min_w_0().relative().flex().items_center().gap(s(6.0))
+                    .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap(s(4.0)).when(idle, |d| d.opacity(0.35)).children(below).children(none).children(kinds).children(gap).children(mine))
+                    .when(idle, |d| d.child(div().flex_none().quiet(t.dim).child("検索中は効きません")).child(
+                        div().id("idle").absolute().size_full().occlude().tooltip(tip("検索をやめると、このフィルタに戻ります")),
+                    )),
             )
-            .child(div().flex_1().min_w_0().flex().flex_wrap().items_center().gap(s(4.0)).children(none).children(kinds).children(gap).children(mine).children(more))
-            .children(clear)
+            .children(clear.filter(|_| !idle))
             .children(keep)
             .child(self.offer_button(&v.p.folder, cx))
+    }
+
+    pub(super) fn turn_below(&mut self, cx: &mut Context<Self>) {
+        let p = &mut self.tabs.cur_mut().p;
+        p.below = !p.below;
+        self.refilter(cx);
     }
 }

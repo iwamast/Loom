@@ -101,16 +101,13 @@ impl Main {
     // ---- what a pane lists ----
 
     /// Everything the pane looks at, and the length of the start of each path that is not searched.
-    /// `all`: also what is listed only while filters are on.
-    pub(super) fn seen_by(&self, v: &work::View, all: bool) -> (Vec<&Entry>, usize) {
-        let (dir, scope) = (v.p.folder.as_str(), v.p.scope());
-        if all && scope == Scope::Project {
+    pub(super) fn seen_by(&self, dir: &str, scope: Scope) -> (Vec<&Entry>, usize) {
+        if scope == Scope::Project {
             return (filter::searched(&self.entries, "", scope), 0);
         }
         if let Some(c) = coll_of(dir) {
             return (self.coll_files(c), 0);
         }
-        let scope = if all { scope } else { Scope::Folder };
         let map = match self.outside.walk(dir) {
             _ if !outside(dir) => &self.entries,
             Some(w) if scope == Scope::Below => &w.entries,
@@ -268,11 +265,11 @@ impl Main {
         self.start_naming(SideRow::Coll(id.to_string()), window, cx);
     }
 
-    /// The current search and filters as a collection that fills itself.
+    /// The current search, or without one the filters, as a collection that fills itself.
     pub(super) fn save_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let v = self.tabs.cur();
-        let (dir, scope) = (&v.p.folder, v.p.scope());
-        let why = if !v.filter.active() {
+        let (dir, (f, scope)) = (&v.p.folder, v.asks());
+        let why = if !f.active() {
             Some("先に、検索かフィルタで絞り込んでください")
         } else if scope != Scope::Project && (coll_of(dir).is_some() || outside(dir)) {
             Some("条件のコレクションにできるのは、プロジェクトのフォルダでの絞り込みだけです")
@@ -284,10 +281,10 @@ impl Main {
             return cx.notify();
         }
         let dir = (scope != Scope::Project && !(dir.is_empty() && scope == Scope::Below)).then(|| self.entries.get(dir).map_or_else(|| Place::at(dir), Place::of));
-        let mut names: Vec<String> = v.filter.my.iter().map(|f| f.name.clone()).chain(v.filter.tags.iter().cloned()).collect();
-        names.extend(Some(v.filter.text.trim().to_string()).filter(|t| !t.is_empty()));
+        let mut names: Vec<String> = f.my.iter().map(|f| f.name.clone()).chain(f.tags.iter().cloned()).collect();
+        names.extend(Some(f.text.trim().to_string()).filter(|t| !t.is_empty()));
         let name = if names.is_empty() { "条件のコレクション".into() } else { names.join("・") };
-        let rule = Rule { dir, deep: scope == Scope::Below, filter: serde_json::to_value(&v.filter).unwrap() };
+        let rule = Rule { dir, deep: scope == Scope::Below, filter: serde_json::to_value(f).unwrap() };
         let r = self.colls.edit(|c| Some(c.create(&name, Some(rule))));
         self.name_coll(r, window, cx);
     }
@@ -333,7 +330,7 @@ impl Main {
             let d = &v.p.folder;
             if outside(d) && self.external.root_of(d).is_some() {
                 dirs.insert(d.clone());
-                if v.filter.active() && v.p.scope() == Scope::Below {
+                if v.looks_below() {
                     walks.insert(d.clone());
                 }
             }
@@ -389,7 +386,7 @@ impl Main {
         }
         for i in 0..self.tabs.tab().panes.len() {
             if self.tabs.pane(i).p.folder == dir {
-                self.tabs.tab_mut().panes[i].counted = None;
+                self.tabs.tab_mut().panes[i].uncount();
                 self.list_pane(i);
             }
         }
@@ -488,7 +485,7 @@ impl Main {
             return None;
         }
         let dir = v.p.folder.clone();
-        let walk = self.outside.walk(&dir).filter(|_| v.filter.active() && v.p.scope() == Scope::Below);
+        let walk = self.outside.walk(&dir).filter(|_| v.looks_below());
         let (help, busy) = match walk {
             Some(w) if !w.over && !w.stopped => (format!("サブフォルダを探しています… {} 個を確認", listing::thousands(w.entries.len() as u64)), true),
             Some(w) if w.stopped => (format!("途中で中止しました（{} 個まで確認）", listing::thousands(w.entries.len() as u64)), false),
@@ -508,11 +505,11 @@ impl Main {
     pub(super) fn outside_hint(&self, p: usize, cx: &mut Context<Self>) -> Option<(String, Option<Stateful<Div>>)> {
         let v = self.tabs.pane(p);
         let dir = v.p.folder.clone();
-        if !outside(&dir) || v.filter.active() && v.p.scope() == Scope::Project {
+        if !outside(&dir) || v.searching() && v.p.scope() == Scope::Project {
             return None;
         }
         match self.outside.state(&dir) {
-            State::Ready if self.outside.walk(&dir).is_some_and(|w| !w.over && !w.stopped) && v.filter.active() => Some(("探しています…".into(), None)),
+            State::Ready if self.outside.walk(&dir).is_some_and(|w| !w.over && !w.stopped) && v.narrowed() => Some(("探しています…".into(), None)),
             State::Ready => None,
             State::Reading(t) if t > Duration::from_secs(3) => Some(("応答を待っています…（切断されているか、眠っているドライブかもしれません。ほかの操作は続けられます）".into(), None)),
             State::Reading(_) => Some(("読み込み中…".into(), None)),

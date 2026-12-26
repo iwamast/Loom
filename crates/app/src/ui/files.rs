@@ -502,8 +502,8 @@ impl Main {
     /// Filters and the side bar keep up with a renamed tag.
     fn tag_became(&mut self, from: &str, to: &str) {
         for v in self.tabs.views() {
-            if v.filter.tags.remove(from) {
-                v.filter.tags.insert(to.into());
+            if v.query.tags.remove(from) {
+                v.query.tags.insert(to.into());
             }
         }
         if self.side_at == Some(SideRow::Tag(from.into())) {

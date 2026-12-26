@@ -501,7 +501,7 @@ impl Main {
         let folder = self.tabs.pane(i).p.folder.clone();
         let files = div().flex_1().min_h_0().relative().child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full()).children(self.zone(&folder, cx));
         let files = if self.tabs.pane(i).items.is_empty() {
-            let hint = match (self.loaded, self.tabs.pane(i).filter.active()) {
+            let hint = match (self.loaded, self.tabs.pane(i).narrowed()) {
                 (false, _) => "読み込み中…",
                 (true, true) => "条件に合うファイルがありません",
                 (true, false) => match coll_of(&folder) {
@@ -511,7 +511,10 @@ impl Main {
                 },
             };
             let (hint, again) = self.outside_hint(i, cx).unwrap_or((hint.into(), None));
-            let clear = self.tabs.pane(i).filter.active().then(|| button("clear2", "条件をクリア").on_click(cx.listener(|m, _, _, cx| m.clear_filter(cx))));
+            let clear = self.tabs.pane(i).narrowed().then(|| {
+                let search = self.tabs.pane(i).searching();
+                button("clear2", if search { "検索をやめる" } else { "フィルタを解除" }).on_click(cx.listener(move |m, _, _, cx| if search { m.stop_search(cx) } else { m.clear_filter(cx) }))
+            });
             files.flex().flex_col().gap(s(12.0)).items_center().justify_center().quiet(t.dim).child(div().px(s(16.0)).text_center().child(hint)).children(again).children(clear)
         } else {
             match self.tabs.pane(i).p.view {
@@ -595,7 +598,7 @@ impl Main {
     fn bottom_bar(&self, p: usize, width: f32, cx: &mut Context<Self>) -> Div {
         let t = th();
         let n = listing::thousands(self.tabs.pane(p).items.len() as u64);
-        let mut left = if self.tabs.pane(p).filter.active() { format!("{n} 件が一致") } else { format!("{n} 個の項目") };
+        let mut left = if self.tabs.pane(p).narrowed() { format!("{n} 件が一致") } else { format!("{n} 個の項目") };
         if !self.tabs.pane(p).selected.is_empty() {
             left += &format!("（{} 個を選択）", listing::thousands(self.tabs.pane(p).selected.len() as u64));
         }

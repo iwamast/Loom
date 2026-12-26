@@ -38,7 +38,7 @@ impl Main {
                 let n = self.tabs.pane(p).filter.count();
                 icon_button("filters", "filter", keys.hint("フィルタを出す／隠す", "filters"), self.tabs.pane(p).filters_open)
                     .when(n > 0, |b| b.w_auto().px(s(4.0)).gap(s(3.0)).child(
-                        div().min_w(s(14.0)).h(s(14.0)).px(s(3.0)).rounded(s(7.0)).bg(rgb(t.accent)).text_color(rgb(t.on_accent)).text_size(s(t.size_tiny)).line_height(s(14.0)).text_center().child(n.to_string()),
+                        div().min_w(s(14.0)).h(s(14.0)).px(s(3.0)).rounded(s(7.0)).bg(rgb(if self.tabs.pane(p).searching() { t.mute } else { t.accent })).text_color(rgb(t.on_accent)).text_size(s(t.size_tiny)).line_height(s(14.0)).text_center().child(n.to_string()),
                     ))
                     .on_click(cx.listener(|m, _, _, cx| m.toggle_filters(cx))).into_any_element()
             }
