@@ -1,16 +1,17 @@
 """ue_export_materials.py の JSON から、UE と同名のシェーダーを作る（Maya、Python 3）。
 
 シェーダーを UE のマテリアルと同名にする。シェーディンググループは Maya の標準どおり「シェーダー名 + SG」。
-使い方は README.md を参照。
+このファイルを Maya のビューポートにドロップすると、シェルフにボタンができる。使い方は README.md を参照。
 """
 import json
 import os
 import re
 
-from maya import cmds
+from maya import cmds, mel
 
 FORMAT_VERSION = 1
 LAST_PATH_KEY = "cliothecaUeMaterialsJson"
+BUTTON_LABEL = "UE Materials"
 
 # 既存のシェーダーに BaseColor をつなぐときの入力名
 COLOR_ATTRS = ["baseColor", "color"]
@@ -77,9 +78,12 @@ def import_material(entry):
     else:
         shader, status = create_shader(name), "created"
 
-    path = (entry["textures"].get("base_color") or {}).get("file")
-    if not path:
+    base_color = entry["textures"].get("base_color")
+    if not base_color:
         return status, "BaseColor なし（名前だけ）"
+    path = base_color.get("file")
+    if not path:
+        return status, "BaseColor の元ファイルがありません（名前だけ）: " + base_color.get("ue_path", "")
     if not os.path.isfile(path):
         return status, "BaseColor のファイルがありません: " + path
     if not set_base_color(shader, path):
@@ -108,24 +112,58 @@ def import_file(json_path):
         cmds.undoInfo(closeChunk=True)
 
     for name, status, note in results:
-        line = "{}: {}{}".format(name, status, " - " + note if note else "")
-        (cmds.warning if note else print)(line)
+        print("{}: {}{}".format(name, status, " - " + note if note else ""))
     return results
 
 
-def main():
+def choose():
+    """JSON を選び直して読み込む。"""
     last = cmds.optionVar(query=LAST_PATH_KEY) if cmds.optionVar(exists=LAST_PATH_KEY) else ""
-    chosen = cmds.fileDialog2(fileMode=1, caption="materials.json を選ぶ",
+    chosen = cmds.fileDialog2(fileMode=1, caption="UE から書き出した JSON を選ぶ",
                               fileFilter="JSON (*.json)", startingDirectory=os.path.dirname(last))
     if not chosen:
         return None
     cmds.optionVar(stringValue=(LAST_PATH_KEY, chosen[0]))
-    results = import_file(chosen[0])
+    return update()
+
+
+def update():
+    """前回選んだ JSON を読み込む。まだ選んでいないか、なくなっていれば選んでもらう。"""
+    path = cmds.optionVar(query=LAST_PATH_KEY) if cmds.optionVar(exists=LAST_PATH_KEY) else ""
+    if not os.path.isfile(path):
+        return choose()
+    results = import_file(path)
     count = {s: sum(r[1] == s for r in results) for s in ("created", "updated", "skipped")}
-    cmds.confirmDialog(title="Cliotheca", button=["OK"], message=(
-        "作成 {created} / 更新 {updated} / 見送り {skipped}\n詳細はスクリプトエディタを見てください".format(**count)))
+    text = "作成 {created} / 更新 {updated} / 見送り {skipped}".format(**count)
+    print("{}（{}）".format(text, path))
+    cmds.inViewMessage(message=text, position="topCenter", fade=True)
+    if count["skipped"]:
+        cmds.warning("見送ったマテリアルが {} 個あります。理由はスクリプトエディタを見てください".format(count["skipped"]))
     return results
 
 
+def install(folder):
+    """今開いているシェルフにボタンを作る。クリックで更新、右クリックで JSON を選び直す。"""
+    shelf = cmds.tabLayout(mel.eval("$cliothecaTmp = $gShelfTopLevel"), query=True, selectTab=True)
+    for child in cmds.shelfLayout(shelf, query=True, childArray=True) or []:
+        if cmds.shelfButton(child, exists=True) and cmds.shelfButton(child, query=True, label=True) == BUTTON_LABEL:
+            cmds.deleteUI(child)
+    run = ("import importlib, sys\n"
+           "if {0!r} not in sys.path: sys.path.insert(0, {0!r})\n"
+           "import maya_import_materials\n"
+           "importlib.reload(maya_import_materials).{1}()")
+    folder = folder.replace("\\", "/")
+    cmds.shelfButton(parent=shelf, label=BUTTON_LABEL, image="pythonFamily.png", imageOverlayLabel="UE",
+                     annotation="UE のマテリアルと同名のシェーダーを作成・更新する（右クリックで JSON を選び直す）",
+                     sourceType="python", command=run.format(folder, "update"),
+                     menuItem=("JSON を選び直す", run.format(folder, "choose")), menuItemPython=0)
+    print("シェルフにボタンを作りました")
+
+
+def onMayaDroppedPythonFile(*_):
+    """ファイルをビューポートにドロップしたときに Maya が呼ぶ。"""
+    install(os.path.dirname(os.path.abspath(__file__)))
+
+
 if __name__ == "__main__":
-    main()
+    update()

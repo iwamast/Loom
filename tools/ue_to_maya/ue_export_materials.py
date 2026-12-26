@@ -67,7 +67,11 @@ def source_file(texture):
 
 
 def describe(material):
-    entry = {"name": material.get_name(), "ue_path": material.get_path_name(), "textures": {}}
+    # parameters は、BaseColor を正しく見つけられなかったときに原因を調べるためのもの
+    names = unreal.MaterialEditingLibrary.get_texture_parameter_names(material)
+    parameters = {str(name): parameter_texture(material, name) for name in names}
+    entry = {"name": material.get_name(), "ue_path": material.get_path_name(), "textures": {},
+             "parameters": {k: t.get_path_name() if t else None for k, t in sorted(parameters.items())}}
     texture = find_base_color(material)
     if texture is None:
         unreal.log_warning("{}: BaseColor が見つかりません。名前だけ書き出します".format(entry["name"]))
