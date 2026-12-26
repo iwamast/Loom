@@ -36,12 +36,45 @@ impl Default for Opts {
     }
 }
 
+/// From where a model is seen in a window of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum View {
+    #[default]
+    Persp,
+    Top,
+    Front,
+    Side,
+}
+
+/// What the window of a model shows besides the model.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stage {
+    pub look: Look,
+    pub view: View,
+    pub grid: bool,
+    pub numbers: bool,
+    pub person: bool,
+    /// 0xRRGGBB: behind everything, and of the lines.
+    pub ground: u32,
+    pub ink: u32,
+    /// Of the numbers.
+    pub font: String,
+}
+
+impl Default for Stage {
+    fn default() -> Self {
+        Self { look: Look::Lit, view: View::Persp, grid: true, numbers: true, person: true, ground: 0x131313, ink: 0x6c6e74, font: "Segoe UI".into() }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Cmd {
+    /// Sent first when this is the window of a model and not a quick look.
+    Stage(Stage),
     /// `keep` leaves the camera alone (the same file was saved again).
     Open { seq: u64, path: PathBuf, keep: bool },
     Opts(Opts),
-    /// Fits the content into the window.
+    /// Fits the content into the window. The window of a model keeps the side it is seen from.
     Fit,
     /// One image pixel per screen pixel.
     ActualSize,
@@ -75,6 +108,8 @@ pub enum Event {
     Failed { seq: u64, error: String, busy: bool },
     /// Screen pixels per image pixel.
     Zoom(f32),
+    /// The wheel changed how fast one flies, in metres per second.
+    Speed(f32),
     #[serde(skip)]
     Exited,
 }

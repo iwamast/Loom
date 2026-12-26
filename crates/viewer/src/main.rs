@@ -3,22 +3,30 @@
 //! exits when stdin closes. The window thread only handles messages: loading and drawing
 //! have their own threads, because a stuck child window would also block the main window's input.
 mod camera;
+mod controls;
 mod gpu;
+mod grid;
+mod man;
+mod orbit;
+mod stage;
 
 use camera::{Camera, Flat};
-use clio_viewer::{Cmd, Event, Info, Look, Opts};
-use glam::Vec2;
+use clio_viewer::{Cmd, Event, Info, Look, Opts, Stage};
+use controls::{Button, Drag};
+use glam::{Vec2, Vec3};
 use gpu::{Content, Gpu};
+use orbit::Orbit;
 use raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use std::io::{BufRead, Write};
 use std::num::NonZeroIsize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, ScreenToClient, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_MENU};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -35,6 +43,13 @@ struct State {
     /// The same for UVs.
     uv: Flat,
     opts: Opts,
+    /// This is the window of a model, with a camera of its own.
+    stage: Option<Stage>,
+    orbit: Orbit,
+    /// Turns of the wheel since the last picture, and where: what is under the mouse is found while drawing.
+    zoom: Option<(f32, Vec2)>,
+    /// Flying since the last picture was drawn.
+    fly: Option<std::time::Instant>,
     size: (u32, u32),
     shown: Option<Arc<Shown>>,
     dirty: bool,
@@ -50,7 +65,14 @@ impl State {
             return Some((&mut self.flat, i, v));
         }
         let v = Vec2::new(self.size.0 as f32, self.size.1 as f32);
-        (self.opts.look == Look::Uv && self.shown.is_some()).then_some((&mut self.uv, Vec2::splat(gpu::UV_ROOM), v))
+        let look = self.stage.as_ref().map_or(self.opts.look, |s| s.look);
+        (look == Look::Uv && self.shown.is_some()).then_some((&mut self.uv, Vec2::splat(gpu::UV_ROOM), v))
+    }
+
+    fn frame(&mut self) {
+        if let Some(Content::Model(m)) = self.shown.as_deref().map(|s| &s.content) {
+            self.orbit.frame(m.center(), m.radius(), self.size);
+        }
     }
 
     /// Size of the whole (possibly tiled) image and of the window, if a texture is shown.
@@ -68,6 +90,8 @@ struct Shared {
 }
 
 static S: LazyLock<Shared> = LazyLock::new(Default::default);
+/// Nothing was drawn, since nobody would have seen it.
+static UNSEEN: AtomicBool = AtomicBool::new(false);
 static GPU: OnceLock<Result<Gpu, String>> = OnceLock::new();
 
 fn gpu() -> Result<&'static Gpu, String> {
@@ -92,6 +116,11 @@ fn send(e: &Event) {
 
 fn command(c: Cmd) {
     match c {
+        Cmd::Stage(new) => change(|s| {
+            // Another side: the same place, as large as before.
+            s.orbit.view = new.view;
+            s.stage = Some(new);
+        }),
         Cmd::Open { seq, path, keep } => {
             let mut s = S.state.lock().unwrap();
             s.latest = seq;
@@ -104,7 +133,10 @@ fn command(c: Cmd) {
             }
             s.opts = o;
         }),
-        Cmd::Fit => change(|s| (s.cam, s.flat, s.uv) = Default::default()),
+        Cmd::Fit => change(|s| {
+            (s.cam, s.flat, s.uv) = Default::default();
+            s.frame();
+        }),
         Cmd::ActualSize => change(|s| s.flat.zoom = Some(1.0)),
         Cmd::Close => change(|s| {
             s.latest = u64::MAX;
@@ -114,9 +146,23 @@ fn command(c: Cmd) {
     }
 }
 
-fn load(path: &Path) -> anyhow::Result<(Info, Content)> {
+fn load(path: &Path, stage: bool) -> anyhow::Result<(Info, Content)> {
     // Asked for after decoding: the drawing thread starts the GPU at the same time.
     let ready = || gpu().map_err(anyhow::Error::msg);
+    if stage {
+        let m = clio_media::model::load(path)?;
+        let info = Info {
+            triangles: m.triangles,
+            vertices: m.vertices,
+            parts: m.parts.len() as u32,
+            materials: m.materials.len() as u32,
+            uv_sets: m.uv_sets,
+            size: Some((m.max - m.min).into()),
+            meters: m.meters,
+            ..Default::default()
+        };
+        return Ok((info, Content::Model(stage::upload(ready()?, &m)?)));
+    }
     if clio_media::is_mesh(path) {
         let m = clio_media::mesh::load(path, true)?;
         let info = Info {
@@ -148,7 +194,8 @@ fn load_loop() {
                 }
             }
         };
-        let r = std::panic::catch_unwind(|| load(&path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+        let stage = S.state.lock().unwrap().stage.is_some();
+        let r = std::panic::catch_unwind(|| load(&path, stage)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
         if S.state.lock().unwrap().latest != seq {
             continue;
         }
@@ -158,11 +205,16 @@ fn load_loop() {
                     s.shown = Some(Arc::new(Shown { seq, info, content }));
                     if !keep {
                         (s.cam, s.flat, s.uv) = Default::default();
+                        s.orbit = Orbit { view: s.orbit.view, ..Default::default() };
+                        s.frame();
                     }
                 }
             }),
             Err(e) => {
-                change(|s| s.shown = None);
+                // The same file, half written: what was seen of it stays.
+                if !(keep && stage) {
+                    change(|s| s.shown = None);
+                }
                 send(&Event::Failed { seq, busy: clio_media::is_busy(&e), error: format!("{e:#}") });
             }
         }
@@ -181,15 +233,29 @@ fn draw_loop(hwnd: isize) {
     let mode = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Fifo].into_iter().find(|m| caps.present_modes.contains(m));
     let (mut configured, mut targets) = ((0, 0), None);
     let (mut told, mut told_zoom, mut empty) = (0, 0.0, false);
+    let (mut pipes, mut letters) = (None, None::<stage::Letters>);
     loop {
-        let (cam, flat, uv, opts, size, shown, zoom) = {
+        let (cam, flat, uv, opts, size, shown, zoom, staged) = {
             let mut s = S.state.lock().unwrap();
             while !s.dirty {
-                s = S.draw.wait(s).unwrap();
+                let Some(since) = s.fly else {
+                    s = S.draw.wait(s).unwrap();
+                    continue;
+                };
+                // Nothing tells about keys here: they go to the window around this one.
+                s = S.draw.wait_timeout(s, std::time::Duration::from_millis(8)).unwrap().0;
+                let to = keys();
+                if s.fly.is_some() {
+                    s.fly = Some(std::time::Instant::now());
+                    if to != Vec3::ZERO {
+                        s.orbit.fly(to, since.elapsed().as_secs_f32().min(0.1));
+                        s.dirty = true;
+                    }
+                }
             }
             s.dirty = false;
             let zoom = s.image().map(|(i, v)| s.flat.scale(i, v));
-            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom)
+            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom, s.stage.clone().map(|t| (t, s.orbit, s.zoom.take())))
         };
         if size.0 == 0 || size.1 == 0 {
             continue;
@@ -206,11 +272,32 @@ fn draw_loop(hwnd: isize) {
         match surface.get_current_texture() {
             C::Success(t) | C::Suboptimal(t) => {
                 let view = t.texture.create_view(&Default::default());
-                g.draw(&view, size, &mut targets, shown.as_ref().map(|s| &s.content), cam, flat, uv, opts);
+                // While the model is still being read.
+                if let Some((st, ..)) = &staged {
+                    pipes.get_or_insert_with(|| stage::Pipes::new(g));
+                    if letters.as_ref().is_none_or(|l| l.font != st.font) {
+                        letters = Some(stage::Letters::new(g, &st.font));
+                    }
+                }
+                match (&staged, shown.as_ref().map(|s| &s.content)) {
+                    (Some((st, cam, wheel)), Some(Content::Model(m))) => {
+                        let p = pipes.as_ref().unwrap();
+                        let mut scene = stage::Scene { model: m, letters: letters.as_ref().unwrap(), cam: *cam, uv, stage: st };
+                        if let Some((f, at)) = wheel {
+                            let on = p.pick(g, size, &scene, *at);
+                            let mut s = S.state.lock().unwrap();
+                            let to = on.unwrap_or_else(|| s.orbit.at_target(*at, size));
+                            s.orbit.zoom(*f, to);
+                            scene.cam = s.orbit;
+                        }
+                        p.draw(g, &view, size, &mut targets, &scene);
+                    }
+                    (_, c) => g.draw(&view, size, &mut targets, c, cam, flat, uv, opts),
+                }
                 g.queue.present(t);
                 let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
             }
-            C::Occluded => {} // drawn again when it becomes visible
+            C::Occluded => UNSEEN.store(true, Relaxed), // drawn again when it becomes visible
             _ => {
                 configured = (0, 0);
                 std::thread::sleep(std::time::Duration::from_millis(10));
@@ -244,41 +331,86 @@ fn xy(l: LPARAM) -> (i32, i32) {
     ((l.0 & 0xffff) as i16 as i32, ((l.0 >> 16) & 0xffff) as i16 as i32)
 }
 
-/// Button (left or middle) and last position of the drag in progress.
-static DRAG: Mutex<Option<(u32, i32, i32)>> = Mutex::new(None);
+/// Button, what it does in the window of a model, and last position of the drag in progress.
+static DRAG: Mutex<Option<(u32, Drag, i32, i32)>> = Mutex::new(None);
+
+fn down(key: u8) -> bool {
+    unsafe { GetAsyncKeyState(key as i32) < 0 }
+}
+
+/// Where the keys for flying lead: right, up, ahead.
+fn keys() -> Vec3 {
+    controls::FLY.iter().filter(|k| down(k.0)).map(|k| Vec3::from(k.1)).sum()
+}
 
 extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
         match msg {
-            WM_LBUTTONDOWN | WM_MBUTTONDOWN => {
+            // The other button is only for flying and zooming.
+            WM_RBUTTONDOWN | WM_RBUTTONUP if S.state.lock().unwrap().stage.is_none() => {}
+            WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
                 let (x, y) = xy(lp);
-                *DRAG.lock().unwrap() = Some((msg, x, y));
+                let button = match msg {
+                    WM_LBUTTONDOWN => Button::Left,
+                    WM_MBUTTONDOWN => Button::Middle,
+                    _ => Button::Right,
+                };
+                {
+                    let mut s = S.state.lock().unwrap();
+                    let flat = s.orbit.flat() || s.plane().is_some();
+                    let does = controls::drag(button, down(VK_MENU.0 as u8), flat);
+                    s.fly = (does == Drag::Fly).then(std::time::Instant::now);
+                    *DRAG.lock().unwrap() = Some((msg, does, x, y));
+                }
+                S.draw.notify_one();
                 SetCapture(h);
                 // Clicking a child window does not bring its parent to the front by itself.
                 if let Ok(p) = GetParent(h) {
                     let _ = SetForegroundWindow(p);
                 }
             }
-            WM_LBUTTONUP | WM_MBUTTONUP => {
+            WM_LBUTTONUP | WM_MBUTTONUP | WM_RBUTTONUP => {
                 // Ignore the release of a button that did not start the current drag.
-                let down = if msg == WM_LBUTTONUP { WM_LBUTTONDOWN } else { WM_MBUTTONDOWN };
+                let down = match msg {
+                    WM_LBUTTONUP => WM_LBUTTONDOWN,
+                    WM_MBUTTONUP => WM_MBUTTONDOWN,
+                    _ => WM_RBUTTONDOWN,
+                };
                 let ours = DRAG.lock().unwrap().take_if(|d| d.0 == down).is_some();
                 if ours {
                     let _ = ReleaseCapture();
                 }
             }
-            WM_CAPTURECHANGED => *DRAG.lock().unwrap() = None,
+            WM_CAPTURECHANGED => {
+                *DRAG.lock().unwrap() = None;
+                S.state.lock().unwrap().fly = None;
+            }
             WM_MOUSEMOVE => {
                 let mut d = DRAG.lock().unwrap();
-                if let Some((button, x0, y0)) = *d {
+                if let Some((button, does, x0, y0)) = *d {
                     let (x, y) = xy(lp);
-                    *d = Some((button, x, y));
+                    *d = Some((button, does, x, y));
                     drop(d);
                     let (dx, dy) = ((x - x0) as f32, (y - y0) as f32);
-                    change(|s| match s.plane() {
-                        Some((f, i, v)) => f.pan(Vec2::new(dx, dy), i, v),
-                        None if button == WM_MBUTTONDOWN => s.cam.pan(dx, dy, s.size),
-                        None => s.cam.rotate(dx, dy),
+                    let by = Vec2::new(dx, dy);
+                    if by == Vec2::ZERO {
+                        return LRESULT(0);
+                    }
+                    change(|s| if let Some((f, i, v)) = s.plane() {
+                        f.pan(by, i, v)
+                    } else if s.stage.is_some() {
+                            let size = s.size;
+                            match does {
+                                Drag::Rotate => s.orbit.rotate(by),
+                                Drag::Pan => s.orbit.pan(by, size),
+                                Drag::Fly => s.orbit.look(by),
+                                // To the right and up is nearer, as in Maya.
+                                Drag::Zoom => s.orbit.zoom(((dx - dy) * 0.006).exp(), s.orbit.target),
+                            }
+                    } else if button == WM_MBUTTONDOWN {
+                        s.cam.pan(dx, dy, s.size)
+                    } else {
+                        s.cam.rotate(dx, dy)
                     });
                 }
             }
@@ -287,10 +419,21 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let (x, y) = xy(lp);
                 let mut p = POINT { x, y };
                 let _ = ScreenToClient(h, &mut p);
-                change(|s| match s.plane() {
-                    Some((p2, i, v)) => p2.zoom_at(f, Vec2::new(p.x as f32, p.y as f32), i, v),
-                    None => s.cam.zoom = (s.cam.zoom * f).clamp(0.2, 50.0),
+                let mut speed = None;
+                let at = Vec2::new(p.x as f32, p.y as f32);
+                change(|s| if s.fly.is_some() {
+                    s.orbit.speed = (s.orbit.speed * f).clamp(0.01, 1000.0);
+                    speed = Some(s.orbit.speed);
+                } else if let Some((p, i, v)) = s.plane() {
+                    p.zoom_at(f, at, i, v)
+                } else if s.stage.is_some() {
+                    s.zoom = Some((s.zoom.map_or(1.0, |z| z.0) * f, at));
+                } else {
+                    s.cam.zoom = (s.cam.zoom * f).clamp(0.2, 50.0)
                 });
+                if let Some(v) = speed {
+                    send(&Event::Speed(v));
+                }
             }
             WM_SIZE => {
                 let (w, hgt) = xy(lp);
@@ -298,7 +441,10 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
             }
             WM_PAINT => {
                 let _ = ValidateRect(Some(h), None);
-                change(|_| {});
+                // Each picture is followed by such a message: to answer all of them would mean drawing without end.
+                if UNSEEN.swap(false, Relaxed) {
+                    change(|_| {});
+                }
             }
             WM_DESTROY => std::process::exit(0),
             _ => return DefWindowProcW(h, msg, wp, lp),
