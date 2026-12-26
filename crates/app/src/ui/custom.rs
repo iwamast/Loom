@@ -20,7 +20,7 @@ const OFFERED: usize = 8;
 /// The two ways to compare, what the box asks for, and what stands behind it.
 fn words(l: Look) -> ([&'static str; 2], &'static str, &'static str) {
     match l {
-        Look::Name => (["を含む", "を含まない"], "文字", ""),
+        Look::Name => (["を含む", "を含まない"], "文字（*.fbx のような書き方も）", ""),
         Look::Kind => (["のどれか", "以外"], "", ""),
         Look::Tag => (["が付いている", "が付いていない"], "タグ（空ならどれでも）", ""),
         Look::Size => (["以上", "以下"], "数字", "MB"),

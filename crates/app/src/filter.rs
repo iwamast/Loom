@@ -230,16 +230,79 @@ fn fold(s: &str) -> String {
     if s.is_ascii() { s.to_ascii_lowercase() } else { s.nfkc().flat_map(char::to_lowercase).collect() }
 }
 
+/// One word to look for. With `*` or `?` in it the whole name has to fit, otherwise it only has to occur.
+enum Word {
+    Has(String),
+    Fits(String),
+}
+
+impl Word {
+    /// `w` is folded.
+    fn new(w: &str) -> Self {
+        if w.contains(['*', '?']) { Self::Fits(w.into()) } else { Self::Has(w.into()) }
+    }
+
+    fn matches(&self, s: &str) -> bool {
+        match self {
+            Self::Has(w) => s.contains(w),
+            Self::Fits(w) => fits(w, s),
+        }
+    }
+}
+
+/// `*` is for any letters or none, `?` for one. Only the last `*` is ever tried again, so that many of them cost no more
+/// than the length of one times that of the other.
+fn fits(w: &str, s: &str) -> bool {
+    let (w, b) = (w.as_bytes(), s.as_bytes());
+    // To the next letter.
+    let step = |mut j: usize| {
+        j += 1;
+        while !s.is_char_boundary(j) {
+            j += 1;
+        }
+        j
+    };
+    let (mut i, mut j, mut again) = (0, 0, None);
+    while j < b.len() {
+        match (w.get(i), again) {
+            (Some(b'*'), _) => {
+                i += 1;
+                again = Some((i, j));
+            }
+            (Some(b'?'), _) => (i, j) = (i + 1, step(j)),
+            (Some(c), _) if *c == b[j] => (i, j) = (i + 1, j + 1),
+            (_, Some((i2, j2))) => {
+                (i, j) = (i2, step(j2));
+                again = Some((i, j));
+            }
+            _ => return false,
+        }
+    }
+    w[i..].iter().all(|c| *c == b'*')
+}
+
 /// Words that must all occur. `-word` must not occur; a word with a slash looks at the path.
-struct Query(Vec<(String, bool)>);
+struct Query(Vec<Part>);
+
+struct Part {
+    word: Word,
+    path: bool,
+    wanted: bool,
+}
 
 impl Query {
     fn new(text: &str) -> Self {
         let t = fold(text).replace('\\', "/");
-        let word = |w: &str| match w.strip_prefix('-') {
-            Some("") => None, // a lone minus: still typing
-            Some(w) => Some((w.to_string(), false)),
-            None => Some((w.to_string(), true)),
+        let word = |w: &str| {
+            let (w, wanted) = w.strip_prefix('-').map_or((w, true), |w| (w, false));
+            let path = w.contains('/');
+            let word = match Word::new(w) {
+                // The end of the path has to fit, from the start of a folder's name on.
+                Word::Fits(w) if path => Word::Fits(format!("*/{}", w.trim_start_matches('/'))),
+                x => x,
+            };
+            // A lone minus: still typing.
+            (!w.is_empty()).then_some(Part { word, path, wanted })
         };
         Self(t.split_whitespace().filter_map(word).collect())
     }
@@ -251,13 +314,19 @@ impl Query {
         }
         let path = fold(path);
         let name = path.rsplit('/').next().unwrap();
-        self.0.iter().all(|(w, wanted)| if w.contains('/') { path.contains(w) } else { name.contains(w) } == *wanted)
+        self.0.iter().all(|p| {
+            let found = match &p.word {
+                Word::Fits(_) if p.path => p.word.matches(&format!("/{path}")),
+                w => w.matches(if p.path { &path } else { name }),
+            };
+            found == p.wanted
+        })
     }
 }
 
 /// A condition of an own filter, ready to be asked thousands of times.
 enum Test {
-    Name(String),
+    Name(Word),
     Kind(u8),
     /// Empty for any tag at all.
     Tag(String),
@@ -278,7 +347,7 @@ fn test(c: &Cond) -> Result<Test, &'static str> {
     let number = || v.replace(',', "").parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0).ok_or("数字を入れてください");
     Ok(match c.look {
         Look::Name if v.is_empty() => return Err("名前に含む文字を入れてください"),
-        Look::Name => Test::Name(v),
+        Look::Name => Test::Name(Word::new(&v)),
         Look::Tag => Test::Tag(v),
         Look::Kind => match KIND_IDS.iter().enumerate().filter(|(_, k)| v.split(',').any(|x| x == **k)).fold(0, |m, (i, _)| m | 1 << i) {
             0 => return Err("種類を選んでください"),
@@ -302,7 +371,7 @@ impl Check {
         let Some(kind) = kind_of(e) else { return false };
         let number = |have: Option<u64>, n: u64, below: bool| have.is_some_and(|h| if below { h <= n } else { h >= n });
         let ok = |(t, other): &(Test, bool)| match t {
-            Test::Name(w) => fold(e.name()).contains(w) != *other,
+            Test::Name(w) => w.matches(&fold(e.name())) != *other,
             Test::Kind(m) => (m & 1 << kind != 0) != *other,
             Test::Tag(w) => marks.tags(&e.rel).any(|t| w.is_empty() || fold(t) == *w) != *other,
             Test::Size(n) => number(Some(e.size), *n, *other),
@@ -454,6 +523,37 @@ mod tests {
         assert_eq!(find("", text("Ｒｏｃｋ＿２ -"), true), ["Env/Rock_2.png"]);
         assert_eq!(find("", text("ｶﾞｹ"), true), ["Env/岩ガケ.png"]);
         assert_eq!(find("", text("  "), true), ["Env", "Rocks", "Envelope.png"]);
+    }
+
+    #[test]
+    fn wildcards() {
+        let yes = [("*.fbx", "a.fbx"), ("*", ""), ("*", "岩"), ("a*", "a"), ("t_*_n.png", "t_rock_n.png"), ("t_*_n.png", "t_a_n_n.png"), ("??", "岩壁"), ("*?a", "岩a"), ("*??", "岩壁"), ("a**b", "ab"), ("*a*b*", "xxaxxbxx"), ("*岩?.png", "大岩壁.png")];
+        let no = [("*.fbx", "a.fbx.bak"), ("*.fbx", "a.fb"), ("t_*_n.png", "t_n.png"), ("t_*_n.png", "xt_a_n.png"), ("?", ""), ("?", "岩壁"), ("*??", "岩"), ("*??a", "岩a"), ("a*b", "abc"), ("a?c", "ac")];
+        assert_eq!(yes.iter().filter(|(w, s)| !fits(w, s)).collect::<Vec<_>>(), Vec::<&(&str, &str)>::new());
+        assert_eq!(no.iter().filter(|(w, s)| fits(w, s)).collect::<Vec<_>>(), Vec::<&(&str, &str)>::new());
+        assert_eq!(find("", text("*.FBX"), true), ["Env/Rock_10.fbx"]);
+        // The whole name with its extension, which a word without them does not ask for.
+        assert_eq!((find("", text("rock_*"), true), find("", text("rock_?.png"), true)), (vec!["Env/Rock_2.png".to_string(), "Env/Rock_10.fbx".into()], vec!["Env/Rock_2.png".to_string()]));
+        assert_eq!(find("", text("rock -*.png -*.exr"), true), ["Rocks", "Env/Rock_10.fbx"]);
+        // Full-width signs and letters, and half-width kana.
+        assert_eq!(find("", text("＊ｶﾞｹ．ＰＮＧ"), true), ["Env/岩ガケ.png"]);
+        assert_eq!(find("", text("？ガケ.*"), true), ["Env/岩ガケ.png"]);
+        // Paths: from any folder on, through any number of them.
+        assert_eq!(find("", text("env/*.png"), true), ["Env/Rock_2.png", "Env/岩ガケ.png"]);
+        assert_eq!(find("", text("sub\\t_*.exr"), true), ["Env/sub/T_Rock_Normal.exr"]);
+        assert_eq!(find("", text("env/*normal.exr"), true), ["Env/sub/T_Rock_Normal.exr"]);
+        assert_eq!(find("", text("*.png -env/*"), true), ["Envelope.png"]);
+        assert!(find("", text("nv/*.png"), true).is_empty());
+        let my = |value: &str, other| {
+            let my = MyFilter { id: 1, conds: vec![Cond { look: Look::Name, other, value: value.into() }], ..Default::default() };
+            find("", Filter { my: vec![my], ..Default::default() }, true)
+        };
+        assert_eq!((my("Rock_?.*", false), my("*.png", true).len()), (vec!["Env/Rock_2.png".to_string()], 3));
+        // Many stars in one word, against long names that almost fit.
+        let (w, s) = ("*a".repeat(40) + "b", "a".repeat(250));
+        let t = std::time::Instant::now();
+        assert!((0..20_000).all(|_| !fits(&w, &s)));
+        println!("20,000 names, 40 stars: {:?}", t.elapsed());
     }
 
     #[test]

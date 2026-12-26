@@ -358,6 +358,7 @@ impl Main {
         if keys.contains('＝') {
             lines.push(&keys);
         }
+        lines.push("* は 0 文字以上、? は 1 文字の代わりです。使うと、拡張子も含めた名前の全体と比べます（例: *.fbx、T_*_N.png）。語の前に - を付けると、除きます。");
         lines.extend(["Esc で検索語を消し、もう一度で閉じます。", "↓ か Tab で検索場所と条件へ移り、← → で選んで Enter で決めます。条件の上で Delete を押すと、その条件を外します。"]);
         let help = self.help_in("finder-help", "検索", &lines, 320.0, true, cx).border_color(ring(&Spot::Help, rgba(0)));
         self.help.on(Layer::Page);
