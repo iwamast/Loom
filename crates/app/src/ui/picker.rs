@@ -467,9 +467,9 @@ impl Main {
                 }
             });
         }).absolute().size_0();
-        let panel = div().id("picker").occlude().track_focus(&p.root).w(s(WIDTH)).p(s(12.0)).flex().flex_col().gap(s(8.0)).rounded(s(8.0)).bg(rgb(t.popup)).border_1().border_color(rgb(t.popup_edge)).shadow_lg()
+        let panel = div().id("picker").occlude().track_focus(&p.root).w(s(WIDTH)).max_h(window.viewport_size().height - px(12.0)).overflow_y_scroll().p(s(12.0)).flex().flex_col().gap(s(8.0)).rounded(s(8.0)).bg(rgb(t.popup)).border_1().border_color(rgb(t.popup_edge)).shadow_lg()
             .on_mouse_down_out(cx.listener(|m, _, w, cx| m.close_picker(w, cx)))
-            .child(head).children(parts).child(body).child(follow);
+            .child(head.flex_none()).children(parts.map(|x| x.flex_none())).child(body.flex_none()).child(follow);
         let at = p.at;
         self.picker = Some(p);
         Some(deferred(anchored().position(at).snap_to_window_with_margin(px(6.0)).child(panel)).with_priority(2).into_any_element())
