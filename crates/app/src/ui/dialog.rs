@@ -15,6 +15,8 @@ pub(super) enum Dialog {
     /// Editing the menu for the empty area, or the one for files and folders.
     Menu { blank: bool },
     Tool(editor::ToolForm),
+    /// A favourite whose file or folder is gone.
+    Lost { path: String },
 }
 
 /// The way out of every dialog that has only one.
@@ -66,9 +68,15 @@ impl Main {
             return;
         }
         match (e.keystroke.key.as_str(), self.dialogs.front()) {
+            ("enter", Some(Dialog::Lost { path })) => self.relocate(path.clone(), window, cx),
             ("escape", _) | ("enter", Some(Dialog::Failed { .. })) => self.close_dialog(window, cx),
             _ => {}
         }
+    }
+
+    fn relocate(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialog(window, cx);
+        self.find_favorite(path, window, cx);
     }
 
     /// Called when the user wants to close the window; tells whether it may.
@@ -100,6 +108,7 @@ impl Main {
         let (title, width, body): (_, f32, _) = match self.dialogs.front()? {
             Dialog::Clash { clash, all, .. } => ("同じ名前のものがあります", 520.0, self.clash_body(clash, *all, cx)),
             Dialog::Failed { title, list } => ("できなかったものがあります", 620.0, self.failed_body(title, list, cx)),
+            Dialog::Lost { path } => ("お気に入りの場所が見つかりません", 440.0, self.lost_body(path, cx)),
             Dialog::Quit => ("処理中です", 460.0, self.quit_body(cx)),
             Dialog::Menu { blank } => ("メニューを編集", 760.0, self.menu_editor(*blank, cx)),
             Dialog::Tool(f) => (if f.id.is_empty() { "外部ツールを追加" } else { "外部ツールを編集" }, 640.0, self.tool_form(f, cx)),
@@ -175,6 +184,24 @@ impl Main {
             .child(div().flex_none().child(format!("{title}: {} 件はできませんでした。これらのファイルは元のままです。", list.len())))
             .child(div().id("failures").flex_1().min_h_0().overflow_y_scroll().px(s(8.0)).rounded(s(t.r_button)).bg(rgb(t.field)).children(rows).children(more))
             .child(div().flex_none().flex().justify_end().child(main_button("ok", "閉じる").on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx)))))
+    }
+
+    fn lost_body(&self, path: &str, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let label = self.marks.favorites().iter().find(|f| f.path == path).map_or(path, |f| f.label()).to_string();
+        let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(path, self.prefs.full_paths));
+        let (gone, find) = (path.to_string(), path.to_string());
+        div().flex().flex_col()
+            .child(div().flex().gap(s(8.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(div().flex_none().text_color(rgb(t.warn)).child("⚠")).child(div().min_w_0().child(format!("「{label}」が見つかりません"))))
+            .child("移動または削除された可能性があります。お気に入りの登録は残っています。")
+            .child(div().px(s(10.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(t.field)).text_color(rgb(t.dim)).font(t.mono.clone()).text_size(s(t.size_small)).child(full))
+            .child(div().flex().flex_wrap().justify_end().gap(s(6.0))
+                .child(button("lost-remove", "お気に入りから外す").h(s(28.0)).px(s(12.0)).on_click(cx.listener(move |m, _, w, cx| {
+                    m.close_dialog(w, cx);
+                    m.unfavorite(&gone, cx);
+                })))
+                .child(button("lost-close", "閉じる").h(s(28.0)).px(s(12.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
+                .child(main_button("lost-find", "場所を指定し直す…").on_click(cx.listener(move |m, _, w, cx| m.relocate(find.clone(), w, cx)))))
     }
 
     fn quit_body(&self, cx: &mut Context<Self>) -> Div {

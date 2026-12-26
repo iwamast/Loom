@@ -1,5 +1,6 @@
 //! The whole window with keys and mouse, on projects made for the test. No real window, mouse or clipboard is involved.
 use super::dialog::Dialog;
+use super::sidebar::SideRow;
 use super::*;
 use clio_files::Choice;
 use core::prelude::v1::test;
@@ -54,6 +55,7 @@ fn ui<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> Ui<'a> {
     }
     let at = root.clone();
     let (main, cx) = cx.add_window_view(move |w, cx| Main::new(Some(at), Layout::default(), w, cx));
+    cx.update(|w, _| w.activate_window());
     let mut u = Ui { dir, root, main, cx };
     u.until("loaded", |m| m.loaded && m.indexed);
     u.main.update(u.cx, |m, cx| {
@@ -364,4 +366,233 @@ fn closing_while_busy_asks(cx: &mut TestAppContext) {
     u.until("done", |m| !m.busy());
     assert!(u.main.update_in(u.cx, |m, w, cx| m.may_close(w, cx)));
     assert_eq!(fs::read_to_string(u.root.join("D/a.txt")).unwrap(), "1");
+}
+
+impl Ui<'_> {
+    fn text(&mut self) -> String {
+        self.main.read_with(self.cx, |m, cx| m.search.read(cx).text().to_string())
+    }
+    fn is_open(&mut self) -> bool {
+        self.main.read_with(self.cx, |m, _| m.finder.open)
+    }
+    fn side(&mut self, row: SideRow) -> Point<Pixels> {
+        self.main.read_with(self.cx, |m, _| m.side_list.bounds_for_item(m.side.iter().position(|r| *r == row).unwrap()).unwrap().center())
+    }
+    fn click(&mut self, at: Point<Pixels>, count: usize) {
+        for n in 1..=count {
+            self.cx.simulate_event(MouseDownEvent { position: at, button: MouseButton::Left, click_count: n, modifiers: Modifiers::default(), first_mouse: false });
+            self.cx.simulate_event(MouseUpEvent { position: at, button: MouseButton::Left, click_count: n, modifiers: Modifiers::default() });
+        }
+        self.settle();
+    }
+    fn favorites(&mut self) -> Vec<String> {
+        self.main.read_with(self.cx, |m, _| m.marks.favorites().iter().map(|f| f.label().to_string()).collect())
+    }
+}
+
+#[gpui::test]
+fn searching_in_three_places(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/E/rock_1.png", "D/rock_2.fbx", "D/tree.hda", "rock_3.txt"]);
+    assert!(!u.is_open());
+    u.go("D");
+    u.keys("ctrl-f");
+    assert!(u.is_open());
+    u.cx.simulate_input("rock");
+    u.listed(&["D/rock_2.fbx"]);
+    u.keys("ctrl-shift-f");
+    u.listed(&["D/E/rock_1.png", "D/rock_2.fbx"]);
+    u.keys("ctrl-k");
+    assert_eq!(u.text(), "rock");
+    u.listed(&["D/E/rock_1.png", "D/rock_2.fbx", "rock_3.txt"]);
+    // The text was selected: typing replaces it. Escape empties it first, then leaves.
+    u.cx.simulate_input("tree");
+    u.listed(&["D/tree.hda"]);
+    u.keys("escape");
+    assert!(u.text().is_empty() && u.is_open());
+    u.keys("escape");
+    assert!(!u.is_open());
+    // From other boxes and from an open menu.
+    u.select(&["D/rock_2.fbx"]);
+    u.keys("t ctrl-k");
+    assert!(u.is_open());
+    u.keys("escape shift-f10 ctrl-f");
+    assert!(u.is_open() && u.main.read_with(u.cx, |m, _| m.context.is_none() && m.tabs.cur().p.scope() == Scope::Folder));
+    // The other pane has its own place and text.
+    u.cx.simulate_input("rock");
+    u.keys("enter");
+    assert!(!u.is_open());
+    u.main.update(u.cx, |m, cx| m.split(false, cx));
+    u.settle();
+    u.keys("ctrl-k");
+    assert_eq!(u.text(), "");
+    u.main.update(u.cx, |m, cx| m.activate(0, cx));
+    u.settle();
+    assert_eq!((u.text().as_str(), u.main.read_with(u.cx, |m, _| m.tabs.cur().p.scope())), ("rock", Scope::Folder));
+}
+
+#[gpui::test]
+fn search_panel_with_keyboard_and_mouse(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/a.png", "D/b.fbx", "D/c.hda", "x.png"]);
+    u.keys("ctrl-shift-f tab");
+    let on_text = |u: &mut Ui| u.main.update_in(u.cx, |m, w, cx| m.search.read(cx).focus.is_focused(w));
+    assert!(u.is_open() && !on_text(&mut u));
+    // Down to the filters, open the first one, and choose meshes and then textures as well.
+    u.keys("down down enter");
+    u.listed(&["D/b.fbx"]);
+    u.keys("down space");
+    u.listed(&["D/a.png", "D/b.fbx", "x.png"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [1, 2, 1, 0, 0]);
+    // Back up on the button, Delete takes the filter off.
+    u.keys("up up delete");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().filter.count()), 0);
+    // Up again to the places; the whole way around leads back to the text.
+    u.keys("up left enter");
+    assert!(on_text(&mut u) && u.main.read_with(u.cx, |m, _| m.tabs.cur().p.scope()) == Scope::Folder);
+    u.keys("shift-tab");
+    assert!(!on_text(&mut u));
+    u.keys("tab");
+    assert!(on_text(&mut u));
+    // A click in the panel leaves the keyboard with the text.
+    u.cx.simulate_input("a.");
+    let b = u.main.read_with(u.cx, |m, _| m.search_at.get());
+    let below = point(b.center().x, b.bottom() + px(45.0 + 18.0));
+    u.click(below, 1);
+    assert!(on_text(&mut u) && u.is_open());
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().p.scope()), Scope::Below);
+    u.listed(&["D/a.png"]);
+    // One next to it closes it and keeps the text.
+    let away = u.main.read_with(u.cx, |m, _| m.pane_at[0].get().bottom_right() - point(px(20.0), px(20.0)));
+    u.click(away, 1);
+    assert!(!u.is_open() && !on_text(&mut u));
+    assert_eq!(u.text(), "a.");
+    u.click(b.center(), 1);
+    assert!(u.is_open() && on_text(&mut u));
+}
+
+#[gpui::test]
+fn favourites_with_mouse_and_keys(cx: &mut TestAppContext) {
+    let fav = |r: &str| SideRow::Favorite(r.into());
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt", "C/c.txt", "file.txt"]);
+    u.main.update(u.cx, |m, cx| m.toggle_favorite_of(&["A".into(), "B".into(), "C".into(), "file.txt".into()], cx));
+    u.select(&["file.txt"]);
+    let here = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.tabs.cur().p.folder.clone());
+    // One click selects, two open.
+    let at = u.side(fav("A"));
+    u.click(at, 1);
+    assert_eq!((here(&mut u).as_str(), u.main.read_with(u.cx, |m, _| m.side_at.clone())), ("", Some(fav("A"))));
+    // Alt+arrows sort them, and do not leave the folder.
+    u.keys("alt-down alt-down alt-up");
+    assert_eq!(u.favorites(), ["B", "A", "C", "file.txt"]);
+    u.keys("f2");
+    u.cx.simulate_input("入口");
+    u.keys("enter");
+    assert_eq!(u.favorites(), ["B", "入口", "C", "file.txt"]);
+    // Delete takes it out of the list and leaves files alone, also the one selected in the pane.
+    u.keys("delete delete");
+    assert_eq!(u.favorites(), ["B", "file.txt"]);
+    assert!(u.root.join("A/a.txt").exists() && u.root.join("C/c.txt").exists() && u.root.join("file.txt").exists());
+    u.keys("delete delete delete");
+    assert!(u.favorites().is_empty() && u.main.read_with(u.cx, |m, _| !m.busy()) && u.root.join("file.txt").exists());
+    // Dragged: before the first one, then behind the last.
+    u.main.update(u.cx, |m, cx| m.toggle_favorite_of(&["A".into(), "B".into(), "C".into()], cx));
+    u.settle();
+    let (a, b, c) = (u.side(fav("A")), u.side(fav("B")), u.side(fav("C")));
+    u.drag(c, a - point(px(0.0), px(6.0)), Modifiers::default());
+    u.drop(a - point(px(0.0), px(6.0)));
+    assert_eq!(u.favorites(), ["C", "A", "B"]);
+    u.drag(b, c + point(px(0.0), px(60.0)), Modifiers::default());
+    u.drop(c + point(px(0.0), px(60.0)));
+    assert_eq!(u.favorites(), ["C", "B", "A"]);
+    let at = u.side(fav("B"));
+    u.click(at, 2);
+    assert_eq!(here(&mut u), "B");
+    // Enter does the same.
+    u.click(at, 1);
+    u.keys("up enter");
+    assert_eq!(here(&mut u), "C");
+    // One whose folder is gone stays, asks, and can be pointed elsewhere.
+    fs::rename(u.root.join("B"), u.dir.path().join("B")).unwrap();
+    u.until("gone", |m| !m.entries.contains_key("B"));
+    assert_eq!(u.favorites(), ["C", "B", "A"]);
+    let at = u.side(fav("B"));
+    u.click(at, 2);
+    assert!(u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Lost { path }) if path == "B")));
+    u.keys("escape");
+    let (inside, outside) = (u.root.join("file.txt"), u.dir.path().join("B"));
+    u.main.update(u.cx, |m, cx| m.repoint("B", &outside, cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.error.is_some()));
+    u.main.update(u.cx, |m, cx| m.repoint("B", &inside, cx));
+    u.settle();
+    assert_eq!(u.favorites(), ["C", "file.txt", "A"]);
+}
+
+#[gpui::test]
+fn renaming_tags(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.txt", "b.txt", "c.txt"]);
+    for (f, t) in [("a.txt", "rock"), ("b.txt", "rock"), ("b.txt", "岩"), ("c.txt", "岩")] {
+        u.tag(f, t);
+    }
+    u.main.update(u.cx, |m, cx| m.marked(Ok(true), cx));
+    u.settle();
+    let at = u.side(SideRow::Tag("rock".into()));
+    u.click(at, 1);
+    u.listed(&["a.txt", "b.txt"]);
+    // The filter keeps up with the name.
+    u.keys("f2");
+    u.cx.simulate_input("stone");
+    u.keys("enter");
+    u.listed(&["a.txt", "b.txt"]);
+    assert_eq!(u.tags("a.txt"), ["stone"]);
+    u.keys("f2");
+    u.cx.simulate_input("x");
+    u.keys("escape");
+    assert_eq!(u.tags("a.txt"), ["stone"]);
+    // Merged from the menu.
+    let at = u.side(SideRow::Tag("stone".into()));
+    assert_eq!(u.right_click(at), ["tag-filter", "tag-name"]);
+    u.keys("up enter");
+    u.cx.simulate_input("岩");
+    u.keys("enter");
+    u.listed(&["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.marks.all_tags().len()), 1);
+    // In between a file operation: everything is undone in order.
+    u.select(&["c.txt"]);
+    u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
+    u.keys("delete");
+    u.listed(&["a.txt", "b.txt"]);
+    u.keys("ctrl-z");
+    u.listed(&["a.txt", "b.txt", "c.txt"]);
+    u.keys("ctrl-z");
+    assert_eq!((u.tags("a.txt"), u.tags("b.txt"), u.tags("c.txt")), (vec!["stone".into()], vec!["stone".into(), "岩".into()], vec!["岩".into()]));
+    u.keys("ctrl-z");
+    assert_eq!(u.tags("a.txt"), ["rock"]);
+    u.keys("ctrl-y ctrl-y");
+    assert_eq!((u.tags("a.txt"), u.tags("b.txt")), (vec!["岩".to_string()], vec!["岩".to_string()]));
+}
+
+#[gpui::test]
+fn paths_sorting_and_chips(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/x.png", "a.png", "b.fbx"]);
+    u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Path, vec![], point(px(400.0), px(120.0)), w, cx));
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.context_ids().len()), 2);
+    u.keys("down enter");
+    assert!(u.main.read_with(u.cx, |m, _| m.prefs.full_paths && m.context.is_none()));
+    // The heading of the list sorts by it, and the other way round when clicked again.
+    let head = u.main.read_with(u.cx, |m, _| m.pane_at[0].get().origin) + point(px(40.0), px(17.0));
+    u.click(head, 1);
+    u.listed(&["D", "b.fbx", "a.png"]);
+    u.click(head, 1);
+    u.listed(&["D", "a.png", "b.fbx"]);
+    // Counted where the filters look.
+    u.main.update(u.cx, |m, cx| {
+        m.tabs.cur_mut().p.set_scope(Scope::Folder);
+        m.tabs.cur_mut().filters_open = true;
+        m.refilter(cx);
+    });
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [1, 1, 0, 0, 0]);
+    put(&u.root.join("new.hda"), "h");
+    u.until("counted", |m| m.tabs.cur().kinds == [1, 1, 1, 0, 0]);
+    u.main.update(u.cx, |m, _| m.tabs.cur_mut().p.set_scope(Scope::Project));
+    u.go("D");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [1, 2, 1, 0, 0]);
 }

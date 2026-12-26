@@ -16,6 +16,9 @@ pub struct View {
     pub p: PanePref,
     pub filter: Filter,
     pub filters_open: bool,
+    /// Files of each kind that the filters look at, and the folder and scope they were counted for.
+    pub kinds: [usize; 5],
+    pub counted: Option<(String, clio_catalog::Scope)>,
     /// What is listed. Empty while the tab is in the background.
     pub items: Vec<String>,
     pub selected: BTreeSet<String>,
@@ -30,14 +33,14 @@ pub struct View {
 impl View {
     pub fn new(p: PanePref) -> Self {
         Self {
-            id: next_id(), p, filter: Filter::default(), filters_open: false, items: vec![], selected: BTreeSet::new(), anchor: None,
+            id: next_id(), p, filter: Filter::default(), filters_open: false, kinds: [0; 5], counted: None, items: vec![], selected: BTreeSet::new(), anchor: None,
             scroll: UniformListScrollHandle::new(), slider: Rc::default(), back: vec![], forward: vec![],
         }
     }
 
     /// The list may hold files from below the folder.
     pub fn flat(&self) -> bool {
-        self.filter.active() && self.p.deep
+        self.filter.active() && self.p.scope() != clio_catalog::Scope::Folder
     }
 
     pub fn to_top(&self) {

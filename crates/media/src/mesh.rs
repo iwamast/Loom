@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow, bail};
 use glam::Vec3;
+use std::io::BufRead;
 use std::path::Path;
 
 #[repr(C)]
@@ -21,6 +22,11 @@ pub struct MeshData {
     pub vertices: u64,
     /// Positions are in metres. OBJ files do not say which unit they use.
     pub meters: bool,
+    /// Of the first UV set, one for each of `verts`. Read only on request, and empty if there is none.
+    pub uvs: Vec<[f32; 2]>,
+    /// Counted only on request.
+    pub uv_sets: u32,
+    pub materials: u32,
 }
 
 fn finish(mut verts: Vec<Vertex>, parts: usize, vertices: usize, meters: bool) -> Result<MeshData> {
@@ -41,14 +47,15 @@ fn finish(mut verts: Vec<Vertex>, parts: usize, vertices: usize, meters: bool) -
     if !(min.is_finite() && max.is_finite()) {
         bail!("non-finite positions");
     }
-    Ok(MeshData { verts, min, max, parts: parts as u32, vertices: vertices as u64, meters })
+    Ok(MeshData { verts, min, max, parts: parts as u32, vertices: vertices as u64, meters, uvs: vec![], uv_sets: 0, materials: 0 })
 }
 
-pub fn load(path: &Path) -> Result<MeshData> {
+/// `more` also reads UVs and counts materials.
+pub fn load(path: &Path, more: bool) -> Result<MeshData> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "fbx" => load_fbx(path),
-        "obj" => load_obj(path),
+        "fbx" => load_fbx(path, more),
+        "obj" => load_obj(path, more),
         _ => bail!("unsupported: {ext}"),
     }
 }
@@ -59,15 +66,33 @@ fn edges(tri: [usize; 3], n: usize) -> u32 {
     real(tri[1], tri[2]) as u32 | (real(tri[2], tri[0]) as u32) << 1 | (real(tri[0], tri[1]) as u32) << 2
 }
 
-fn load_obj(path: &Path) -> Result<MeshData> {
+/// Different names after `usemtl`. The reader below forgets materials that no .mtl file defines.
+fn obj_materials(path: &Path) -> std::io::Result<usize> {
+    let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
+    let (mut line, mut names) = (vec![], std::collections::HashSet::new());
+    while r.read_until(b'\n', &mut line)? > 0 {
+        if let Some(n) = line.trim_ascii().strip_prefix(b"usemtl ") {
+            if !names.contains(n.trim_ascii()) {
+                names.insert(n.trim_ascii().to_vec());
+            }
+        }
+        line.clear();
+    }
+    Ok(names.len())
+}
+
+fn load_obj(path: &Path, more: bool) -> Result<MeshData> {
+    let file = path.to_path_buf();
+    let count = more.then(|| std::thread::spawn(move || obj_materials(&file)));
     let opts = tobj::LoadOptions { triangulate: false, ..Default::default() };
     // Materials are ignored: a missing .mtl must not fail the mesh.
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let (models, _) = tobj::load_obj_buf(&mut r, &opts, |_| Ok(Default::default()))?;
-    let (mut verts, mut vertices) = (vec![], 0);
+    let (mut verts, mut vertices, mut uvs, mut any) = (vec![], 0, vec![], false);
     let parts = models.len();
     for m in models {
         let m = m.mesh;
+        any |= !m.texcoord_indices.is_empty();
         vertices += m.positions.len() / 3;
         let at = |v: &[f32], i: usize| v.get(i * 3..i * 3 + 3).map(|s| [s[0], s[1], s[2]]);
         // No arities means that every face is a triangle.
@@ -82,15 +107,22 @@ fn load_obj(path: &Path) -> Result<MeshData> {
                     let Some(pos) = m.indices.get(k).and_then(|&p| at(&m.positions, p as usize)) else { bail!("bad index") };
                     let nrm = m.normal_indices.get(k).and_then(|&n| at(&m.normals, n as usize)).unwrap_or_default();
                     verts.push(Vertex { pos, nrm, edges: edges(tri, n) });
+                    if more {
+                        // Faces without UVs become points outside of sight.
+                        let uv = m.texcoord_indices.get(k).map(|&i| i as usize * 2).and_then(|i| Some([*m.texcoords.get(i)?, *m.texcoords.get(i + 1)?]));
+                        uvs.push(uv.unwrap_or([f32::NAN; 2]));
+                    }
                 }
             }
             begin += n;
         }
     }
-    finish(verts, parts, vertices, false)
+    let materials = count.and_then(|c| c.join().ok()).and_then(|r| r.ok()).unwrap_or(0) as u32;
+    let uvs = if any { uvs } else { vec![] };
+    Ok(MeshData { uv_sets: any as u32, uvs, materials, ..finish(verts, parts, vertices, false)? })
 }
 
-fn load_fbx(path: &Path) -> Result<MeshData> {
+fn load_fbx(path: &Path, more: bool) -> Result<MeshData> {
     let opts = ufbx::LoadOpts {
         target_axes: ufbx::CoordinateAxes::right_handed_y_up(),
         target_unit_meters: 1.0,
@@ -104,6 +136,7 @@ fn load_fbx(path: &Path) -> Result<MeshData> {
     let mut verts = vec![];
     let mut tri = vec![];
     let (mut parts, mut vertices) = (0, 0);
+    let (mut uvs, mut uv_sets, mut materials) = (vec![], 0, std::collections::HashSet::new());
     for node in &scene.nodes {
         let Some(mesh) = &node.mesh else { continue };
         if !node.visible {
@@ -111,6 +144,8 @@ fn load_fbx(path: &Path) -> Result<MeshData> {
         }
         parts += 1;
         vertices += mesh.num_vertices;
+        uv_sets = uv_sets.max(mesh.uv_sets.len());
+        materials.extend(node.materials.iter().map(|m| m.element.element_id));
         let to_world = &node.geometry_to_world;
         let nrm_m = ufbx::matrix_for_normals(to_world);
         for &face in &mesh.faces {
@@ -126,10 +161,14 @@ fn load_fbx(path: &Path) -> Result<MeshData> {
                     [0.0; 3]
                 };
                 verts.push(Vertex { pos: [p.x as f32, p.y as f32, p.z as f32], nrm, edges: e });
+                if more {
+                    uvs.push(if mesh.vertex_uv.exists { mesh.vertex_uv[ix as usize] } else { ufbx::Vec2 { x: f64::NAN, y: f64::NAN } });
+                }
             }
         }
     }
-    finish(verts, parts, vertices, true)
+    let uvs = if uv_sets > 0 { uvs.into_iter().map(|v| [v.x as f32, v.y as f32]).collect() } else { vec![] };
+    Ok(MeshData { uvs, uv_sets: uv_sets as u32, materials: materials.len() as u32, ..finish(verts, parts, vertices, true)? })
 }
 
 #[cfg(test)]
@@ -137,16 +176,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn uvs_and_materials() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("q.obj");
+        std::fs::write(&p, "v 0 0 0\nv 1 0 0\nv 1 1 0\nvt 0 0\nvt 1 0\nvt 1 .5\nusemtl a\nf 1/1 2/2 3/3\nusemtl b\nf 1 2 3\nusemtl a\nf 3/3 2/2 1/1\n").unwrap();
+        let m = load(&p, true).unwrap();
+        assert_eq!((m.uv_sets, m.materials, m.uvs.len(), m.verts.len()), (1, 2, 9, 9));
+        assert_eq!(m.uvs[..3], [[0.0, 0.0], [1.0, 0.0], [1.0, 0.5]]);
+        std::fs::write(&p, "v 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n").unwrap();
+        let m = load(&p, true).unwrap();
+        assert_eq!((m.uv_sets, m.materials, m.uvs.len()), (0, 0, 0));
+    }
+
+    #[test]
     fn obj_quad() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("q.obj");
         std::fs::write(&p, "mtllib missing.mtl\no q\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nf 1 2 3 4\n").unwrap();
-        let m = load(&p).unwrap();
+        let m = load(&p, false).unwrap();
         assert_eq!((m.verts.len(), m.vertices, m.parts), (6, 4, 1));
+        assert!(m.uvs.is_empty());
         assert_eq!(m.verts[0].nrm, [0.0, 0.0, 1.0]);
         // The diagonal of the quad is not an edge.
         assert_eq!((m.verts[0].edges, m.verts[3].edges), (0b101, 0b011));
         std::fs::write(&p, "garbage").unwrap();
-        assert!(load(&p).is_err());
+        assert!(load(&p, true).is_err());
     }
 }

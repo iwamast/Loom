@@ -3,7 +3,7 @@ use crate::camera::{Camera, Flat};
 use anyhow::{Result, bail};
 use clio_media::mesh::{MeshData, Vertex};
 use clio_media::tex::Decoded;
-use clio_viewer::Opts;
+use clio_viewer::{Look, Opts};
 use glam::{Vec2, Vec3};
 use half::f16;
 use image::DynamicImage;
@@ -14,6 +14,9 @@ const SAMPLES: u32 = 4;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Upload step, so that the copy in transit stays small next to the content itself.
 const STEP: usize = 64 << 20;
+/// Size of the unit square of UVs in the coordinates of `Flat`, and with some room around it.
+const UV_UNIT: f32 = 2048.0;
+pub const UV_ROOM: f32 = UV_UNIT * 1.08;
 
 pub struct Gpu {
     pub instance: wgpu::Instance,
@@ -23,6 +26,8 @@ pub struct Gpu {
     pub format: wgpu::TextureFormat,
     mesh: wgpu::RenderPipeline,
     flat: wgpu::RenderPipeline,
+    uv: wgpu::RenderPipeline,
+    grid: wgpu::RenderPipeline,
     mip8: wgpu::RenderPipeline,
     mip16: wgpu::RenderPipeline,
     smooth: wgpu::Sampler,
@@ -39,6 +44,7 @@ pub struct GpuTex {
 
 pub struct GpuMesh {
     vbuf: wgpu::Buffer,
+    uvs: Option<wgpu::Buffer>,
     count: u32,
     center: Vec3,
     radius: f32,
@@ -68,6 +74,27 @@ struct FlatU {
     tiles: f32,
     mode: u32,
     texel: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct UvU {
+    at: [f32; 2],
+    view: [f32; 2],
+    zoom: f32,
+    unit: f32,
+    _pad: [f32; 2],
+}
+
+/// What a pipeline draws.
+#[derive(Clone, Copy, PartialEq)]
+enum Draws {
+    /// One triangle over everything.
+    Full,
+    /// The same, together with `Uv`.
+    Grid,
+    Mesh,
+    Uv,
 }
 
 /// Rows `ys` as RGBA8 or RGBA16F, taking every `k`th pixel both ways.
@@ -138,13 +165,13 @@ impl Gpu {
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
         let format = wgpu::TextureFormat::Bgra8Unorm;
-        let pipe = |vs, fs, format: wgpu::TextureFormat, mesh: bool| {
+        let pipe = |vs, fs, format: wgpu::TextureFormat, draws: Draws| {
+            let mesh = draws == Draws::Mesh;
             let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Uint32];
-            let layout = [Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &attrs,
-            })];
+            let slot = |size: usize, attributes| Some(wgpu::VertexBufferLayout { array_stride: size as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes });
+            let layout = [slot(size_of::<Vertex>(), &attrs[..])];
+            let uv_attrs = wgpu::vertex_attr_array![0 => Float32x2];
+            let uv_layout = [slot(size_of::<Vertex>(), &attrs[2..]), slot(8, &uv_attrs[..])];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: None,
@@ -152,7 +179,11 @@ impl Gpu {
                     module: &shader,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: if mesh { &layout } else { &[] },
+                    buffers: match draws {
+                        Draws::Mesh => &layout,
+                        Draws::Uv => &uv_layout,
+                        _ => &[],
+                    },
                 },
                 primitive: Default::default(),
                 depth_stencil: mesh.then(|| wgpu::DepthStencilState {
@@ -162,12 +193,16 @@ impl Gpu {
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
-                multisample: wgpu::MultisampleState { count: if mesh { SAMPLES } else { 1 }, ..Default::default() },
+                multisample: wgpu::MultisampleState { count: if draws == Draws::Full { 1 } else { SAMPLES }, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
-                    targets: &[Some(format.into())],
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: (draws == Draws::Uv).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -184,10 +219,12 @@ impl Gpu {
             })
         };
         Ok(Self {
-            mesh: pipe("mesh_vs", "mesh_fs", format, true),
-            flat: pipe("full_vs", "flat_fs", format, false),
-            mip8: pipe("full_vs", "mip_fs", wgpu::TextureFormat::Rgba8Unorm, false),
-            mip16: pipe("full_vs", "mip_fs", wgpu::TextureFormat::Rgba16Float, false),
+            mesh: pipe("mesh_vs", "mesh_fs", format, Draws::Mesh),
+            uv: pipe("uv_vs", "uv_fs", format, Draws::Uv),
+            grid: pipe("full_vs", "grid_fs", format, Draws::Grid),
+            flat: pipe("full_vs", "flat_fs", format, Draws::Full),
+            mip8: pipe("full_vs", "mip_fs", wgpu::TextureFormat::Rgba8Unorm, Draws::Full),
+            mip16: pipe("full_vs", "mip_fs", wgpu::TextureFormat::Rgba16Float, Draws::Full),
             smooth: sampler(wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear),
             sharp: sampler(wgpu::FilterMode::Nearest, wgpu::MipmapFilterMode::Nearest),
             instance,
@@ -279,25 +316,27 @@ impl Gpu {
 
     pub fn upload_mesh(&self, m: &MeshData) -> Result<GpuMesh> {
         let bytes: &[u8] = bytemuck::cast_slice(&m.verts);
+        let uvs: &[u8] = bytemuck::cast_slice(&m.uvs);
         if bytes.len() as u64 > self.device.limits().max_buffer_size {
             bail!("三角形が多すぎます ({})", m.verts.len() / 3);
         }
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let vbuf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: bytes.len() as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        for (i, c) in bytes.chunks(STEP).enumerate() {
-            self.queue.write_buffer(&vbuf, (i * STEP) as u64, c);
-            self.settle();
-        }
+        let upload = |bytes: &[u8]| {
+            let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+            let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes.len() as u64, usage, mapped_at_creation: false });
+            for (i, c) in bytes.chunks(STEP).enumerate() {
+                self.queue.write_buffer(&buf, (i * STEP) as u64, c);
+                self.settle();
+            }
+            buf
+        };
+        let vbuf = upload(bytes);
+        let uvs = (!uvs.is_empty()).then(|| upload(uvs));
         if let Some(e) = pollster::block_on(scope.pop()) {
             bail!("GPU のメモリが足りません: {e}");
         }
         let radius = ((m.max - m.min).length() * 0.5).max(1e-6);
-        Ok(GpuMesh { vbuf, count: m.verts.len() as u32, center: (m.min + m.max) * 0.5, radius })
+        Ok(GpuMesh { vbuf, uvs, count: m.verts.len() as u32, center: (m.min + m.max) * 0.5, radius })
     }
 
     fn uniform(&self, bytes: &[u8]) -> wgpu::Buffer {
@@ -307,7 +346,7 @@ impl Gpu {
 
     /// `view` must have the format `self.format`.
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, view: &wgpu::TextureView, size: (u32, u32), targets: &mut Option<Targets>, content: Option<&Content>, cam: Camera, flat: Flat, o: Opts) {
+    pub fn draw(&self, view: &wgpu::TextureView, size: (u32, u32), targets: &mut Option<Targets>, content: Option<&Content>, cam: Camera, flat: Flat, uv: Flat, o: Opts) {
         let mut enc = self.device.create_command_encoder(&Default::default());
         match content {
             None => drop(begin(&mut enc, view, None, None)),
@@ -347,11 +386,36 @@ impl Gpu {
                     *targets = Some(Targets { size, msaa: make(self.format), depth: make(DEPTH) });
                 }
                 let t = targets.as_ref().unwrap();
+                if o.look == Look::Uv {
+                    let screen = Vec2::new(size.0 as f32, size.1 as f32);
+                    let u = UvU { at: uv.at.into(), view: screen.into(), zoom: uv.scale(Vec2::splat(UV_ROOM), screen), unit: UV_UNIT, _pad: [0.0; 2] };
+                    let ubuf = self.uniform(bytemuck::bytes_of(&u));
+                    let bind = |p: &wgpu::RenderPipeline| self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &p.get_bind_group_layout(0),
+                        entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
+                    });
+                    let (grid, lines) = (bind(&self.grid), bind(&self.uv));
+                    let mut pass = begin(&mut enc, &t.msaa, Some(view), None);
+                    pass.set_pipeline(&self.grid);
+                    pass.set_bind_group(0, &grid, &[]);
+                    pass.draw(0..3, 0..1);
+                    if let Some(b) = &m.uvs {
+                        pass.set_pipeline(&self.uv);
+                        pass.set_bind_group(0, &lines, &[]);
+                        pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                        pass.set_vertex_buffer(1, b.slice(..));
+                        pass.draw(0..m.count, 0..1);
+                    }
+                    drop(pass);
+                    self.queue.submit([enc.finish()]);
+                    return;
+                }
                 let (mvp, eye) = cam.matrix(m.center, m.radius, size);
                 let mut u = [0f32; 24];
                 u[..16].copy_from_slice(&mvp.to_cols_array());
                 u[16..19].copy_from_slice(&eye.to_array());
-                u[20] = o.wire as u32 as f32;
+                u[20] = (o.look == Look::Wire) as u32 as f32;
                 let ubuf = self.uniform(bytemuck::cast_slice(&u));
                 let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
@@ -401,7 +465,7 @@ mod tests {
     fn shot(g: &Gpu, c: &Content, flat: Flat, o: Opts) -> Vec<[u8; 4]> {
         let (w, h) = (64u32, 64u32); // 64 * 4 = 256: no row padding
         let t = g.texture((w, h), g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-        g.draw(&t.create_view(&Default::default()), (w, h), &mut None, Some(c), Camera::default(), flat, o);
+        g.draw(&t.create_view(&Default::default()), (w, h), &mut None, Some(c), Camera::default(), flat, Flat::default(), o);
         let buf = g.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (w * h * 4) as u64,
@@ -464,12 +528,34 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("q.obj");
         std::fs::write(&p, "v -1 0 -1\nv -1 0 1\nv 1 0 1\nv 1 0 -1\nf 1 2 3 4\n").unwrap();
-        let c = Content::Mesh(g.upload_mesh(&clio_media::mesh::load(&p).unwrap()).unwrap());
+        let c = Content::Mesh(g.upload_mesh(&clio_media::mesh::load(&p, true).unwrap()).unwrap());
         let plain = shot(&g, &c, Flat::default(), Opts::default());
-        let wire = shot(&g, &c, Flat::default(), Opts { wire: true, ..Default::default() });
+        let wire = shot(&g, &c, Flat::default(), Opts { look: Look::Wire, ..Default::default() });
         let changed = plain.iter().zip(&wire).filter(|(a, b)| a[0].abs_diff(b[0]) > 20).count();
         assert!(changed > 40, "{changed}");
         // The centre lies on the hidden diagonal.
         near(wire[32 * 64 + 32], [plain[32 * 64 + 32][0], plain[32 * 64 + 32][1], plain[32 * 64 + 32][2]]);
+    }
+
+    #[test]
+    fn uvs_are_laid_out_flat() {
+        let g = Gpu::new().unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("q.obj");
+        // The left half of the square, and its upper right quarter mirrored.
+        let v = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n";
+        std::fs::write(&p, format!("{v}vt 0 0\nvt .5 0\nvt .5 1\nvt 0 1\nvt .5 .5\nvt 1 .5\nvt 1 1\nf 1/1 2/2 3/3 4/4\nf 1/5 4/3 3/7 2/6\n")).unwrap();
+        let c = Content::Mesh(g.upload_mesh(&clio_media::mesh::load(&p, true).unwrap()).unwrap());
+        let o = Opts { look: Look::Uv, ..Default::default() };
+        let s = shot(&g, &c, Flat::default(), o);
+        let at = |x: usize, y: usize| s[y * 64 + x];
+        let (left, mirrored, empty) = (at(14, 40), at(50, 14), at(50, 50));
+        assert!(left[2] > empty[2] + 15 && left[2] > left[0] + 10, "{left:?} {empty:?}"); // blue
+        assert!(mirrored[0] > empty[0] + 15 && mirrored[0] > mirrored[2] + 10, "{mirrored:?}"); // orange
+        assert!(at(0, 0)[0] < empty[0]); // outside of the square
+        // Without UVs there is only the grid.
+        std::fs::write(&p, format!("{v}f 1 2 3 4\n")).unwrap();
+        let c = Content::Mesh(g.upload_mesh(&clio_media::mesh::load(&p, true).unwrap()).unwrap());
+        assert_eq!(shot(&g, &c, Flat::default(), o)[40 * 64 + 14], empty);
     }
 }

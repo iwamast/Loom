@@ -20,6 +20,13 @@ pub struct Theme {
     pub hover: u32,
     pub thumb: u32,
     pub preview: u32,
+    /// Panels over the window, their border, and what is picked, pressed or written like a key in them.
+    pub popup: u32,
+    pub popup_edge: u32,
+    pub picked: u32,
+    pub key: u32,
+    pub pill: u32,
+    pub pill_edge: u32,
     // text
     pub text: u32,
     pub item: u32,
@@ -70,6 +77,7 @@ impl Theme {
             window: 0x0f0f0f, title: 0x151515, edge: 0x0a0a0a, side: 0x1a1a1a, center: 0x141414,
             pane: 0x1e1e1e, pane_edge: 0x2a2a2a, band: 0x242424, field: 0x161616,
             raised: 0x2a2a2a, raised_edge: 0x383838, hover: 0x383838, thumb: 0x2e2e2e, preview: 0x232323,
+            popup: 0x262626, popup_edge: 0x4a4a4a, picked: 0x3f3f3f, key: 0x333333, pill: 0x303030, pill_edge: 0x484848,
             text: 0xd0d0d0, item: 0xe0e0e0, strong: 0xececec, dim: 0x9a9a9a, faint: 0x909090, heading: 0xc2b291,
             accent: 0x5f7ea3, on_accent: 0x0b0b0b, selected: 0x2d3f55, focus: 0x8ab4f0, warn: 0xe0b050,
             mesh: 0x5f97a8, texture: 0xa86c66, hda: 0xb08a5c, sbsar: 0x8b7ca8, other: 0x4a4a4a,

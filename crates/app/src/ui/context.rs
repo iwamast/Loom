@@ -1,6 +1,7 @@
 //! The context menu: what it shows for what was clicked, and what its commands do.
 use super::dialog::Dialog;
 use super::frame::text;
+use super::sidebar::SideRow;
 use super::*;
 use crate::menu::{LINE, shown};
 use clio_files::archive::is_archive;
@@ -12,6 +13,10 @@ pub(super) enum On {
     Blank,
     Tree,
     Favorite,
+    /// The path of a pane.
+    Path,
+    /// A tag in the side bar.
+    Tag,
 }
 
 struct Row {
@@ -19,8 +24,10 @@ struct Row {
     id: String,
     name: String,
     key: &'static str,
-    /// Why it cannot be used now.
+    /// It cannot be used now.
     off: bool,
+    /// Switched on or off; none for commands.
+    tick: Option<bool>,
 }
 
 pub(super) struct ContextMenu {
@@ -39,8 +46,23 @@ impl Main {
         }
         self.close_quick(cx);
         self.finish_rename(false, cx);
+        self.close_finder(cx);
         self.menu = Menu::None;
         window.focus(&self.focus, cx);
+        let fixed = |id: &str, name: String, key, tick| Row { id: id.into(), name, key, off: false, tick };
+        let rows = match on {
+            On::Path => vec![fixed("full-paths", "絶対パスを表示".into(), "", Some(self.prefs.full_paths)), fixed("copy-path", "パスをコピー".into(), "", Some(false))],
+            On::Tag => {
+                let lit = self.tabs.cur().filter.tags.contains(&rels[0]);
+                vec![fixed("tag-filter", "このタグで絞り込む".into(), "", Some(lit)), fixed("tag-name", "名前を変更・統合…".into(), "F2", Some(false))]
+            }
+            _ => vec![],
+        };
+        if !rows.is_empty() {
+            let folder = self.tabs.cur().p.folder.clone();
+            self.context = Some(ContextMenu { at, on, rels, folder, rows, hot: None });
+            return cx.notify();
+        }
         let folder = match on {
             On::Tree => rels[0].clone(),
             _ => self.tabs.cur().p.folder.clone(),
@@ -60,9 +82,9 @@ impl Main {
         ids.push("edit".into());
         let rows = ids.into_iter().map(|id| {
             let (mut name, key) = match id.as_str() {
-                "label" => ("お気に入りの表示名を変更".into(), ""),
+                "label" => ("お気に入りの表示名を変更".into(), "F2"),
                 "edit" => ("メニューを編集…".into(), ""),
-                "favorite" if on == On::Favorite => ("お気に入りから外す".into(), ""),
+                "favorite" if on == On::Favorite => ("お気に入りから外す".into(), "Delete"),
                 _ => self.menu_set.label(&id),
             };
             let mut off = false;
@@ -79,7 +101,7 @@ impl Main {
                     }
                 }
             }
-            Row { id, name, key, off }
+            Row { id, name, key, off, tick: None }
         }).collect();
         self.context = Some(ContextMenu { at, on, rels, folder, rows, hot: None });
         cx.notify();
@@ -181,7 +203,7 @@ impl Main {
             "quick" => self.open_quick(false, cx),
             "cut" | "copy" => self.copy_files(&c.rels, id == "cut", cx),
             "paste" => self.paste(if c.on == On::Blank { &c.folder } else { &one }, cx),
-            "copy-path" => self.copy_paths(if c.on == On::Blank { &[] } else { &c.rels }, cx),
+            "copy-path" => self.copy_paths(if matches!(c.on, On::Blank | On::Path) { &[] } else { &c.rels }, cx),
             "rename" => self.start_rename(if c.on == On::Tree { files::TREE } else { self.tabs.cur().id }, one, window, cx),
             "delete" => self.delete(&c.rels, cx),
             "new-folder" => self.new_folder(&c.folder, cx),
@@ -189,9 +211,12 @@ impl Main {
             "unpack" | "unpack-here" => self.unpack(&c.rels, id == "unpack-here", cx),
             "favorite" if c.on == On::Favorite => self.unfavorite(&one, cx),
             "favorite" => self.toggle_favorite_of(&c.rels, cx),
-            "label" => {
-                self.favorite = Some(one);
-                self.start_naming(window, cx);
+            "label" => self.start_naming(SideRow::Favorite(one), window, cx),
+            "tag-name" => self.start_naming(SideRow::Tag(one), window, cx),
+            "tag-filter" => self.toggle_tag_filter(&one, cx),
+            "full-paths" => {
+                self.prefs.full_paths = !self.prefs.full_paths;
+                cx.notify();
             }
             "reveal" => {
                 if let Some(o) = &self.open {
@@ -230,11 +255,12 @@ impl Main {
                 .when(r.off, |d| d.opacity(0.6))
                 .when(!r.off, |d| d.cursor_pointer().hover(|x| x.bg(rgb(t.hover))).on_click(cx.listener(move |m, _, w, cx| m.choose(i, w, cx))))
                 .when(c.hot == Some(i), |d| d.bg(rgb(t.hover)))
+                .when_some(r.tick, |d, on| d.gap(s(8.0)).child(div().w(s(14.0)).flex_none().child(if on { "✓" } else { "" })))
                 .child(text(r.name.clone()).flex_1().min_w_0())
                 .child(div().flex_none().text_size(s(t.size_small)).text_color(rgb(t.faint)).child(r.key))
                 .into_any_element()
         });
-        let list = div().id("context-menu").occlude().w(s(310.0)).max_h(s(600.0)).overflow_y_scroll().py(s(4.0)).bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge)).rounded(s(t.r_band)).shadow_lg()
+        let list = div().id("context-menu").occlude().w(s(if matches!(c.on, On::Path | On::Tag) { 210.0 } else { 310.0 })).max_h(s(600.0)).overflow_y_scroll().py(s(4.0)).bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge)).rounded(s(t.r_band)).shadow_lg()
             .on_mouse_down_out(cx.listener(|m, _, _, cx| {
                 m.context = None;
                 cx.notify();

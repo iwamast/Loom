@@ -34,6 +34,10 @@ impl Favorite {
     pub fn label(&self) -> &str {
         self.name.as_deref().unwrap_or(self.path.rsplit('/').next().unwrap())
     }
+
+    pub fn is_file(&self) -> bool {
+        self.print.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -73,6 +77,21 @@ pub enum Done {
     Moved(String, String),
     Binned(String, PathBuf),
     Restored(PathBuf, String),
+}
+
+/// What renaming a tag changed, to take it back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Retag {
+    pub from: String,
+    pub to: String,
+    /// The files that had it, and whether they had the new one as well.
+    had: Vec<(String, bool)>,
+}
+
+impl Retag {
+    pub fn files(&self) -> usize {
+        self.had.len()
+    }
 }
 
 /// The marks of a file or of everything in a folder; paths start behind its own.
@@ -228,6 +247,74 @@ impl Marks {
 
     pub fn remove_tag(&mut self, from: &[Entry], tag: &str) -> Result<bool> {
         self.edit(|d| from.iter().fold(false, |c, e| d.items.get_mut(&e.rel).is_some_and(|i| i.tags.remove(tag)) || c))
+    }
+
+    /// Gives every file with `from` the tag `to` instead, which may exist already.
+    pub fn rename_tag(&mut self, from: &str, to: &str) -> Result<Option<Retag>> {
+        let to = to.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut r = None;
+        let all = &mut r;
+        self.edit(|d| {
+            // As when adding: the spelling that is there wins.
+            let same = d.items.values().flat_map(|i| &i.tags).find(|t| *t != from && t.to_lowercase() == to.to_lowercase()).cloned();
+            let to = same.unwrap_or(to);
+            if to.is_empty() || to == from {
+                return false;
+            }
+            let mut had = vec![];
+            for (rel, i) in &mut d.items {
+                if i.tags.remove(from) {
+                    had.push((rel.clone(), !i.tags.insert(to.clone())));
+                }
+            }
+            let any = !had.is_empty();
+            *all = any.then(|| Retag { from: from.into(), to, had });
+            any
+        })?;
+        Ok(r)
+    }
+
+    /// Returns how many files could not be found again.
+    pub fn undo_rename_tag(&mut self, r: &Retag) -> Result<usize> {
+        let mut lost = 0;
+        self.edit(|d| {
+            for (rel, both) in &r.had {
+                match d.items.get_mut(rel).filter(|i| i.tags.contains(&r.to)) {
+                    Some(i) => {
+                        i.tags.insert(r.from.clone());
+                        if !both {
+                            i.tags.remove(&r.to);
+                        }
+                    }
+                    None => lost += 1,
+                }
+            }
+            lost < r.had.len()
+        })?;
+        Ok(lost)
+    }
+
+    /// Puts a favourite before the one that is now at place `to`, or last.
+    pub fn move_favorite(&mut self, path: &str, to: usize) -> Result<bool> {
+        self.edit(|d| {
+            let Some(i) = d.favorites.iter().position(|f| f.path == path) else { return false };
+            let to = if to > i { to - 1 } else { to }.min(d.favorites.len() - 1);
+            let f = d.favorites.remove(i);
+            d.favorites.insert(to, f);
+            to != i
+        })
+    }
+
+    /// Points a favourite at another file or folder. It keeps its place and the name given to it.
+    pub fn repoint_favorite(&mut self, path: &str, to: &Entry) -> Result<bool> {
+        if self.is_favorite(&to.rel) {
+            bail!("「{}」はすでにお気に入りにあります", to.name());
+        }
+        self.edit(|d| {
+            let Some(f) = d.favorites.iter_mut().find(|f| f.path == path) else { return false };
+            (f.path, f.print) = (to.rel.clone(), print(to));
+            true
+        })
     }
 
     pub fn set_favorite(&mut self, of: &[Entry], on: bool) -> Result<bool> {
@@ -605,5 +692,48 @@ mod tests {
         other.add_tag(&t.e(&["Tex/b.png"]), "two").unwrap();
         t.m = Marks::load(&t.p).0;
         assert_eq!((t.tags("Tex/a.png"), t.tags("Tex/b.png")), (vec!["one"], vec!["two"]));
+    }
+
+    #[test]
+    fn tags_are_renamed_merged_and_taken_back() {
+        let mut t = setup();
+        let e = |r: &str| Entry { rel: r.into(), kind: Kind::Other, size: 1, mtime: 1, key: 0, thumb: crate::ThumbState::None, meta: Default::default() };
+        t.m.add_tag(&[e("a"), e("b")], "rock").unwrap();
+        t.m.add_tag(&[e("b"), e("c")], "岩").unwrap();
+        let tags = |m: &Marks| ["a", "b", "c"].map(|r| m.tags(r).collect::<Vec<_>>().join("+"));
+        let before = tags(&t.m);
+        assert_eq!(t.m.rename_tag("rock", "  ").unwrap(), None);
+        assert_eq!(t.m.rename_tag("rock", "rock").unwrap(), None);
+        assert_eq!(t.m.rename_tag("none", "x").unwrap(), None);
+        // Only the spelling.
+        let r = t.m.rename_tag("rock", "Rock").unwrap().unwrap();
+        assert_eq!((r.files(), tags(&t.m)), (2, ["Rock".into(), "Rock+岩".into(), "岩".into()]));
+        assert_eq!(t.m.undo_rename_tag(&r).unwrap(), 0);
+        assert_eq!(tags(&t.m), before);
+        // Into one that exists: what had both keeps both when it is taken back.
+        let r = t.m.rename_tag("rock", " 岩 ").unwrap().unwrap();
+        assert_eq!(tags(&t.m), ["岩", "岩", "岩"]);
+        assert_eq!(t.m.all_tags().len(), 1);
+        let (mut again, _) = Marks::load(&t.p);
+        assert_eq!(tags(&again), ["岩", "岩", "岩"]);
+        again.remove_tag(&[e("a")], "岩").unwrap();
+        assert_eq!(again.undo_rename_tag(&r).unwrap(), 1);
+        assert_eq!(tags(&again), ["", "rock+岩", "岩"]);
+    }
+
+    #[test]
+    fn favourites_are_ordered_and_repointed() {
+        let mut t = setup();
+        let e = |r: &str| Entry { rel: r.into(), kind: Kind::Dir, size: 0, mtime: 1, key: 0, thumb: crate::ThumbState::None, meta: Default::default() };
+        t.m.set_favorite(&[e("a"), e("b"), e("c")], true).unwrap();
+        let order = |m: &Marks| m.favorites().iter().map(|f| f.path.clone()).collect::<Vec<_>>().concat();
+        for (path, to, want) in [("a", 2, "bac"), ("a", 9, "bca"), ("a", 0, "abc"), ("b", 1, "abc"), ("b", 2, "abc"), ("c", 1, "acb"), ("x", 0, "acb")] {
+            t.m.move_favorite(path, to).unwrap();
+            assert_eq!(order(&t.m), want, "{path} {to}");
+        }
+        t.m.rename_favorite("c", "名").unwrap();
+        assert!(t.m.repoint_favorite("c", &e("b")).is_err());
+        assert!(t.m.repoint_favorite("c", &e("d/n")).unwrap());
+        assert_eq!((order(&t.m).as_str(), t.m.favorites()[1].label()), ("ad/nb", "名"));
     }
 }

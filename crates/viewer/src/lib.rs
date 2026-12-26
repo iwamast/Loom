@@ -8,6 +8,17 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 
+/// How a mesh is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Look {
+    #[default]
+    Lit,
+    /// Lit, with the edges of the polygons on top.
+    Wire,
+    /// Laid out flat by its first UV set.
+    Uv,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Opts {
     /// 0: colour, 1-4: a single channel (R, G, B, A) as grey.
@@ -16,12 +27,12 @@ pub struct Opts {
     pub ev: f32,
     /// Repetitions per axis.
     pub tiles: u8,
-    pub wire: bool,
+    pub look: Look,
 }
 
 impl Default for Opts {
     fn default() -> Self {
-        Self { channel: 0, ev: 0.0, tiles: 1, wire: false }
+        Self { channel: 0, ev: 0.0, tiles: 1, look: Look::Lit }
     }
 }
 
@@ -49,6 +60,8 @@ pub struct Info {
     pub triangles: u64,
     pub vertices: u64,
     pub parts: u32,
+    pub materials: u32,
+    pub uv_sets: u32,
     pub size: Option<[f32; 3]>,
     pub meters: bool,
 }

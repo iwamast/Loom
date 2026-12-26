@@ -6,7 +6,7 @@ mod camera;
 mod gpu;
 
 use camera::{Camera, Flat};
-use clio_viewer::{Cmd, Event, Info, Opts};
+use clio_viewer::{Cmd, Event, Info, Look, Opts};
 use glam::Vec2;
 use gpu::{Content, Gpu};
 use raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
@@ -32,6 +32,8 @@ struct Shown {
 struct State {
     cam: Camera,
     flat: Flat,
+    /// The same for UVs.
+    uv: Flat,
     opts: Opts,
     size: (u32, u32),
     shown: Option<Arc<Shown>>,
@@ -42,6 +44,15 @@ struct State {
 }
 
 impl State {
+    /// What dragging and the wheel move if it is flat, with its size and that of the window.
+    fn plane(&mut self) -> Option<(&mut Flat, Vec2, Vec2)> {
+        if let Some((i, v)) = self.image() {
+            return Some((&mut self.flat, i, v));
+        }
+        let v = Vec2::new(self.size.0 as f32, self.size.1 as f32);
+        (self.opts.look == Look::Uv && self.shown.is_some()).then_some((&mut self.uv, Vec2::splat(gpu::UV_ROOM), v))
+    }
+
     /// Size of the whole (possibly tiled) image and of the window, if a texture is shown.
     fn image(&self) -> Option<(Vec2, Vec2)> {
         let Content::Tex(t) = &self.shown.as_ref()?.content else { return None };
@@ -93,7 +104,7 @@ fn command(c: Cmd) {
             }
             s.opts = o;
         }),
-        Cmd::Fit => change(|s| (s.cam, s.flat) = Default::default()),
+        Cmd::Fit => change(|s| (s.cam, s.flat, s.uv) = Default::default()),
         Cmd::ActualSize => change(|s| s.flat.zoom = Some(1.0)),
         Cmd::Close => change(|s| {
             s.latest = u64::MAX;
@@ -107,11 +118,13 @@ fn load(path: &Path) -> anyhow::Result<(Info, Content)> {
     // Asked for after decoding: the drawing thread starts the GPU at the same time.
     let ready = || gpu().map_err(anyhow::Error::msg);
     if clio_media::is_mesh(path) {
-        let m = clio_media::mesh::load(path)?;
+        let m = clio_media::mesh::load(path, true)?;
         let info = Info {
             triangles: m.verts.len() as u64 / 3,
             vertices: m.vertices,
             parts: m.parts,
+            materials: m.materials,
+            uv_sets: m.uv_sets,
             size: Some((m.max - m.min).into()),
             meters: m.meters,
             ..Default::default()
@@ -144,7 +157,7 @@ fn load_loop() {
                 if s.latest == seq {
                     s.shown = Some(Arc::new(Shown { seq, info, content }));
                     if !keep {
-                        (s.cam, s.flat) = Default::default();
+                        (s.cam, s.flat, s.uv) = Default::default();
                     }
                 }
             }),
@@ -169,14 +182,14 @@ fn draw_loop(hwnd: isize) {
     let (mut configured, mut targets) = ((0, 0), None);
     let (mut told, mut told_zoom, mut empty) = (0, 0.0, false);
     loop {
-        let (cam, flat, opts, size, shown, zoom) = {
+        let (cam, flat, uv, opts, size, shown, zoom) = {
             let mut s = S.state.lock().unwrap();
             while !s.dirty {
                 s = S.draw.wait(s).unwrap();
             }
             s.dirty = false;
             let zoom = s.image().map(|(i, v)| s.flat.scale(i, v));
-            (s.cam, s.flat, s.opts, s.size, s.shown.clone(), zoom)
+            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom)
         };
         if size.0 == 0 || size.1 == 0 {
             continue;
@@ -193,7 +206,7 @@ fn draw_loop(hwnd: isize) {
         match surface.get_current_texture() {
             C::Success(t) | C::Suboptimal(t) => {
                 let view = t.texture.create_view(&Default::default());
-                g.draw(&view, size, &mut targets, shown.as_ref().map(|s| &s.content), cam, flat, opts);
+                g.draw(&view, size, &mut targets, shown.as_ref().map(|s| &s.content), cam, flat, uv, opts);
                 g.queue.present(t);
                 let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
             }
@@ -262,8 +275,8 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     *d = Some((button, x, y));
                     drop(d);
                     let (dx, dy) = ((x - x0) as f32, (y - y0) as f32);
-                    change(|s| match s.image() {
-                        Some((i, v)) => s.flat.pan(Vec2::new(dx, dy), i, v),
+                    change(|s| match s.plane() {
+                        Some((f, i, v)) => f.pan(Vec2::new(dx, dy), i, v),
                         None if button == WM_MBUTTONDOWN => s.cam.pan(dx, dy, s.size),
                         None => s.cam.rotate(dx, dy),
                     });
@@ -274,8 +287,8 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 let (x, y) = xy(lp);
                 let mut p = POINT { x, y };
                 let _ = ScreenToClient(h, &mut p);
-                change(|s| match s.image() {
-                    Some((i, v)) => s.flat.zoom_at(f, Vec2::new(p.x as f32, p.y as f32), i, v),
+                change(|s| match s.plane() {
+                    Some((p2, i, v)) => p2.zoom_at(f, Vec2::new(p.x as f32, p.y as f32), i, v),
                     None => s.cam.zoom = (s.cam.zoom * f).clamp(0.2, 50.0),
                 });
             }

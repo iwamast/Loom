@@ -55,7 +55,7 @@ fn save(out: &Path, rgb: &[u8], w: u32, h: u32) -> anyhow::Result<()> {
 fn process(r: &Request, gpu: &Mutex<Option<Arc<render::Gpu>>>) -> anyhow::Result<Reply> {
     let mut reply = Reply { id: r.id, ..Default::default() };
     if is_mesh(&r.path) {
-        let m = mesh::load(&r.path)?;
+        let m = mesh::load(&r.path, false)?;
         let gpu = {
             // Created on first use: most batches are textures only.
             let mut g = gpu.lock().unwrap();

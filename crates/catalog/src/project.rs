@@ -44,6 +44,15 @@ pub enum SortKey {
     Type,
 }
 
+/// Where a pane's search and filters look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Folder,
+    /// The folder and everything in it.
+    Below,
+    Project,
+}
+
 /// What one pane shows, and how.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -56,6 +65,25 @@ pub struct PanePref {
     pub descending: bool,
     /// Searches also look into sub-folders.
     pub deep: bool,
+    /// Searches look through the whole project, whatever `deep` says.
+    pub whole: bool,
+}
+
+impl PanePref {
+    pub fn scope(&self) -> Scope {
+        match (self.whole, self.deep) {
+            (true, _) => Scope::Project,
+            (_, true) => Scope::Below,
+            _ => Scope::Folder,
+        }
+    }
+
+    pub fn set_scope(&mut self, s: Scope) {
+        self.whole = s == Scope::Project;
+        if s != Scope::Project {
+            self.deep = s == Scope::Below;
+        }
+    }
 }
 
 impl Default for PanePref {
@@ -67,6 +95,7 @@ impl Default for PanePref {
             sort: SortKey::Name,
             descending: false,
             deep: true,
+            whole: false,
         }
     }
 }

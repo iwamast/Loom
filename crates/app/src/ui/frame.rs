@@ -7,6 +7,8 @@ pub(super) const DETAILS: Range<f32> = 240.0..520.0;
 const STRIP: f32 = 30.0;
 const TITLE_H: f32 = 40.0;
 const STATUS_H: f32 = 22.0;
+/// The search keys are written in the status bar of windows at least this wide.
+const KEYS_FROM: f32 = 1200.0;
 /// Smallest width and height of one of two panes.
 const HALF: (f32, f32) = (220.0, 160.0);
 /// Space around and between the panels.
@@ -24,6 +26,8 @@ pub(super) enum Drag {
     Ratio,
     /// The current tab.
     Tab,
+    /// The selected favourite.
+    Favorite,
 }
 
 struct Tip(SharedString);
@@ -207,6 +211,7 @@ impl Main {
                 let want = (at - MARGIN / 2.0) / (len - MARGIN);
                 t.ratio = halves(len, want, min)[0] / (len - MARGIN);
             }
+            Some(Drag::Favorite) => return self.drag_favorite(e.position.y, cx),
             None => return,
         }
         cx.notify();
@@ -302,7 +307,7 @@ impl Main {
         }, cx)
     }
 
-    fn status_bar(&self) -> Div {
+    fn status_bar(&self, window: &Window) -> Div {
         let t = th();
         let left = self.open.as_ref().map_or(String::new(), |o| {
             format!("{}　·　プロジェクト全体 {} アセット", o.project.display_path(&self.tabs.cur().p.folder, self.prefs.full_paths), listing::thousands(self.assets as u64))
@@ -314,6 +319,10 @@ impl Main {
         let (message, color) = match (&self.error, &self.note) {
             (Some(e), _) => (e.clone(), t.warn),
             (None, Some(n)) => (n.clone(), t.text),
+            // Not where it would squeeze the rest.
+            _ if self.open.is_some() && f32::from(window.viewport_size().width) / t.scale >= KEYS_FROM => {
+                ("Ctrl+F このフォルダを検索　·　Ctrl+Shift+F サブフォルダも検索　·　Ctrl+K ライブラリ全体".into(), t.faint)
+            }
             _ => (String::new(), t.faint),
         };
         div()
@@ -327,7 +336,7 @@ impl Main {
             .text_color(rgb(t.faint))
             .text_size(s(t.size_small))
             .child(text(left).min_w_0())
-            .child(text(message).flex_1().min_w_0().text_center().text_color(rgb(color)))
+            .child(text(message).flex_1().flex_shrink_0().min_w_0().text_center().text_color(rgb(color)))
             .children(right.map(|r| div().flex_none().child(r)))
     }
 }
@@ -420,7 +429,7 @@ impl Render for Main {
                     .child(gap)
                     .child(details),
             )
-            .child(self.status_bar())
+            .child(self.status_bar(window))
             .child(ask)
             // Below the title bar, so that the window can still be moved.
             .children(quick.map(|q| div().absolute().top(s(TITLE_H)).left_0().right_0().bottom_0().child(q)))

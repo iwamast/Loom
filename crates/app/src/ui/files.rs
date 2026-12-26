@@ -1,5 +1,6 @@
 //! File operations: starting them, watching them run, taking them back, renaming in place, cut and paste.
 use super::dialog::Dialog;
+use super::sidebar::SideRow;
 use super::*;
 use clio_catalog::Done;
 use clio_files::{Answer, Choice, Clash, Host, Outcome, Step, archive};
@@ -125,9 +126,14 @@ pub(super) struct Job {
     cut: Option<u32>,
 }
 
+enum Act {
+    Files(Vec<Step>),
+    Tag(clio_catalog::Retag),
+}
+
 struct Undo {
     title: String,
-    steps: Vec<Step>,
+    act: Act,
     /// Failed once already: the next failure drops it, so that it does not block what came before.
     tried: bool,
 }
@@ -245,7 +251,7 @@ impl Main {
             What::Redo => "やり直し: ".into(),
         };
         let some = !o.steps.is_empty();
-        let entry = |steps, tried| Undo { title: j.title.clone(), steps, tried };
+        let entry = |steps, tried| Undo { title: j.title.clone(), act: Act::Files(steps), tried };
         let f = &mut self.files;
         if some {
             match j.what {
@@ -353,7 +359,64 @@ impl Main {
             self.note = Some(if redo { "やり直せる操作はありません" } else { "元に戻せる操作はありません" }.into());
             return cx.notify();
         };
-        self.start(&u.title, if redo { What::Redo } else { What::Undo }, cx, move |h, _| clio_files::undo(&u.steps, h)).tried = u.tried;
+        match u.act {
+            Act::Files(steps) => self.start(&u.title, if redo { What::Redo } else { What::Undo }, cx, move |h, _| clio_files::undo(&steps, h)).tried = u.tried,
+            Act::Tag(r) if redo => self.retag(&r.from, &r.to, true, cx),
+            Act::Tag(r) => self.untag(u.title, r, cx),
+        }
+    }
+
+    /// Renames a tag everywhere, or merges it into another one.
+    pub(super) fn retag(&mut self, from: &str, to: &str, again: bool, cx: &mut Context<Self>) {
+        let there = self.marks.all_tags().iter().any(|t| t != from && t.to_lowercase() == to.trim().to_lowercase());
+        let r = match self.marks.rename_tag(from, to) {
+            Ok(Some(r)) => r,
+            r => return self.marked(r.map(|_| false), cx),
+        };
+        let title = if there { format!("タグ「{from}」を「{}」に統合", r.to) } else { format!("タグ「{from}」を「{}」に変更", r.to) };
+        self.note = Some(format!("{title}しました（{} 個のファイル）。Ctrl+Z で元に戻せます", listing::thousands(r.files() as u64)));
+        self.tag_became(from, &r.to.clone());
+        self.files.undo.push(Undo { title, act: Act::Tag(r), tried: false });
+        if self.files.undo.len() > UNDOS {
+            self.files.undo.remove(0);
+        }
+        if !again {
+            self.files.redo.clear();
+        }
+        self.marked(Ok(true), cx);
+    }
+
+    fn untag(&mut self, title: String, r: clio_catalog::Retag, cx: &mut Context<Self>) {
+        match self.marks.undo_rename_tag(&r) {
+            Ok(lost) => {
+                self.note = Some(match lost {
+                    0 => format!("元に戻す: {title}が終わりました"),
+                    n => format!("元に戻す: {title}（{n} 個のファイルは見つからず、戻せませんでした）"),
+                });
+                // Merged tags cannot be told apart in a filter: only a plain renaming is taken back there.
+                if !self.marks.all_tags().contains(&r.to) {
+                    self.tag_became(&r.to, &r.from);
+                }
+                self.files.redo.push(Undo { title, act: Act::Tag(r), tried: false });
+                self.marked(Ok(true), cx);
+            }
+            Err(e) => {
+                self.files.undo.push(Undo { title, act: Act::Tag(r), tried: false });
+                self.marked(Err(e), cx);
+            }
+        }
+    }
+
+    /// Filters and the side bar keep up with a renamed tag.
+    fn tag_became(&mut self, from: &str, to: &str) {
+        for v in self.tabs.views() {
+            if v.filter.tags.remove(from) {
+                v.filter.tags.insert(to.into());
+            }
+        }
+        if self.side_at == Some(SideRow::Tag(from.into())) {
+            self.side_at = Some(SideRow::Tag(to.into()));
+        }
     }
 
     // ---- operations ----
@@ -461,7 +524,10 @@ impl Main {
     pub(super) fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let v = self.selection();
         match &v[..] {
-            [] => self.start_naming(window, cx),
+            [] => {
+                self.note = Some("名前を変えるファイルやフォルダを選んでください".into());
+                cx.notify();
+            }
             [one] => self.start_rename(self.tabs.cur().id, one.clone(), window, cx),
             _ => {
                 self.note = Some("2 件以上の名前は、右クリックメニューのリネームツールで変更できます".into());

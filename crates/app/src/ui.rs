@@ -6,6 +6,7 @@ mod drop;
 mod editor;
 mod files;
 mod find;
+mod finder;
 mod frame;
 mod input;
 mod marks;
@@ -25,7 +26,7 @@ use crate::listing::{self, Entries, TreeRow};
 use crate::theme::{s, shade, th};
 use crate::{dragout, log, win};
 use frame::Drag;
-use clio_catalog::{Entry, Kind, Layout, Marks, Prefs, Project, Recent, SavedWindow, ThumbState, ViewMode};
+use clio_catalog::{Entry, Kind, Layout, Marks, Prefs, Project, Recent, SavedWindow, Scope, ThumbState, ViewMode};
 use futures::StreamExt;
 use futures::channel::mpsc::unbounded;
 use gpui::prelude::FluentBuilder;
@@ -46,9 +47,6 @@ const MAX_TILE: f32 = 180.0;
 enum Menu {
     None,
     Project,
-    Res,
-    Tris,
-    Tags,
     Sort,
 }
 
@@ -67,6 +65,9 @@ pub struct Main {
     /// Closed by the current press; keeps the same click from opening it again.
     menu_before: Menu,
     search: Entity<input::TextInput>,
+    finder: finder::Finder,
+    /// Where the search box was drawn.
+    search_at: Rc<Cell<Bounds<Pixels>>>,
     tabs: work::Tabs,
     tab_scroll: ScrollHandle,
     /// The dragged tab changed places and has not been drawn there yet.
@@ -74,10 +75,14 @@ pub struct Main {
     marks: Marks,
     tag_input: Entity<input::TextInput>,
     name_input: Entity<input::TextInput>,
-    /// Favourite whose name is being typed.
-    naming: Option<String>,
-    /// Favourite clicked last.
-    favorite: Option<String>,
+    /// Favourite or tag whose name is being typed.
+    naming: Option<sidebar::SideRow>,
+    /// Favourite or tag selected in the side bar, which has the keyboard while `side_focus` is focused.
+    side_at: Option<sidebar::SideRow>,
+    side_focus: FocusHandle,
+    /// Where the mouse went down on a favourite, and the place it is being dragged to.
+    side_press: Option<Point<Pixels>>,
+    fav_to: Option<usize>,
     /// Files got new properties since the last listing.
     meta_changed: bool,
     relisting: bool,
@@ -198,6 +203,11 @@ impl Main {
             }
         })
         .detach();
+        let finder = finder::Finder::new(cx);
+        let search_focus = search.read(cx).focus.clone();
+        cx.on_focus(&search_focus, window, |m, _, cx| m.show_finder(cx)).detach();
+        cx.on_blur(&search_focus, window, |m, w, cx| m.finder_left(w, cx)).detach();
+        cx.on_blur(&finder.focus, window, |m, w, cx| m.finder_left(w, cx)).detach();
         let tag_input = cx.new(input::TextInput::new);
         tag_input.update(cx, |i, _| i.placeholder = "タグを追加（T）".into());
         cx.subscribe(&tag_input, |_, _, _: &input::Changed, cx| cx.notify()).detach();
@@ -212,7 +222,7 @@ impl Main {
         let (menu_set, menu_error) = crate::menu::Menu::load();
         let start = arg.or_else(|| recent.roots.first().cloned());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, marks: Marks::default(), tag_input, name_input, naming: None, favorite: None, meta_changed: false, relisting: false, typed: None, error: menu_error, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, marks: Marks::default(), tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, fav_to: None, meta_changed: false, relisting: false, typed: None, error: menu_error, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
@@ -401,6 +411,7 @@ impl Main {
             let all = &self.entries;
             self.tabs.climb(|r| all.get(r).is_some_and(|e| e.kind == Kind::Dir));
         }
+        self.tabs.views().for_each(|v| v.counted = None);
         for i in 0..self.tabs.tab().panes.len() {
             self.list_pane(i);
         }
@@ -410,7 +421,7 @@ impl Main {
     fn list_pane(&mut self, i: usize) {
         let t = std::time::Instant::now();
         let v = &mut self.tabs.tab_mut().panes[i];
-        v.items = filter::list(&self.entries, &self.marks, &v.p.folder, &v.filter, v.p.deep, v.p.sort, v.p.descending);
+        v.items = filter::list(&self.entries, &self.marks, &v.p.folder, &v.filter, v.p.scope(), v.p.sort, v.p.descending);
         log(|| format!("listed {} of {} in {:.1} ms", v.items.len(), self.entries.len(), t.elapsed().as_secs_f64() * 1e3));
         if self.loaded && !v.selected.is_empty() {
             // What is not listed must not be copied or dragged along unseen.
@@ -423,6 +434,7 @@ impl Main {
         if v.anchor.as_ref().is_some_and(|a| !self.entries.contains_key(a)) {
             v.anchor = None;
         }
+        self.count_kinds(i);
     }
 
     fn build_tree(&mut self) {
@@ -477,8 +489,11 @@ impl Main {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         if e.pressed_button != Some(MouseButton::Left) {
-            self.press = None;
+            (self.press, self.side_press) = (None, None);
             self.drag = None;
+            if self.fav_to.take().is_some() {
+                cx.notify();
+            }
             if self.carry.take_if(|c| !c.outside).is_some() {
                 cx.notify();
             }
@@ -489,6 +504,12 @@ impl Main {
         }
         if self.drag.is_some() {
             return self.mouse_drag(e, window, cx);
+        }
+        if let Some(from) = self.side_press {
+            if (e.position.y - from.y).abs() > px(5.0) {
+                (self.side_press, self.drag) = (None, Some(Drag::Favorite));
+            }
+            return;
         }
         let Some((from, rel, _)) = &self.press else { return };
         let d = e.position - *from;
@@ -501,7 +522,10 @@ impl Main {
     }
 
     fn mouse_up(&mut self, cx: &mut Context<Self>) {
-        self.drag = None;
+        if self.drag.take() == Some(Drag::Favorite) {
+            self.drop_favorite(cx);
+        }
+        self.side_press = None;
         self.menu_before = Menu::None;
         if self.carry.as_ref().is_some_and(|c| !c.outside) {
             return self.let_go(cx);
@@ -566,6 +590,17 @@ impl Main {
         if !self.dialogs.is_empty() {
             return self.dialog_key(e, window, cx);
         }
+        let scope = match k.key.as_str() {
+            _ if !k.modifiers.control || k.modifiers.alt || self.carry.is_some() => None,
+            "f" if k.modifiers.shift => Some(Scope::Below),
+            "f" => Some(Scope::Folder),
+            "k" => Some(Scope::Project),
+            _ => None,
+        };
+        if let Some(s) = scope {
+            cx.stop_propagation();
+            return self.search_in(s, window, cx);
+        }
         if self.context.is_some() {
             return self.context_key(e, window, cx);
         }
@@ -575,6 +610,16 @@ impl Main {
                 self.carry = None;
                 cx.notify();
             }
+            return;
+        }
+        if self.drag == Some(Drag::Favorite) {
+            if k.key == "escape" {
+                (self.drag, self.fav_to) = (None, None);
+                cx.notify();
+            }
+            return;
+        }
+        if self.side_focus.is_focused(window) && self.side_key(e, window, cx) {
             return;
         }
         if !self.quick.is_open() {
@@ -588,6 +633,9 @@ impl Main {
         }
         if self.search.read(cx).focus.is_focused(window) {
             return self.search_key(e, window, cx);
+        }
+        if self.finder.focus.is_focused(window) {
+            return self.finder_key(e, window, cx);
         }
         if self.typing(window, cx) {
             return self.marks_key(e, window, cx);
@@ -613,7 +661,6 @@ impl Main {
             "menu" => self.context_by_key(window, cx),
             "f10" if m.shift => self.context_by_key(window, cx),
             "a" if m.control => self.select_all(cx),
-            "f" if m.control => self.focus_search(window, cx),
             "d" if m.control => self.toggle_favorite(cx),
             "t" if !m.control && !m.alt => {
                 self.focus_tags(window, cx);
@@ -622,6 +669,7 @@ impl Main {
             }
             "f2" => self.rename_selected(window, cx),
             "backspace" => self.up(cx),
+            "tab" => self.enter_side(window, cx),
             "space" => self.open_quick(false, cx),
             "left" => self.step(-1, false, window, cx),
             "right" => self.step(1, false, window, cx),

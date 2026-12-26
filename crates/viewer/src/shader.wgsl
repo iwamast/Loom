@@ -37,6 +37,46 @@ fn decode(v: vec3<f32>) -> vec3<f32> {
     return vec4(c, 1.0);
 }
 
+struct UvCam { at: vec2<f32>, view: vec2<f32>, zoom: f32, unit: f32 };
+@group(0) @binding(0) var<uniform> uv_u: UvCam;
+struct U {
+    @builtin(position) clip: vec4<f32>, @location(0) bary: vec3<f32>, @location(1) @interpolate(flat) edges: u32,
+};
+@vertex fn uv_vs(@location(2) edges: u32, @location(0) uv: vec2<f32>, @builtin(vertex_index) i: u32) -> U {
+    var o: U;
+    // V points up.
+    let p = (uv - 0.5) * vec2(uv_u.unit, -uv_u.unit);
+    let s = (p - uv_u.at) * uv_u.zoom / (uv_u.view * 0.5);
+    o.clip = vec4(s.x, -s.y, 0.0, 1.0);
+    o.bary = vec3(f32(i % 3u == 0u), f32(i % 3u == 1u), f32(i % 3u == 2u));
+    o.edges = edges;
+    return o;
+}
+@fragment fn uv_fs(i: U, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let per_px = max(fwidth(i.bary), vec3(1e-9));
+    let room = smoothstep(vec3(1.0), vec3(7.0), 1.0 / per_px);
+    let real = vec3(f32(i.edges & 1u), f32((i.edges >> 1u) & 1u), f32((i.edges >> 2u) & 1u));
+    let line = (1.0 - smoothstep(vec3(0.3), vec3(1.2), i.bary / per_px)) * real * mix(vec3(0.2), vec3(1.0), room);
+    // Mirrored faces stand out; where faces lie on each other the colour gets denser.
+    let c = select(vec3(0.95, 0.60, 0.30), vec3(0.42, 0.66, 0.92), front);
+    return vec4(c, max(0.16, 0.9 * max(line.x, max(line.y, line.z))));
+}
+@fragment fn grid_fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let u = uv_u;
+    let p = ((pos.xy - u.view * 0.5) / u.zoom + u.at) / u.unit + 0.5;
+    let inside = all(p >= vec2(0.0)) && all(p <= vec2(1.0));
+    var c = select(0.075, 0.115, inside);
+    let px = vec2(1.0 / (u.unit * u.zoom));
+    // Distance to the nearest line, in pixels: every tenth inside the square, and every whole number.
+    let fine = abs(p * 10.0 - round(p * 10.0)) / (10.0 * px);
+    if (inside && min(fine.x, fine.y) < 0.5 && 0.1 / px.x > 8.0) { c = 0.16; }
+    let whole = abs(p - round(p)) / px;
+    if (min(whole.x, whole.y) < 0.5) { c = max(c, 0.17); }
+    let q = abs(p - 0.5) - 0.5;
+    if (abs(max(q.x, q.y)) / px.x < 1.0) { c = 0.38; }
+    return vec4(vec3(c), 1.0);
+}
+
 struct Flat {
     at: vec2<f32>, view: vec2<f32>, size: vec2<f32>, zoom: f32, gain: f32,
     channel: u32, tiles: f32, mode: u32, texel: f32,

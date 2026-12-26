@@ -1,8 +1,9 @@
 //! Quick look: a large view of the selected file, drawn by the `clio-viewer` process into a
 //! child window. GPUI cannot draw on top of that window, so all controls sit around it.
+use super::details::kind_name;
 use super::frame::{button, icon_button, text};
 use super::*;
-use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Opts};
+use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -10,7 +11,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 const IDLE: Duration = Duration::from_secs(60);
 /// The previous picture stays up this long before the stand-in thumbnail replaces it.
 const PATIENCE: Duration = Duration::from_millis(120);
-const MARGIN: f32 = 28.0;
+/// Column of facts on the right.
+const FACTS_W: f32 = 250.0;
+const TOOLS_H: f32 = 40.0;
 
 enum Load {
     Waiting,
@@ -222,7 +225,9 @@ impl Main {
             "b" => self.set_opts(channel(3), cx),
             "a" => self.set_opts(channel(4), cx),
             "t" => self.set_opts(|o| o.tiles = o.tiles % 3 + 1, cx),
-            "w" => self.set_opts(|o| o.wire = !o.wire, cx),
+            "l" => self.set_opts(|o| o.look = Look::Lit, cx),
+            "w" => self.set_opts(|o| o.look = if o.look == Look::Wire { Look::Lit } else { Look::Wire }, cx),
+            "u" => self.set_opts(|o| o.look = if o.look == Look::Uv { Look::Lit } else { Look::Uv }, cx),
             "[" => self.set_opts(|o| o.ev -= 0.5, cx),
             "]" => self.set_opts(|o| o.ev += 0.5, cx),
             "f" => self.quick.send(&Cmd::Fit),
@@ -242,8 +247,10 @@ impl Main {
         let Some(entry) = self.entries.get(&rel).cloned() else { return div().into_any_element() };
         let failed = matches!(&message, Some((_, true)));
         // Stand-in until the viewer has drawn the real thing on top.
-        let size = window.viewport_size();
-        let side = (f32::from(size.width.min(size.height)) - 2.0 * MARGIN - 150.0).max(64.0);
+        let t = th();
+        let (all_w, all_h) = (f32::from(window.viewport_size().width) / t.scale, f32::from(window.viewport_size().height) / t.scale);
+        let (w, h) = ((all_w * 0.8).max(800.0).min(all_w - 32.0), ((all_h - 40.0) * 0.86).max(470.0).min(all_h - 40.0 - 24.0));
+        let side = f32::from(s((w - FACTS_W).min(h - TOOLS_H) - 24.0)).max(64.0);
         let picture = (!failed || entry.thumb == ThumbState::Ready).then(|| self.picture(&entry, side, window.scale_factor()));
         let (hwnd, placed) = (self.quick.hwnd, self.quick.placed.clone());
         let place = canvas(
@@ -273,19 +280,23 @@ impl Main {
                 div().absolute().size_full().flex().items_end().justify_center().pb(s(24.0)).child(label)
             }))
             .child(place.absolute().size_full());
+        // Inset, so that the square viewer window leaves the panel's round corners alone.
+        let stage = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(0x131313)).rounded_l(s(9.0))
+            .child(div().flex_1().min_h_0().p(s(4.0)).flex().flex_col().child(view))
+            .child(self.quick_tools(&entry, info.as_ref(), cx));
         let panel = div()
-            .size_full()
+            .w(s(w))
+            .h(s(h))
             .flex()
-            .flex_col()
-            .bg(rgb(th().side))
+            .bg(rgb(t.preview))
             .border_1()
-            .border_color(rgb(th().raised_edge))
-            .rounded(s(4.0))
+            .border_color(rgb(t.popup_edge))
+            .rounded(s(10.0))
             .shadow_lg()
             .occlude()
-            .child(self.quick_tools(&entry, cx))
-            .child(view)
-            .child(self.quick_facts(&entry, info));
+            .text_size(s(t.size_list))
+            .child(stage)
+            .child(self.quick_facts(&entry, info, cx));
         deferred(
             div()
                 .id("quick")
@@ -293,8 +304,10 @@ impl Main {
                 .size_full()
                 .top_0()
                 .left_0()
-                .p(s(MARGIN))
-                .bg(rgba(0x000000a0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x00000099))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, cx.listener(|m, _, _, cx| m.close_quick(cx)))
                 .child(panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())),
@@ -302,11 +315,14 @@ impl Main {
         .into_any_element()
     }
 
-    fn quick_tools(&self, e: &Entry, cx: &mut Context<Self>) -> Div {
+    /// Below the picture: nothing can be drawn on top of it.
+    fn quick_tools(&self, e: &Entry, info: Option<&Info>, cx: &mut Context<Self>) -> Div {
+        let t = th();
         let o = self.quick.opts;
-        let on = |b: Stateful<Div>, active: bool| b.when(active, |b| b.bg(rgb(th().selected)));
-        let mut bar = div().h(s(36.0)).flex_none().flex().items_center().gap(s(6.0)).px(s(10.0)).bg(rgb(th().band));
-        bar = bar.child(text(e.name().to_string()).flex_1().min_w_0().text_size(s(13.0)));
+        let on = |b: Stateful<Div>, active: bool| b.when(active, |b| b.bg(rgb(t.selected)).border_color(rgb(t.accent)));
+        let mut bar = div().h(s(TOOLS_H)).flex_none().flex().items_center().gap(s(4.0)).px(s(10.0)).bg(rgb(t.side)).rounded_bl(s(9.0)).border_t_1().border_color(rgb(t.edge));
+        let gap = || div().w(s(8.0)).flex_none();
+        let mut help = "";
         if e.kind == Kind::Image {
             for (n, label) in ["RGB", "R", "G", "B", "A"].into_iter().enumerate() {
                 let b = button(("channel", n), label).on_click(cx.listener(move |m, _, _, cx| m.set_opts(|o| o.channel = n as u8, cx)));
@@ -314,54 +330,77 @@ impl Main {
             }
             let ev = format!("明るさ {:+.1}", o.ev);
             bar = bar
-                .child(div().w(s(10.0)))
+                .child(gap())
                 .child(button("darker", "−").on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.ev -= 0.5, cx))))
                 .child(on(button("ev", ev), o.ev != 0.0).on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.ev = 0.0, cx))))
                 .child(button("brighter", "＋").on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.ev += 0.5, cx))))
-                .child(div().w(s(10.0)))
+                .child(gap())
                 .child(on(button("tiles", format!("タイル {0}×{0}", o.tiles)), o.tiles > 1).on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.tiles = o.tiles % 3 + 1, cx))))
                 .child(button("fit", "全体").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))))
                 .child(button("actual", "100%").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::ActualSize))));
         } else if e.kind == Kind::Mesh {
-            bar = bar
-                .child(on(button("wire", "ワイヤーフレーム"), o.wire).on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.wire = !o.wire, cx))))
-                .child(button("fit", "視点を戻す").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))));
+            for (n, (look, label)) in [(Look::Lit, "Lit"), (Look::Wire, "Wire"), (Look::Uv, "UV")].into_iter().enumerate() {
+                bar = bar.child(on(button(("look", n), label), o.look == look).px(s(10.0)).on_click(cx.listener(move |m, _, _, cx| m.set_opts(|o| o.look = look, cx))));
+            }
+            bar = bar.child(gap()).child(button("fit", "視点を戻す").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))));
+            help = match (o.look, info) {
+                (Look::Uv, Some(i)) if i.uv_sets == 0 => "このモデルには UV がありません",
+                (Look::Uv, _) => "青: 表向き　橙: 反転した面",
+                _ => "ドラッグで回転　·　ホイールでズーム",
+            };
         }
-        bar.child(div().w(s(10.0))).child(icon_button("close-quick", "close", "閉じる（スペース）", false).on_click(cx.listener(|m, _, _, cx| m.close_quick(cx))))
+        bar.child(text(help).flex_1().min_w_0().text_right().text_size(s(t.size_small)).text_color(rgb(t.faint)))
     }
 
-    fn quick_facts(&self, e: &Entry, info: Option<Info>) -> Div {
-        let mut facts = vec![listing::file_size(e.size)];
-        if let Some(i) = info {
-            if i.width > 0 {
-                facts.insert(0, format!("{} × {}", i.width, i.height));
-                facts.push(format!("{} bit{} × {} ch", i.bits, if i.float { " float" } else { "" }, i.channels));
-                facts.push(format!("表示 {:.0}%", self.quick.zoom * 100.0));
-            } else {
-                facts.push(format!("{} 三角形", listing::thousands(i.triangles)));
-                facts.push(format!("{} 頂点", listing::thousands(i.vertices)));
-                facts.push(format!("{} メッシュ", i.parts));
-                if let Some(s) = i.size {
-                    facts.push(dimensions(s, i.meters));
-                }
+    fn quick_facts(&self, e: &Entry, info: Option<Info>, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let place = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(e.rel.rsplit_once('/').map_or("", |(d, _)| d), self.prefs.full_paths));
+        let mut rows = vec![("種類", if e.kind == Kind::Other { kind_name(e) } else { format!("{}（{}）", kind_name(e), e.ext().to_uppercase()) }), ("場所", place)];
+        // What the thumbnail worker knows already stands in until the viewer has read the file.
+        let i = info.unwrap_or_else(|| Info {
+            width: e.meta.width.unwrap_or(0), height: e.meta.height.unwrap_or(0), bits: e.meta.bits.unwrap_or(0) as _, channels: e.meta.channels.unwrap_or(0) as _, float: e.meta.float,
+            triangles: e.meta.triangles.unwrap_or(0), vertices: e.meta.vertices.unwrap_or(0), parts: e.meta.parts.unwrap_or(0), materials: u32::MAX, ..Default::default()
+        });
+        if e.kind == Kind::Image && i.width > 0 {
+            rows.push(("解像度", format!("{} × {}", i.width, i.height)));
+            rows.push(("ビット深度", format!("{} bit{} × {} ch", i.bits, if i.float { " float" } else { "" }, i.channels)));
+            rows.push(("表示倍率", format!("{:.0}%", self.quick.zoom * 100.0)));
+        }
+        if e.kind == Kind::Mesh && i.triangles > 0 {
+            rows.push(("頂点", listing::thousands(i.vertices)));
+            rows.push(("三角形", listing::thousands(i.triangles)));
+            let known = i.materials != u32::MAX;
+            rows.push(("マテリアル", if known { i.materials.to_string() } else { "…".into() }));
+            rows.push(("UV", match i.uv_sets {
+                _ if !known => "…".into(),
+                0 => "なし".into(),
+                n => format!("{n} セット"),
+            }));
+            rows.push(("メッシュ数", i.parts.to_string()));
+            if let Some(s) = i.size {
+                rows.push(("寸法", dimensions(s, i.meters)));
             }
         }
-        let help = match e.kind {
-            Kind::Image => "ドラッグ: 移動　ホイール: 拡大　←→: 前後のファイル　スペース: 閉じる",
-            Kind::Mesh => "左ドラッグ: 回転　中ドラッグ: 移動　ホイール: 拡大　←→: 前後のファイル　スペース: 閉じる",
-            _ => "←→: 前後のファイル　スペース: 閉じる",
+        rows.push(("サイズ", listing::file_size(e.size)));
+        rows.push(("更新日時", local_time(e.mtime)));
+        let rows = rows.into_iter().map(|(k, v)| {
+            div().flex().gap(s(8.0)).child(div().w(s(70.0)).flex_none().text_color(rgb(t.faint)).child(k))
+                .child(div().flex_1().min_w_0().pt(s(1.0)).font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(v))
+        });
+        let help: &[&str] = match e.kind {
+            Kind::Image => &["ドラッグ 移動　ホイール 拡大", "R G B A チャンネル　T タイル", "[ ] 明るさ　F 全体　1 等倍"],
+            Kind::Mesh => &["左ドラッグ 回転　中ドラッグ 移動", "L Lit　W Wire　U UV　F 視点を戻す"],
+            _ => &[],
         };
-        div()
-            .h(s(28.0))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(s(12.0))
-            .px(s(10.0))
-            .bg(rgb(th().band))
-            .text_size(s(11.0))
-            .child(text(facts.join("　")).flex_1().min_w_0())
-            .child(div().flex_none().text_color(rgb(th().dim)).child(help))
+        let help = help.iter().chain(&["← → 前後のアセット", "Space / Esc 閉じる"]).map(|h| div().child(*h));
+        div().w(s(FACTS_W)).flex_none().h_full().flex().flex_col().border_l_1().border_color(rgb(t.edge))
+            .child(
+                div().flex_none().flex().items_start().gap(s(4.0)).pl(s(14.0)).pr(s(6.0)).pt(s(8.0)).pb(s(6.0))
+                    .child(div().flex_1().min_w_0().pt(s(3.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(e.name().to_string()))
+                    .child(icon_button("close-quick", "close", "閉じる（Space / Esc）", false).on_click(cx.listener(|m, _, _, cx| m.close_quick(cx)))),
+            )
+            .child(div().id("quick-facts").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(s(6.0)).px(s(14.0)).py(s(6.0)).children(rows))
+            .child(div().flex_none().px(s(14.0)).pt(s(8.0)).pb(s(10.0)).border_t_1().border_color(rgb(t.edge)).text_size(s(t.size_small)).text_color(rgb(t.faint)).children(help))
     }
 }
 
