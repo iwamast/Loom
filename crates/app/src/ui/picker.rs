@@ -547,7 +547,7 @@ impl Main {
         div().flex().flex_col().gap(s(8.0))
             .child(div().h(s(CELL_H * 6.0)).child(list))
             .child(div().flex().gap(s(6.0))
-                .child(wide("icon-image", "画像・exe を選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_image(w, cx))))
+                .child(wide("icon-image", "画像・exe…").on_click(cx.listener(|m, _, w, cx| m.pick_image(w, cx))))
                 .child(if !signs {
                     wide("icon-signs", "線のアイコン").on_click(cx.listener(|m, _, _, cx| m.turn_picker(Page::Signs, cx)))
                 } else {
