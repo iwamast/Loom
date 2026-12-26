@@ -349,7 +349,7 @@ impl Main {
             format!("{}　·　プロジェクト全体 {} アセット", self.place_text(&self.tabs.cur().p.folder), listing::thousands(self.assets as u64))
         });
         let right = self.open.as_ref().map(|_| {
-            let index = if self.indexed { "インデックス済み ✓" } else { "インデックス中…" };
+            let index = if self.indexed { "読み込み済み ✓" } else { "読み込み中…" };
             format!("{index}　·　サムネイル生成 {} 件待ち", listing::thousands(self.pending as u64))
         });
         let (message, color) = match (&self.error, &self.note) {

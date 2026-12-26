@@ -17,6 +17,10 @@ fn mono(x: impl Into<SharedString>) -> Div {
     div().flex_1().min_w(s(160.0)).px(s(10.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(t.field)).font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(x.into())
 }
 
+/// Said until it is done.
+pub(super) const READING: &str = "再読み込みしています…";
+pub(super) const MAKING: &str = "サムネイルを再生成しています…";
+
 impl Main {
     // ---- paths with a variable ----
 
@@ -499,20 +503,20 @@ impl Main {
             return div();
         }
         div()
-            .child(self.head_help("作り直し", "again-help", &["索引を作り直すと、ファイルの一覧を読み直します。", "サムネイルを作り直すと、いま開いているプロジェクトのものをすべて作り直します。少し時間がかかりますが、その間も使えます。"], cx))
+            .child(self.head_help("ファイル一覧とサムネイル", "again-help", &["再読み込み: ファイルの一覧を、フォルダからもう一度読み込みます。", "サムネイルの再生成: いま開いているプロジェクトのサムネイルを、すべて生成し直します。少し時間がかかりますが、その間も使えます。"], cx))
             .child(div().flex().flex_wrap().items_center().gap(s(6.0))
-                .child(plain("index-again", "索引を作り直す").on_click(cx.listener(|m, _, _, cx| {
+                .child(plain("index-again", "再読み込み").on_click(cx.listener(|m, _, _, cx| {
                     if let Some(o) = &m.open {
                         o.engine.rebuild();
-                        m.note = Some("索引を作り直しています…".into());
+                        m.note = Some(READING.into());
                     }
                     cx.notify();
                 })))
-                .child(plain("pictures-again", "サムネイルを作り直す").on_click(cx.listener(|m, _, w, cx| {
+                .child(plain("pictures-again", "サムネイルの再生成").on_click(cx.listener(|m, _, w, cx| {
                     if let Some(o) = &m.open {
                         o.engine.remake_pictures();
                         m.images.clear(w);
-                        m.note = Some("サムネイルを作り直しています…".into());
+                        m.note = Some(MAKING.into());
                     }
                     cx.notify();
                 }))))
@@ -543,7 +547,7 @@ impl Main {
                     }))))
         }).collect();
         div()
-            .child(self.head_help("キャッシュ", "cache-help", &["索引とサムネイルです。削除しても、次にプロジェクトを開いたときに作り直します。", "いま開いているプロジェクトの分は、上の「作り直し」を使ってください。"], cx))
+            .child(self.head_help("キャッシュ", "cache-help", &["ファイルの一覧とサムネイルです。削除しても、次にプロジェクトを開いたときに、もう一度読み込んで生成します。", "いま開いているプロジェクトの分は、上の「再読み込み」と「サムネイルの再生成」を使ってください。"], cx))
             .child(div().px(s(8.0)).child(match total { Some(n) => format!("使用量の合計: {}", listing::file_size(n)), None => "使用量を調べています…".into() }))
             .children(caches)
             .child(say("削除しても、タグ・お気に入り・シェルフなどは消えません"))

@@ -483,10 +483,16 @@ impl Main {
                         log(|| "indexed".into());
                     }
                     self.indexed = on;
+                    if on && self.note.as_deref() == Some(stores::READING) {
+                        self.note = Some("再読み込みが終わりました".into());
+                    }
                 }
                 Event::Pending(n) => {
                     if n == 0 {
                         log(|| "thumbnails done".into());
+                        if self.note.as_deref() == Some(stores::MAKING) {
+                            self.note = Some("サムネイルの再生成が終わりました".into());
+                        }
                     }
                     self.pending = n;
                 }

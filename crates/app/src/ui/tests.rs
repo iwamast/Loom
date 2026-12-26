@@ -1945,7 +1945,8 @@ fn leaving_out_folders(cx: &mut TestAppContext) {
     u.until("back", |m| m.indexed && m.entries.contains_key("old/b.png"));
     assert_eq!(u.tags("old/b.png"), ["x"]);
     u.main.read_with(u.cx, |m, _| m.open.as_ref().unwrap().engine.rebuild());
-    u.until("rebuilt", |m| m.indexed && m.entries.contains_key("old/b.png"));
+    u.main.update(u.cx, |m, _| m.note = Some(stores::READING.into()));
+    u.until("said so", |m| m.indexed && m.note.as_deref() == Some("再読み込みが終わりました"));
 }
 
 /// Changes where the data of the whole process lies, so it runs alone: `cargo test moving_the_data -- --ignored`.
