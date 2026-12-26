@@ -129,7 +129,7 @@ impl Main {
     }
 
     pub(super) fn tint(&self, dir: &str) -> u32 {
-        self.folders.color(dir).unwrap_or(th().folder[0])
+        self.tried(dir).or(self.folders.color(dir)).unwrap_or(th().folder[0])
     }
 
     /// What a tab or a button calls it.

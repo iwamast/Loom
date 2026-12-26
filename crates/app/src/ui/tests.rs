@@ -1635,8 +1635,53 @@ fn colours_of_folders(cx: &mut TestAppContext) {
     };
     assert!(v.iter().any(|x| x == "color"));
     u.pick("color");
-    u.pick("paint:18336");
-    assert_eq!((color(&mut u, "A"), color(&mut u, "A/B")), (Some(0x0047a0), None));
+    let typed = |u: &mut Ui, i: usize, t: &str| {
+        u.main.update_in(u.cx, |m, w, cx| {
+            let i = m.picker.as_ref().unwrap().inputs[i].clone();
+            i.update(cx, |i, cx| i.select_all(cx));
+            w.focus(&i.read(cx).focus.clone(), cx);
+        });
+        u.settle();
+        u.cx.simulate_input(t);
+        u.settle();
+    };
+    let used = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.set.used.clone());
+    // Seen at once, but only kept when it is chosen.
+    typed(&mut u, 0, "#2f7d6b");
+    assert_eq!((u.main.read_with(u.cx, |m, _| m.tint("A")), color(&mut u, "A")), (0x2f7d6b, None));
+    u.keys("escape");
+    assert!(u.main.read_with(u.cx, |m, _| m.picker.is_none() && m.tint("A") == th().folder[0]) && used(&mut u).is_empty());
+    let open = |u: &mut Ui, v: &[&str]| {
+        u.menu_on(context::On::Items, v);
+        u.pick("color");
+    };
+    open(&mut u, &["A"]);
+    typed(&mut u, 0, "#0047a0");
+    u.keys("enter");
+    // One of those that are always there is not remembered.
+    assert_eq!((color(&mut u, "A"), color(&mut u, "A/B"), used(&mut u).len()), (Some(0x0047a0), None, 0));
+    open(&mut u, &["A"]);
+    typed(&mut u, 3, "161");
+    u.keys("enter");
+    assert_eq!((color(&mut u, "A"), used(&mut u)), (Some(0x0047a1), vec![0x0047a1]));
+    // Keys in the area and the strip; Tab stays in the panel.
+    open(&mut u, &["A"]);
+    u.keys("down");
+    assert!(u.main.read_with(u.cx, |m, _| m.picker.as_ref().unwrap().rgb & 0xff) < 0xa1);
+    for _ in 0..40 {
+        u.keys("tab");
+        assert!(u.main.update_in(u.cx, |m, w, cx| w.focused(cx).is_some_and(|f| f != m.focus)));
+    }
+    u.main.update(u.cx, |m, cx| m.turn_picker(picker::Page::Signs, cx));
+    u.settle();
+    u.main.update(u.cx, |m, cx| m.turn_picker(picker::Page::Windows, cx));
+    u.settle();
+    u.keys("escape");
+    assert_eq!(color(&mut u, "A"), Some(0x0047a1));
+    open(&mut u, &["A"]);
+    typed(&mut u, 0, "#0047a0");
+    u.keys("enter");
+    u.main.update(u.cx, |m, _| m.folders.edit(|f| f.set_icon(&["A".into()], Some("glyph:E80F"))).unwrap());
     u.select(&["A"]);
     u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
     u.keys("f2");
@@ -1644,9 +1689,24 @@ fn colours_of_folders(cx: &mut TestAppContext) {
     u.keys("enter");
     u.listed(&["Z", "c.txt"]);
     assert_eq!((color(&mut u, "A"), color(&mut u, "Z")), (None, Some(0x0047a0)));
-    u.menu_on(context::On::Color, &["Z"]);
-    u.pick("paint:");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.folders.icon("Z").map(str::to_string)), Some("glyph:E80F".into()));
+    open(&mut u, &["Z"]);
+    typed(&mut u, 0, "#a07e4a");
+    u.keys("enter");
     assert_eq!(color(&mut u, "Z"), None);
+    // The accent: the whole app shows it, and gets the old one back.
+    let accent = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (th().accent, m.set.look.accent));
+    let before = accent(&mut u).1;
+    for (key, want) in [("escape", (before, before)), ("enter", (0xc2563f, 0xc2563f))] {
+        u.main.update_in(u.cx, |m, w, cx| m.open_picker(picker::For::Accent, point(px(300.0), px(200.0)), w, cx));
+        u.settle();
+        typed(&mut u, 0, "#c2563f");
+        assert_eq!(accent(&mut u), (0xc2563f, before));
+        u.keys(key);
+        assert_eq!(accent(&mut u), want);
+    }
+    assert_eq!(used(&mut u), [0xc2563f, 0x0047a1]);
+    u.main.update_in(u.cx, |m, w, cx| m.restyle(|l| l.accent = before, w, cx));
 }
 
 // ---- settings ----

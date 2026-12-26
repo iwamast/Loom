@@ -288,6 +288,11 @@ pub fn apply(look: &Look) {
     INSTALLED.with_borrow(|i| set(Theme::of(look, i)));
 }
 
+/// The font of the signs that Windows itself uses: that of Windows 11, or the one before it.
+pub fn symbols() -> Option<&'static str> {
+    INSTALLED.with_borrow(|v| ["Segoe Fluent Icons", "Segoe MDL2 Assets"].into_iter().find(|n| v.iter().any(|i| i == n)))
+}
+
 /// Name of the font as it is installed here; none if it is not. The first choice always is.
 pub fn installed(id: &str) -> Option<String> {
     INSTALLED.with_borrow(|i| font_of(id, i).map(str::to_string)).or_else(|| (id == "default").then(|| th().font.family.to_string()))
@@ -358,6 +363,14 @@ mod tests {
                     // The smallest text is never darker than agreed.
                     assert!(parts(t.faint).iter().all(|v| *v >= 168.0));
                 }
+            }
+        }
+        // Those that the user makes can be anything. Text is read on all of them.
+        for accent in [0, 0xffffff, 0xff0000, 0xffff00, 0x0000ff, 0x808080, 0x2d2d2d] {
+            for gradient in [false, true] {
+                let t = Theme::of(&Look { accent, gradient, ..Default::default() }, &[]);
+                assert!(contrast(t.on_accent, t.accent) >= TEXT && [t.text, t.item, t.strong, t.dim_on, t.faint_on].iter().all(|c| contrast(*c, t.selected) >= TEXT), "{accent:06x} {gradient}");
+                assert!(t.grounds().iter().all(|g| contrast(t.focus, *g) >= SIGN), "{accent:06x} {gradient}");
             }
         }
         eprintln!("{n} pairs, worst text {:.2}: {}", worst.0, worst.1);

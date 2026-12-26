@@ -16,6 +16,7 @@ mod marks;
 mod memory;
 mod opening;
 mod pane;
+mod picker;
 mod places;
 mod model;
 mod quick;
@@ -187,6 +188,7 @@ pub struct Main {
     /// The data is being copied elsewhere.
     moving: bool,
     context: Option<context::ContextMenu>,
+    picker: Option<picker::Picker>,
     carry: Option<drop::Carry>,
     /// Places to drop files on, gathered while drawing.
     zones: Vec<(Bounds<Pixels>, String)>,
@@ -335,7 +337,7 @@ impl Main {
             launched: vec![],
             asks: [None, None], drag: None, sent_visible: Default::default(),
             pending: 0, quick: Default::default(), models: vec![], coming: None, home: Window::window_handle(window), ready_logged: false,
-            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, arranging: false, part: None, homeless, moving: false, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
+            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, arranging: false, part: None, homeless, moving: false, context: None, picker: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
         };
         filter::use_exts(&m.set.kinds);
         m.listen_to_jobs(window, cx);
@@ -815,6 +817,9 @@ impl Main {
         }
         if !self.dialogs.is_empty() {
             return self.dialog_key(e, window, cx);
+        }
+        if self.picker.is_some() {
+            return self.picker_key(e, window, cx);
         }
         if self.record_key(e, window, cx) {
             return;

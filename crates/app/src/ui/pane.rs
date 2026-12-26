@@ -2,7 +2,7 @@
 use super::slides::Way;
 use super::tabs::Middle;
 use super::context::On;
-use super::places::{coll_of, shades};
+use super::places::coll_of;
 use super::frame::{button, text, tip};
 use super::frame::Drag;
 use super::memory::{NAME, column_name};
@@ -84,13 +84,25 @@ pub(super) fn need(cells: impl Iterator<Item = f32>) -> f32 {
 }
 
 /// The picture of a folder, `w` pixels wide.
-fn folder(w: f32, colors: [u32; 4]) -> Div {
+pub(super) fn folder(w: f32, colors: [u32; 4]) -> Div {
     let [a, b, c, d] = colors;
     let r = px(w * 0.05);
     div().w(px(w)).h(px(w * 0.74)).relative()
         .child(div().absolute().top_0().left(px(w * 0.02)).w(px(w * 0.42)).h(px(w * 0.2)).rounded_t(r).bg(shade(c, d)))
         .child(div().absolute().top(px(w * 0.09)).left(px(w * 0.02)).w(px(w * 0.96)).h(px(w * 0.2)).rounded_t(r).bg(shade(c, d)))
         .child(div().absolute().top(px(w * 0.18)).left(px(w * 0.02)).w(px(w * 0.96)).h(px(w * 0.54)).rounded(r).bg(shade(a, b)))
+}
+
+/// An icon in the middle, on whole pixels of the screen, where it is as sharp as Windows made it. `n`: how many it has.
+pub(super) fn sharp(image: std::sync::Arc<RenderImage>, n: u32) -> impl IntoElement {
+    let draw = move |b: Bounds<Pixels>, _: (), w: &mut Window, _: &mut App| {
+        let k = w.scale_factor();
+        let at = |v: Pixels, len: Pixels| px(((f32::from(v) + f32::from(len) / 2.0) * k - n as f32 / 2.0).floor() / k);
+        let side = px(n as f32 / k);
+        let b = Bounds::new(point(at(b.left(), b.size.width), at(b.top(), b.size.height)), size_of(side));
+        let _ = w.paint_image(b, b, Corners::default(), image, 0, false);
+    };
+    canvas(|_, _, _| (), draw).size_full()
 }
 
 impl Main {
@@ -110,8 +122,9 @@ impl Main {
     }
 
     /// `size` in pixels before the display's own scaling.
-    fn folder_picture(&self, e: &Entry, size: f32) -> Div {
-        folder((size * 0.78).min(220.0), self.folders.color(&e.rel).map_or(th().folder, shades))
+    fn folder_picture(&mut self, e: &Entry, size: f32, scale: f32) -> Div {
+        let icon = self.folders.icon(&e.rel).map(str::to_string);
+        self.folder_art(self.tried(&e.rel).or(self.folders.color(&e.rel)), icon.as_deref(), (size * 0.78).min(220.0), scale)
     }
 
     pub(super) fn picture(&mut self, e: &Entry, size: f32, scale: f32) -> AnyElement {
@@ -124,7 +137,7 @@ impl Main {
         let small = size < 40.0;
         let center = div().size_full().flex().items_center().justify_center();
         if e.kind == Kind::Dir {
-            return if small { center.child(icon("folder", 15.0, self.tint(&e.rel))) } else { center.child(self.folder_picture(e, size)) }.into_any_element();
+            return if small { center.child(icon("folder", 15.0, self.tint(&e.rel))) } else { center.child(self.folder_picture(e, size, scale)) }.into_any_element();
         }
         let (label, color) = match e.thumb {
             ThumbState::Failed => ("!".to_string(), t.warn),
@@ -145,15 +158,7 @@ impl Main {
         let Some(Some(image)) = self.shell.get(shellicon::of(path, key, there), n) else {
             return center.child(icon("file", 14.0, th().dim)).into_any_element();
         };
-        // On whole pixels of the screen, where it is as sharp as Windows made it.
-        let draw = move |b: Bounds<Pixels>, _: (), w: &mut Window, _: &mut App| {
-            let k = w.scale_factor();
-            let at = |v: Pixels, len: Pixels| px(((f32::from(v) + f32::from(len) / 2.0) * k - n as f32 / 2.0).floor() / k);
-            let side = px(n as f32 / k);
-            let b = Bounds::new(point(at(b.left(), b.size.width), at(b.top(), b.size.height)), size_of(side));
-            let _ = w.paint_image(b, b, Corners::default(), image, 0, false);
-        };
-        canvas(|_, _, _| (), draw).size_full().into_any_element()
+        sharp(image, n).into_any_element()
     }
 
     fn item(&self, p: usize, e: &Entry, id: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -279,7 +284,7 @@ impl Main {
                 let Some(e) = self.entry(&self.tabs.pane(p).items[i]).cloned() else { continue };
                 let (dir, on) = (e.kind == Kind::Dir, self.tabs.pane(p).selected.contains(&e.rel));
                 // Right above its name, which stays in line with the names of files.
-                let pic = if dir { div().size_full().flex().items_end().justify_center().child(self.folder_picture(&e, px_side)).into_any_element() } else { self.picture(&e, px_side, scale) };
+                let pic = if dir { div().size_full().flex().items_end().justify_center().child(self.folder_picture(&e, px_side, scale)).into_any_element() } else { self.picture(&e, px_side, scale) };
                 let more = match what {
                     _ if dir => String::new(),
                     "time" => local_time(e.mtime),

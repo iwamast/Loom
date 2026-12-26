@@ -216,7 +216,7 @@ impl Main {
 
     pub(super) fn pick_apps(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hwnd = self.hwnd;
-        let job = cx.background_executor().spawn(async move { win::pick_files(hwnd, "シェルフに置くアプリやショートカットを選ぶ", true) });
+        let job = cx.background_executor().spawn(async move { win::pick_files(hwnd, "シェルフに置くアプリやショートカットを選ぶ", Some(win::PROGRAMS)) });
         cx.spawn_in(window, async move |this, cx| {
             let v = job.await;
             let _ = this.update(cx, |m, cx| {

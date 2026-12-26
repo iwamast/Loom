@@ -237,7 +237,7 @@ impl Main {
         };
         if outside(&path) && clio_catalog::is_program(&path) {
             let hwnd = self.hwnd;
-            let job = cx.background_executor().spawn(async move { win::pick_files(hwnd, "新しい場所を選ぶ", true) });
+            let job = cx.background_executor().spawn(async move { win::pick_files(hwnd, "新しい場所を選ぶ", Some(win::PROGRAMS)) });
             return cx.spawn_in(window, async move |this, cx| {
                 if let Some(p) = job.await.into_iter().next() {
                     let _ = this.update(cx, |m, cx| m.repoint(link, &path, &p, cx));

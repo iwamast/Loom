@@ -262,7 +262,7 @@ impl Main {
     /// Takes over what was changed in another window, before anything is changed in this one.
     pub(super) fn take_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // Not in the middle of something that goes by places in the old lists.
-        if self.homeless.is_some() || self.moving || self.arranging || self.context.is_some() {
+        if self.homeless.is_some() || self.moving || self.arranging || self.context.is_some() || self.picker.is_some() {
             return;
         }
         if let Some(m) = self.menu_set.news() {
@@ -426,6 +426,7 @@ impl Main {
                 .on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.accent = c, w, cx)))
         }).collect::<Vec<_>>();
         let accent = ACCENTS.iter().find(|a| a.0 == look.accent).map_or(String::new(), |a| a.1.to_string());
+        let title = if accent.is_empty() { format!("アクセントの色　#{:06x}", look.accent) } else { "アクセントの色".into() };
         let pick = |id: &'static str, on: bool, name: &'static str, f: fn(&mut Look), cx: &mut Context<Self>| named(id, on, name, None).on_click(cx.listener(move |m, _, w, cx| m.restyle(f, w, cx)));
         let corners = CORNERS.iter().map(|x| named(("corner", x.2 as usize), look.corners == x.0, x.1, None).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.corners = x.0.into(), w, cx)))).collect::<Vec<_>>();
         let density = DENSITIES.iter().map(|x| named(("density", x.3 as usize), look.density == x.0, x.1, None).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.density = x.0.into(), w, cx)))).collect::<Vec<_>>();
@@ -440,7 +441,7 @@ impl Main {
         }).collect::<Vec<_>>();
         div()
             .child(head("背景の色")).child(cards().children(tints))
-            .child(head("アクセントの色")).child(div().flex().flex_wrap().items_center().gap(s(4.0)).children(accents).child(div().pl(s(8.0)).quiet(t.dim).child(accent)))
+            .child(band(title).px(s(12.0)).mt(s(6.0))).child(div().flex().flex_wrap().items_center().gap(s(4.0)).children(accents).child(self.accent_button(cx)).child(div().pl(s(8.0)).quiet(t.dim).child(accent)))
             .child(self.head_help("ウィンドウの背景", "ground-help", &["単色は、ふつうの塗りつぶしです。", "グラデーションにすると、サイドバーが背景になじみます。"], cx)).child(cards()
                 .child(pick("solid", !look.gradient, "単色", |l| l.gradient = false, cx))
                 .child(pick("gradient", look.gradient, "グラデーション", |l| l.gradient = true, cx)))

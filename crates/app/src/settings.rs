@@ -21,6 +21,9 @@ pub struct Look {
     pub density: String,
 }
 
+/// How many colours are remembered.
+pub const USED: usize = 10;
+
 pub const ACCENT: u32 = 0x5f7ea3;
 
 impl Default for Look {
@@ -154,6 +157,9 @@ pub struct Settings {
     pub hidden: bool,
     /// Extensions of the filters that the user changed.
     pub kinds: crate::filter::Exts,
+    /// Colours that the user made, the last one first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub used: Vec<u32>,
     #[serde(skip)]
     base: Base,
 }
@@ -173,6 +179,12 @@ pub struct ListLook {
 }
 
 impl Settings {
+    pub fn use_color(&mut self, c: u32) {
+        self.used.retain(|x| *x != c);
+        self.used.insert(0, c);
+        self.used.truncate(USED);
+    }
+
     /// A message when the file could not be used; a copy of it is kept.
     pub fn load() -> (Self, Option<String>) {
         let (mut s, note): (Self, _) = match load_config(FILE) {
@@ -208,6 +220,13 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colours_used_last() {
+        let mut s = Settings::default();
+        (1..=11).chain([5]).for_each(|c| s.use_color(c));
+        assert_eq!(s.used, [5, 11, 10, 9, 8, 7, 6, 4, 3, 2]);
+    }
 
     #[test]
     fn bars_stay_whole() {

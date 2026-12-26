@@ -437,6 +437,7 @@ impl Render for Main {
             .chain(self.progress(window, cx).map(IntoElement::into_any_element))
             .chain(self.dialog(window, cx).map(IntoElement::into_any_element))
             .chain(self.context_menu(window, cx))
+            .chain(self.picker_panel(window, cx))
             // For measurements: from the start of drawing until everything is painted.
             .chain(timed.then(|| canvas(|_, _, _| {}, move |_, _, _, _| log(|| format!("drawn in {:.2} ms", begun.elapsed().as_secs_f64() * 1e3))).absolute().size_0().into_any_element()))
             .collect();
