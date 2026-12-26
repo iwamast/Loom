@@ -105,6 +105,7 @@ class FakeCmds(types.ModuleType):
     def __init__(self):
         super().__init__("cmds")
         self.nodes, self.attrs, self.inputs, self.warnings = {}, {}, {}, []
+        self.options, self.buttons, self.chosen, self.dialogs = {}, {}, None, 0
 
     def add(self, name, kind):
         assert name not in self.nodes, name
@@ -139,6 +140,34 @@ class FakeCmds(types.ModuleType):
 
     def listConnections(self, plug, **_):
         return [self.inputs[plug].split(".")[0]] if plug in self.inputs else None
+
+    def optionVar(self, query=None, exists=None, stringValue=None):
+        if stringValue:
+            self.options[stringValue[0]] = stringValue[1]
+        return exists in self.options if exists else self.options.get(query)
+
+    def fileDialog2(self, **_):
+        self.dialogs += 1
+        return self.chosen
+
+    def inViewMessage(self, **_):
+        pass
+
+    def tabLayout(self, top, **_):
+        return "Custom"
+
+    def shelfLayout(self, shelf, **_):
+        return list(self.buttons)
+
+    def deleteUI(self, name):
+        del self.buttons[name]
+
+    def shelfButton(self, name=None, exists=False, query=False, **flags):
+        if exists:
+            return name in self.buttons
+        if query:
+            return self.buttons[name]["label"]
+        self.buttons["b%d" % len(self.buttons)] = flags
 
     def colorManagementPrefs(self, **_):
         return ["Raw", "sRGB"]
@@ -205,6 +234,7 @@ class ExportTest(Base):
         out = self.export(Material("M_A"), Material("M_B", {"BaseColor": Texture("T_B", "Z:/none.png")}))
         self.assertEqual(out[0]["textures"], {})
         self.assertIsNone(out[1]["textures"]["base_color"]["file"])
+        self.assertEqual(out[1]["parameters"], {"BaseColor": "/Game/T_B.T_B"})
 
     def test_export_all_ignores_selection_and_uses_other_file(self):
         fake = fake_unreal([], self.dir, [Material("M_A"), None, Material("M_B")])
@@ -224,7 +254,7 @@ class ImportTest(Base):
         super().setUp()
         self.cmds = FakeCmds()
         maya = types.ModuleType("maya")
-        maya.cmds = self.cmds
+        maya.cmds, maya.mel = self.cmds, types.SimpleNamespace(eval=lambda _: "ShelfLayout")
         self.module = load("maya_import_materials.py", {"maya": maya, "maya.cmds": self.cmds})
 
     def run_import(self, *materials):
@@ -266,6 +296,32 @@ class ImportTest(Base):
         self.assertEqual(self.run_import(("M_Old", a), ("M_Hand", a)), ["updated", "updated"])
         self.assertEqual(self.cmds.inputs["M_Old.color"], "M_Old_BaseColor.outColor")
         self.assertEqual(self.cmds.inputs["M_Hand.color"], "layer.outColor")
+
+    def test_second_update_does_not_ask_for_the_file(self):
+        self.assertIsNone(self.module.update())  # 選択をキャンセル
+        path = os.path.join(self.dir, "m.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "materials": [{"name": "M_A", "ue_path": "/Game/M_A", "textures": {}}]}, f)
+        self.cmds.chosen = [path]
+        self.assertEqual(self.module.update()[0][1], "created")
+        self.assertEqual(self.module.update()[0][1], "updated")
+        self.assertEqual(self.cmds.dialogs, 2)
+        os.remove(path)
+        self.cmds.chosen = None
+        self.assertIsNone(self.module.update())  # ファイルがなくなったら、また聞く
+        self.assertEqual(self.cmds.dialogs, 3)
+
+    def test_install_replaces_button_and_commands_run(self):
+        self.module.onMayaDroppedPythonFile()
+        self.module.onMayaDroppedPythonFile()
+        (button,) = self.cmds.buttons.values()
+        maya = types.ModuleType("maya")
+        maya.cmds, maya.mel = self.cmds, None
+        for code in (button["command"], button["menuItem"][1]):
+            before = self.cmds.dialogs
+            with mock.patch.dict(sys.modules, {"maya": maya}), mock.patch.object(sys, "path", list(sys.path)):
+                exec(code, {})
+            self.assertEqual(self.cmds.dialogs, before + 1)
 
     def test_skips_conflicts(self):
         self.cmds.add("SM_Rock", "transform")
