@@ -10,7 +10,7 @@ use std::time::SystemTime;
 const VERSION: u32 = 1;
 
 /// Size and time of a file when last seen: finds it again after a move that went unnoticed.
-type Print = Option<(u64, i64)>;
+pub(crate) type Print = Option<(u64, i64)>;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -55,7 +55,7 @@ impl Default for Data {
     }
 }
 
-type Stamp = Option<(SystemTime, u64)>;
+pub(crate) type Stamp = Option<(SystemTime, u64)>;
 
 /// Per-user marks of one project (`pref/marks.json`). Every edit is on disk when the call returns.
 #[derive(Default)]
@@ -112,16 +112,16 @@ struct Binned {
 }
 
 /// `p` below `dir`, or `dir` itself: what follows it.
-fn below<'a>(p: &'a str, dir: &str) -> Option<&'a str> {
+pub(crate) fn below<'a>(p: &'a str, dir: &str) -> Option<&'a str> {
     p.strip_prefix(dir).filter(|r| r.is_empty() || r.starts_with('/'))
 }
 
-fn stamp(p: &Path) -> Stamp {
+pub(crate) fn stamp(p: &Path) -> Stamp {
     let m = std::fs::metadata(p).ok()?;
     Some((m.modified().ok()?, m.len()))
 }
 
-fn print(e: &Entry) -> Print {
+pub(crate) fn print(e: &Entry) -> Print {
     (e.kind != Kind::Dir).then_some((e.size, e.mtime))
 }
 
@@ -384,12 +384,66 @@ impl Marks {
         r
     }
 
-    /// Takes marks along when files moved. `all` is the catalog after the change.
-    pub fn follow(&mut self, moved: &[(String, String)], fresh: &[Entry], all: &BTreeMap<String, Entry>) -> Result<bool> {
+    /// Takes marks along when files moved.
+    pub fn follow(&mut self, t: &Trail) -> Result<bool> {
         if self.data.items.is_empty() && self.data.favorites.is_empty() {
             return Ok(false);
         }
-        self.edit(|d| d.follow(moved, fresh, all))
+        self.edit(|d| d.follow(t))
+    }
+}
+
+/// Where things went. Made once for each change, and asked by everything that points at files.
+pub struct Trail<'a> {
+    known: HashMap<&'a str, &'a str>,
+    fresh: HashMap<&'a str, &'a Entry>,
+    by_print: HashMap<(u64, i64), Vec<&'a Entry>>,
+    all: &'a BTreeMap<String, Entry>,
+}
+
+impl<'a> Trail<'a> {
+    /// `all` is the catalog after the change.
+    pub fn new(moved: &'a [(String, String)], fresh: &'a [Entry], all: &'a BTreeMap<String, Entry>) -> Self {
+        let mut by_print: HashMap<(u64, i64), Vec<&Entry>> = HashMap::new();
+        for e in fresh {
+            if let Some(p) = print(e) {
+                by_print.entry(p).or_default().push(e);
+            }
+        }
+        let known = moved.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        Self { known, fresh: fresh.iter().map(|e| (e.rel.as_str(), e)).collect(), by_print, all }
+    }
+
+    pub(crate) fn fresh(&self, rel: &str) -> Option<&Entry> {
+        self.fresh.get(rel).copied()
+    }
+
+    /// The new place of what is gone from `rel`. `taken` tells which places are pointed at already.
+    pub(crate) fn find(&self, rel: &str, print: Print, mut taken: impl FnMut(&str) -> bool) -> Option<String> {
+        if rel.is_empty() || self.all.contains_key(rel) {
+            return None;
+        }
+        if let Some(n) = self.known.get(rel) {
+            return Some(n.to_string());
+        }
+        // Inside a folder that moved.
+        for (i, _) in rel.rmatch_indices('/') {
+            if let Some(n) = self.known.get(&rel[..i]) {
+                let n = format!("{n}{}", &rel[i..]);
+                if self.all.contains_key(&n) {
+                    return Some(n);
+                }
+            }
+        }
+        // Vanished earlier than its new place showed up.
+        let name = rel.rsplit('/').next().unwrap();
+        let ext = |n: &str| n.rsplit_once('.').map(|x| x.1.to_lowercase());
+        let mut c = self.by_print.get(&print?)?.clone();
+        c.retain(|e| ext(e.name()) == ext(name) && !taken(&e.rel));
+        if c.len() > 1 {
+            c.retain(|e| e.name() == name);
+        }
+        if let [e] = c[..] { Some(e.rel.clone()) } else { None }
     }
 }
 
@@ -441,46 +495,13 @@ impl Data {
         }
     }
 
-    fn follow(&mut self, moved: &[(String, String)], fresh: &[Entry], all: &BTreeMap<String, Entry>) -> bool {
-        let known: HashMap<&str, &str> = moved.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
-        let mut by_print: HashMap<(u64, i64), Vec<&Entry>> = HashMap::new();
-        for e in fresh {
-            if let Some(p) = print(e) {
-                by_print.entry(p).or_default().push(e);
-            }
-        }
-        let marked = |d: &Self, r: &str| d.items.contains_key(r) || d.favorites.iter().any(|f| f.path == r);
-        let find = |d: &Self, rel: &str, print: Print| -> Option<String> {
-            if all.contains_key(rel) {
-                return None;
-            }
-            if let Some(n) = known.get(rel) {
-                return Some(n.to_string());
-            }
-            // Inside a folder that moved.
-            for (i, _) in rel.rmatch_indices('/') {
-                if let Some(n) = known.get(&rel[..i]) {
-                    let n = format!("{n}{}", &rel[i..]);
-                    if all.contains_key(&n) {
-                        return Some(n);
-                    }
-                }
-            }
-            // Vanished earlier than its new place showed up.
-            let name = rel.rsplit('/').next().unwrap();
-            let ext = |n: &str| n.rsplit_once('.').map(|x| x.1.to_lowercase());
-            let mut c = by_print.get(&print?)?.clone();
-            c.retain(|e| ext(e.name()) == ext(name) && !marked(d, &e.rel));
-            if c.len() > 1 {
-                c.retain(|e| e.name() == name);
-            }
-            if let [e] = c[..] { Some(e.rel.clone()) } else { None }
-        };
+    fn follow(&mut self, t: &Trail) -> bool {
+        let taken = |d: &Self, r: &str| d.items.contains_key(r) || d.favorites.iter().any(|f| f.path == r);
         let old = self.clone();
         let mut go: BTreeMap<String, String> = BTreeMap::new();
         let paths = self.items.iter().map(|(r, i)| (r, i.print)).chain(self.favorites.iter().map(|f| (&f.path, f.print)));
         for (rel, print) in paths {
-            if let Some(n) = find(self, rel, print) {
+            if let Some(n) = t.find(rel, print, |r| taken(self, r)) {
                 go.insert(rel.clone(), n);
             }
         }
@@ -498,7 +519,7 @@ impl Data {
         }
         let mut seen = BTreeSet::new();
         self.favorites.retain(|f| seen.insert(f.path.clone()));
-        for e in fresh {
+        for e in t.fresh.values() {
             if let Some(i) = self.items.get_mut(&e.rel) {
                 i.print = print(e);
             }
@@ -548,7 +569,7 @@ mod tests {
         }
         fn sync(&mut self) {
             let d = self.c.sync_all().unwrap();
-            self.m.follow(&d.moved, &d.upserted, self.c.entries()).unwrap();
+            self.m.follow(&Trail::new(&d.moved, &d.upserted, self.c.entries())).unwrap();
         }
         fn tags(&self, r: &str) -> Vec<&str> {
             self.m.tags(r).collect()
@@ -697,7 +718,7 @@ mod tests {
     #[test]
     fn tags_are_renamed_merged_and_taken_back() {
         let mut t = setup();
-        let e = |r: &str| Entry { rel: r.into(), kind: Kind::Other, size: 1, mtime: 1, key: 0, thumb: crate::ThumbState::None, meta: Default::default() };
+        let e = |r: &str| Entry { rel: r.into(), kind: Kind::Other, size: 1, mtime: 1, key: 0, thumb: crate::ThumbState::None, meta: Default::default(), added: 1, online: false };
         t.m.add_tag(&[e("a"), e("b")], "rock").unwrap();
         t.m.add_tag(&[e("b"), e("c")], "岩").unwrap();
         let tags = |m: &Marks| ["a", "b", "c"].map(|r| m.tags(r).collect::<Vec<_>>().join("+"));
@@ -724,7 +745,7 @@ mod tests {
     #[test]
     fn favourites_are_ordered_and_repointed() {
         let mut t = setup();
-        let e = |r: &str| Entry { rel: r.into(), kind: Kind::Dir, size: 0, mtime: 1, key: 0, thumb: crate::ThumbState::None, meta: Default::default() };
+        let e = |r: &str| Entry { rel: r.into(), kind: Kind::Dir, size: 0, mtime: 1, key: 0, thumb: crate::ThumbState::None, meta: Default::default(), added: 1, online: false };
         t.m.set_favorite(&[e("a"), e("b"), e("c")], true).unwrap();
         let order = |m: &Marks| m.favorites().iter().map(|f| f.path.clone()).collect::<Vec<_>>().concat();
         for (path, to, want) in [("a", 2, "bac"), ("a", 9, "bca"), ("a", 0, "abc"), ("b", 1, "abc"), ("b", 2, "abc"), ("c", 1, "acb"), ("x", 0, "acb")] {

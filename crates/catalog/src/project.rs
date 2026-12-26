@@ -121,6 +121,8 @@ pub struct Prefs {
     pub expanded: Vec<String>,
     pub tabs: Vec<TabPref>,
     pub tab: usize,
+    /// Tab of the shelf.
+    pub shelf: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -164,6 +166,12 @@ pub fn load_config<T: DeserializeOwned>(name: &str) -> Result<Option<T>> {
 
 pub fn save_config(name: &str, v: &impl Serialize) -> Result<()> {
     write_json(&data_roots()?.0.join(name), v)
+}
+
+/// Whether a path in the form the app uses lies outside of the project: `D:/a`, or `//server/share/a`.
+/// No name within a project can look like that.
+pub fn outside(rel: &str) -> bool {
+    matches!(rel.as_bytes(), [a, b':', ..] if a.is_ascii_alphabetic()) || rel.starts_with("//")
 }
 
 impl Project {
@@ -227,13 +235,34 @@ impl Project {
         self.cache_dir.join("thumbs").join(format!("{:02x}", key >> 56)).join(format!("{key:016x}.jpg"))
     }
 
+    /// The picture of a file outside of the project, with a note of its properties beside it.
+    pub fn outside_thumb(&self, key: u64) -> PathBuf {
+        self.cache_dir.join("outside").join(format!("{:02x}", key >> 56)).join(format!("{key:016x}.jpg"))
+    }
+
+    pub fn thumb_of(&self, e: &crate::Entry) -> PathBuf {
+        if outside(&e.rel) { self.outside_thumb(e.key) } else { self.thumb_path(e.key) }
+    }
+
     pub fn abs(&self, rel: &str) -> PathBuf {
-        if rel.is_empty() { self.root.clone() } else { self.root.join(rel.replace('/', "\\")) }
+        match rel {
+            "" => self.root.clone(),
+            // `D:` alone would mean the current folder of that drive.
+            r if r.ends_with(':') => PathBuf::from(format!("{r}\\")),
+            // Paths outside of the project replace the root here.
+            r => self.root.join(r.replace('/', "\\")),
+        }
+    }
+
+    /// The other way round: relative to the root, or as `outside` tells.
+    pub fn rel(&self, p: &Path) -> String {
+        let p = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy();
+        p.trim_start_matches(r"\\?\").replace('\\', "/").trim_end_matches('/').to_string()
     }
 
     /// Text shown and copied for an entry: `/Assets/a.png` or the full Windows path.
     pub fn display_path(&self, rel: &str, full: bool) -> String {
-        if full { self.abs(rel).to_string_lossy().into_owned() } else { format!("/{rel}") }
+        if full || outside(rel) { self.abs(rel).to_string_lossy().into_owned() } else { format!("/{rel}") }
     }
 }
 
@@ -255,12 +284,16 @@ pub struct Layout {
     pub details_open: bool,
     /// Folded sections of the side bar.
     pub closed: Vec<String>,
+    /// Sections of the side bar in their order; ones that are not named come last.
+    pub order: Vec<String>,
+    pub hidden: Vec<String>,
+    pub shelf_open: bool,
     pub window: Option<SavedWindow>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], window: None }
+        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None }
     }
 }
 
@@ -308,6 +341,18 @@ impl Recent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_outside_of_the_project() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::open_in(d.path(), &d.path().join("r"), &d.path().join("l")).unwrap();
+        for (rel, abs) in [("D:/a/b.png", r"D:\a\b.png"), ("G:", r"G:\"), ("//srv/share/x", r"\\srv\share\x")] {
+            assert!(outside(rel));
+            assert_eq!((p.abs(rel), p.rel(Path::new(abs)), p.display_path(rel, false)), (PathBuf::from(abs), rel.to_string(), abs.to_string()));
+        }
+        assert_eq!(p.rel(&p.root.join("a").join("b")), "a/b");
+        assert!(!outside("a/b") && !outside("") && !outside("::1"));
+    }
 
     #[test]
     fn settings_from_before_tabs_become_one_tab() {

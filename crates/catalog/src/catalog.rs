@@ -7,7 +7,9 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-const SCHEMA: i32 = 1;
+const SCHEMA: i32 = 2;
+/// Files whose content is only fetched when it is read.
+const ONLINE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 const IGNORED: &[&str] =
     &[".git", ".svn", ".hg", ".vs", "$recycle.bin", "system volume information", "thumbs.db", "desktop.ini"];
 
@@ -72,6 +74,10 @@ pub struct Entry {
     pub key: u64,
     pub thumb: ThumbState,
     pub meta: Meta,
+    /// When it came into the project, in the units of `mtime`; 0 if that is not known.
+    pub added: i64,
+    /// Reading it would download it. Only told for files outside of the project.
+    pub online: bool,
 }
 
 impl Entry {
@@ -81,7 +87,7 @@ impl Entry {
             Kind::Image | Kind::Mesh => ThumbState::Pending,
             _ => ThumbState::None,
         };
-        Self { rel: f.rel, kind: f.kind, size: f.size, mtime: f.mtime, key, thumb, meta: Meta::default() }
+        Self { rel: f.rel, kind: f.kind, size: f.size, mtime: f.mtime, key, thumb, meta: Meta::default(), added: 0, online: false }
     }
     pub fn name(&self) -> &str {
         self.rel.rsplit('/').next().unwrap()
@@ -104,6 +110,54 @@ struct Found {
     kind: Kind,
     size: u64,
     mtime: i64,
+    created: i64,
+    online: bool,
+}
+
+fn time(t: std::io::Result<std::time::SystemTime>) -> i64 {
+    t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| (d.as_nanos() / 100) as i64)
+}
+
+fn ignored(name: &str, more: &[String]) -> bool {
+    let n = name.to_lowercase();
+    // Files being unpacked wait in folders of this name (crates/files/src/archive.rs).
+    n.starts_with(".cliotheca-tmp-") || IGNORED.contains(&n.as_str()) || more.contains(&n)
+}
+
+/// What is directly in the folder at `dir`, whose path in the catalog is `rel`.
+fn scan(dir: &Path, rel: &str, more: &[String]) -> std::io::Result<Vec<Found>> {
+    use std::os::windows::fs::MetadataExt;
+    let mut out = vec![];
+    for e in std::fs::read_dir(dir)?.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        // On Windows this metadata comes with the listing: no extra disk access.
+        let Ok(m) = e.metadata() else { continue };
+        // Links and junctions are skipped: they can loop back into the project.
+        if ignored(&name, more) || m.is_symlink() {
+            continue;
+        }
+        let rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        out.push(if m.is_dir() {
+            Found { rel, kind: Kind::Dir, size: 0, mtime: 0, created: 0, online: false }
+        } else {
+            Found { rel, kind: Kind::of(&name), size: m.len(), mtime: time(m.modified()), created: time(m.created()), online: m.file_attributes() & ONLINE != 0 }
+        });
+    }
+    Ok(out)
+}
+
+/// A folder outside of the project. Nothing is opened, so nothing is downloaded.
+/// `online`: the drive does not tell which files are only online, so any may be.
+pub fn look(dir: &Path, rel: &str, online: bool) -> std::io::Result<Vec<Entry>> {
+    let found = scan(dir, rel, &[])?;
+    Ok(found.into_iter().map(|f| {
+        let on = (f.online || online) && f.kind != Kind::Dir;
+        let mut e = Entry::new(f);
+        if on {
+            (e.online, e.thumb) = (true, ThumbState::None);
+        }
+        e
+    }).collect())
 }
 
 /// Folders carry no identity of their own: judge by where their files went.
@@ -180,12 +234,14 @@ fn open_db(path: &Path) -> Result<Connection> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
     let v: i32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if v != SCHEMA {
+    if v == 1 {
+        db.execute_batch(&format!("ALTER TABLE entry ADD COLUMN added INTEGER NOT NULL DEFAULT 0; PRAGMA user_version={SCHEMA};"))?;
+    } else if v != SCHEMA {
         // Only a cache: rebuild instead of migrating.
         db.execute_batch(&format!(
             "DROP TABLE IF EXISTS entry;
              CREATE TABLE entry(rel TEXT PRIMARY KEY, kind INTEGER NOT NULL, size INTEGER NOT NULL,
-               mtime INTEGER NOT NULL, key INTEGER NOT NULL, thumb INTEGER NOT NULL, meta TEXT NOT NULL) WITHOUT ROWID;
+               mtime INTEGER NOT NULL, key INTEGER NOT NULL, thumb INTEGER NOT NULL, meta TEXT NOT NULL, added INTEGER NOT NULL) WITHOUT ROWID;
              PRAGMA user_version={SCHEMA};"
         ))?;
     }
@@ -193,7 +249,7 @@ fn open_db(path: &Path) -> Result<Connection> {
 }
 
 fn load(db: &Connection) -> Result<BTreeMap<String, Entry>> {
-    let mut st = db.prepare("SELECT rel,kind,size,mtime,key,thumb,meta FROM entry")?;
+    let mut st = db.prepare("SELECT rel,kind,size,mtime,key,thumb,meta,added FROM entry")?;
     let rows = st.query_map([], |r| {
         Ok(Entry {
             rel: r.get(0)?,
@@ -213,6 +269,8 @@ fn load(db: &Connection) -> Result<BTreeMap<String, Entry>> {
                 _ => ThumbState::None,
             },
             meta: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
+            added: r.get(7)?,
+            online: false,
         })
     })?;
     Ok(rows.map(|r| r.map(|e| (e.rel.clone(), e))).collect::<rusqlite::Result<_>>()?)
@@ -232,7 +290,7 @@ impl Catalog {
                 (open_db(&file).with_context(|| file.display().to_string())?, BTreeMap::new())
             }
         };
-        let ignore = IGNORED.iter().map(|s| s.to_string()).chain(p.shared.ignore.iter().map(|s| s.to_lowercase()));
+        let ignore = p.shared.ignore.iter().map(|s| s.to_lowercase());
         Ok(Self { root: p.root.clone(), ignore: ignore.collect(), db, entries })
     }
 
@@ -241,9 +299,7 @@ impl Catalog {
     }
 
     fn ignored(&self, name: &str) -> bool {
-        let n = name.to_lowercase();
-        // Files being unpacked wait in folders of this name (crates/files/src/archive.rs).
-        n.starts_with(".cliotheca-tmp-") || self.ignore.iter().any(|i| *i == n)
+        ignored(name, &self.ignore)
     }
 
     fn abs(&self, rel: &str) -> PathBuf {
@@ -256,36 +312,15 @@ impl Catalog {
         let mut out = vec![];
         let mut stack = vec![dir.to_string()];
         while let Some(d) = stack.pop() {
-            let rd = match std::fs::read_dir(self.abs(&d)) {
-                Ok(rd) => rd,
-                Err(e) if d == dir => return Err(e),
-                Err(_) => {
-                    unreadable.push(d);
-                    continue;
-                }
-            };
-            for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                // On Windows this metadata comes with the listing: no extra disk access.
-                let Ok(m) = e.metadata() else { continue };
-                // Links and junctions are skipped: they can loop back into the project.
-                if self.ignored(&name) || m.is_symlink() {
-                    continue;
-                }
-                let rel = if d.is_empty() { name.clone() } else { format!("{d}/{name}") };
-                if m.is_dir() {
+            match scan(&self.abs(&d), &d, &self.ignore) {
+                Ok(v) => {
                     if deep {
-                        stack.push(rel.clone());
+                        stack.extend(v.iter().filter(|f| f.kind == Kind::Dir).map(|f| f.rel.clone()));
                     }
-                    out.push(Found { rel, kind: Kind::Dir, size: 0, mtime: 0 });
-                } else {
-                    let mtime = m
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map_or(0, |d| (d.as_nanos() / 100) as i64);
-                    out.push(Found { rel, kind: Kind::of(&name), size: m.len(), mtime });
+                    out.extend(v);
                 }
+                Err(e) if d == dir => return Err(e),
+                Err(_) => unreadable.push(d),
             }
         }
         Ok(out)
@@ -380,12 +415,26 @@ impl Catalog {
                 moved.entry((e.ext(), e.size, e.mtime)).or_default().push(g);
             }
         }
-        let mut fresh = vec![];
+        let now = time(Ok(std::time::SystemTime::now()));
+        // On the first look nothing is known to be new, except by when the files were made.
+        let first = self.entries.is_empty();
+        let (mut fresh, mut dated) = (vec![], vec![]);
         for f in found {
-            if self.entries.get(&f.rel).is_some_and(|e| (e.kind, e.size, e.mtime) == (f.kind, f.size, f.mtime)) {
+            let made = if f.created == 0 { f.mtime } else { f.created }.clamp(1, now);
+            let old = self.entries.get(&f.rel);
+            if let Some(e) = old.filter(|e| (e.kind, e.size, e.mtime) == (f.kind, f.size, f.mtime)) {
+                // Seen by an older version, which did not write this down.
+                if e.added == 0 {
+                    dated.push(Entry { added: made, ..e.clone() });
+                }
                 continue;
             }
-            fresh.push(Entry::new(f));
+            let added = match old {
+                Some(e) if e.added != 0 => e.added,
+                None if !first => now,
+                _ => made,
+            };
+            fresh.push(Entry { added, ..Entry::new(f) });
         }
         let mut wanted: HashMap<(String, u64, i64), Vec<usize>> = HashMap::new();
         for (i, e) in fresh.iter().enumerate().filter(|(_, e)| e.kind != Kind::Dir) {
@@ -410,11 +459,12 @@ impl Catalog {
         let mut moved = vec![];
         for (o, n) in pairs {
             let (old, e) = (&self.entries[&o], &mut fresh[n]);
-            (e.key, e.thumb, e.meta) = (old.key, old.thumb, old.meta.clone());
+            (e.key, e.thumb, e.meta, e.added) = (old.key, old.thumb, old.meta.clone(), old.added);
             moved.push((o, e.rel.clone()));
         }
         let old: Vec<&Entry> = gone.iter().filter_map(|g| self.entries.get(g)).collect();
         moved.extend(moved_dirs(&moved, &old, &fresh));
+        fresh.append(&mut dated);
         let delta = Delta { upserted: fresh, removed: gone, moved };
         if !delta.is_empty() {
             let tx = self.db.transaction()?;
@@ -451,14 +501,15 @@ impl Catalog {
 }
 
 fn write(db: &Connection, e: &Entry) -> Result<()> {
-    db.prepare_cached("INSERT OR REPLACE INTO entry VALUES(?1,?2,?3,?4,?5,?6,?7)")?.execute(params![
+    db.prepare_cached("INSERT OR REPLACE INTO entry VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?.execute(params![
         e.rel,
         e.kind as i64,
         e.size as i64,
         e.mtime,
         e.key as i64,
         e.thumb as i64,
-        serde_json::to_string(&e.meta)?
+        serde_json::to_string(&e.meta)?,
+        e.added
     ])?;
     Ok(())
 }
@@ -521,6 +572,50 @@ mod tests {
         check(&mut t);
         let again = Catalog::open(&t.p).unwrap();
         assert_eq!(again.entries(), t.c.entries());
+    }
+
+    #[test]
+    fn knows_when_files_came() {
+        let mut t = setup();
+        let old = t.c.entries()["Tex/a.png"].added;
+        assert!(old > 0 && t.c.entries()["Tex"].added > 0);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        // Written long ago, but new here.
+        let f = t.p.abs("Tex/late.png");
+        fs::write(&f, "late").unwrap();
+        fs::File::options().write(true).open(&f).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1)).unwrap();
+        fs::write(t.p.abs("Tex/a.png"), "changed").unwrap();
+        fs::rename(t.p.abs("Tex/c.hda"), t.p.abs("c2.hda")).unwrap();
+        let c = t.c.entries()["Tex/c.hda"].added;
+        t.c.sync_all().unwrap();
+        assert!(t.c.entries()["Tex/late.png"].added > old);
+        assert_eq!((t.c.entries()["Tex/a.png"].added, t.c.entries()["c2.hda"].added), (old, c));
+    }
+
+    #[test]
+    fn takes_over_an_older_catalog() {
+        let mut t = setup();
+        let k = t.c.entries()["Tex/a.png"].key;
+        t.c.set_thumb("Tex/a.png", k, ThumbState::Ready, None).unwrap();
+        t.c.db.execute_batch("ALTER TABLE entry DROP COLUMN added; PRAGMA user_version=1;").unwrap();
+        let mut c = Catalog::open(&t.p).unwrap();
+        assert_eq!((c.entries()["Tex/a.png"].thumb, c.entries()["Tex/a.png"].added), (ThumbState::Ready, 0));
+        let d = c.sync_all().unwrap();
+        assert!(d.removed.is_empty() && d.moved.is_empty() && d.upserted.len() == 5);
+        assert!(c.entries()["Tex/a.png"].added > 0 && c.entries()["Tex/a.png"].thumb == ThumbState::Ready);
+        assert!(c.sync_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn looks_into_other_folders() {
+        let t = setup();
+        let v = look(&t.p.abs("Tex"), "D:/Tex", false).unwrap();
+        let mut n: Vec<_> = v.iter().map(|e| (e.rel.as_str(), e.thumb)).collect();
+        n.sort_by_key(|x| x.0);
+        assert_eq!(n, [("D:/Tex/Sub", ThumbState::None), ("D:/Tex/a.png", ThumbState::Pending), ("D:/Tex/c.hda", ThumbState::None)]);
+        let v = look(&t.p.abs("Tex"), "G:", true).unwrap();
+        assert!(v.iter().all(|e| e.online == (e.kind != Kind::Dir) && e.thumb == ThumbState::None));
+        assert!(look(&t.p.abs("gone"), "x", false).is_err());
     }
 
     #[test]
