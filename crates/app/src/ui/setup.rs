@@ -115,10 +115,14 @@ fn card(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
 }
 
 fn named(id: impl Into<ElementId>, on: bool, name: impl Into<SharedString>, note: Option<SharedString>) -> Stateful<Div> {
+    named_in(id, on, true, name, note)
+}
+
+fn named_in(id: impl Into<ElementId>, on: bool, can: bool, name: impl Into<SharedString>, note: Option<SharedString>) -> Stateful<Div> {
     let t = th();
     // As wide as its text at least, with room for the sign whether it is there or not, so that nothing moves.
     card(id, on).flex_auto().max_w_full().min_w(s(100.0)).px(s(10.0)).py(s(6.0))
-        .child(div().flex().items_center().gap(s(6.0)).text_color(rgb(if on { t.strong } else { t.item })).child(text(name)).child(div().flex_none().when(!on, |d| d.invisible()).child("✓")))
+        .child(div().flex().items_center().gap(s(6.0)).text_color(rgb(if on { t.strong } else { t.item })).child(text(name)).when(on || can, |d| d.child(div().flex_none().when(!on, |d| d.invisible()).child("✓"))))
         .children(note.map(|n| div().text_size(s(t.size_small)).text_color(rgb(if on { t.dim_on } else { t.dim })).child(n)))
 }
 
@@ -393,7 +397,7 @@ impl Main {
         let scales = SCALES.iter().map(|&v| named(("scale", v as usize), look.scale == v, format!("{v}%{}", if v == 100 { "（既定）" } else { "" }), None).min_w(s(80.0)).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.scale = v, w, cx)))).collect::<Vec<_>>();
         let fonts = FONTS.iter().map(|x| {
             let (on, face) = (look.font == x.0, theme::installed(x.0));
-            let d = named(x.0, on, x.1, Some(if face.is_some() { "Cliotheca あア亜 Aa 123" } else { "未インストール" }.into())).w(s(232.0)).flex_none();
+            let d = named_in(x.0, on, face.is_some(), x.1, Some(if face.is_some() { "Cliotheca あア亜 Aa 123" } else { "未インストール" }.into())).w(s(248.0)).flex_none();
             match face {
                 Some(f) => d.font(Font { family: f.into(), ..t.font.clone() }).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.font = x.0.into(), w, cx))),
                 None => d.cursor_default().border_color(rgba(0)).tab_stop(false),

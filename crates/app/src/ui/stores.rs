@@ -14,7 +14,7 @@ fn env_line(variable: &str, root: &Path) -> String {
 
 fn mono(x: impl Into<SharedString>) -> Div {
     let t = th();
-    div().flex_1().min_w_0().px(s(10.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(t.field)).font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(x.into())
+    div().flex_1().min_w(s(160.0)).px(s(10.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(t.field)).font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(x.into())
 }
 
 impl Main {
@@ -113,7 +113,7 @@ impl Main {
         let t = th();
         let (Some(o), Some(x)) = (&self.open, &self.setup) else { return div().child(say("プロジェクトを開くと設定できます")) };
         let root = o.project.root.to_string_lossy().into_owned();
-        let row = |name: &'static str| div().flex().items_center().gap(s(10.0)).child(div().w(s(110.0)).flex_none().child(name));
+        let row = |name: &'static str| div().flex().flex_wrap().items_center().gap(s(10.0)).child(div().w(s(110.0)).flex_none().child(name));
         let typed = x.variable.read(cx).text().trim().trim_start_matches('$').to_string();
         let example = valid_variable(&typed).then(|| env_line(&typed, &o.project.root));
         let wrong = !typed.is_empty() && example.is_none();
@@ -138,7 +138,7 @@ impl Main {
             .child(match example {
                 Some(e) => {
                     let line = e.clone();
-                    div().flex().items_center().gap(s(8.0)).child(mono(e)).child(plain("copy-env", "コピー").on_click(cx.listener(move |m, _, _, cx| {
+                    div().flex().flex_wrap().items_center().gap(s(8.0)).child(mono(e)).child(plain("copy-env", "コピー").on_click(cx.listener(move |m, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(line.clone()));
                         m.note = Some("コピーしました".into());
                         cx.notify();
@@ -222,7 +222,7 @@ impl Main {
     pub(super) fn home_body(&self, to: &Path, used: bool, error: Option<&str>, cx: &mut Context<Self>) -> Div {
         let t = th();
         let now = clio_catalog::places().map_or(String::new(), |p| p.1.to_string_lossy().into_owned());
-        let line = |a: &'static str, b: String| div().flex().items_center().gap(s(8.0)).child(div().w(s(70.0)).flex_none().text_color(rgb(t.dim)).child(a)).child(mono(b));
+        let line = |a: &'static str, b: String| div().flex().flex_wrap().items_center().gap(s(8.0)).child(div().w(s(70.0)).flex_none().text_color(rgb(t.dim)).child(a)).child(mono(b));
         let lost = self.homeless.is_some();
         let what = match (lost, used) {
             (true, _) => "ここにある個人データを使います。",
