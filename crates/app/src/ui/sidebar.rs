@@ -1,5 +1,6 @@
 //! Left side: sections that fold, in one scrolling list.
 use super::frame::{band, text, tip};
+use super::context::On;
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -86,6 +87,7 @@ impl Main {
             div()
                 .id(id)
                 .w_full()
+                .relative()
                 .h(s(t.side_row))
                 .flex()
                 .items_center()
@@ -129,7 +131,8 @@ impl Main {
                     (Some(o), true) => o.project.name.clone(),
                     _ => rel.rsplit('/').next().unwrap_or_default().to_string(),
                 };
-                let (go, toggle) = (rel.clone(), rel.clone());
+                let (go, toggle, ask) = (rel.clone(), rel.clone(), rel.clone());
+                let name = self.rename_box(files::TREE, rel).map_or_else(|| text(name), |b| b).flex_1().min_w_0();
                 let mark = (r.has_children && r.depth > 0).then(|| icon(if r.open { "down" } else { "right" }, 9.0, t.faint));
                 line(("tree", i), *rel == self.tabs.cur().p.folder)
                     .pl(s(6.0 + r.depth as f32 * 12.0))
@@ -148,8 +151,14 @@ impl Main {
                         ),
                     )
                     .child(icon("folder", 15.0, t.folder[0]))
-                    .child(text(name).flex_1().min_w_0())
+                    .child(name)
+                    .children(self.zone(rel, cx))
+                    .when(self.is_cut(rel), |d| d.opacity(0.5))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| m.go(go.clone(), cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
+                        cx.stop_propagation();
+                        m.open_context(On::Tree, vec![ask.clone()], e.position, w, cx)
+                    }))
                     .into_any_element()
             }
             SideRow::Tag(tag) => {
@@ -182,8 +191,14 @@ impl Main {
             _ => icon("file", 14.0, t.dim),
         };
         let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(path, self.prefs.full_paths));
-        let (open, remove) = (path.to_string(), path.to_string());
+        let (open, remove, ask) = (path.to_string(), path.to_string(), path.to_string());
+        let zone = e.filter(|e| e.kind == Kind::Dir).and_then(|_| self.zone(path, cx));
         row.group("fav")
+            .children(zone)
+            .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
+                cx.stop_propagation();
+                m.open_context(On::Favorite, vec![ask.clone()], e.position, w, cx)
+            }))
             .tooltip(tip(if lost { format!("見つかりません: {full}") } else { full }))
             .child(mark)
             .child(text(label).flex_1().min_w_0().when(lost, |d| d.text_color(rgb(t.faint))))

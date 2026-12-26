@@ -1,5 +1,6 @@
 //! The file pane: toolbar, filters, tiles or list, and the bar below.
 use super::details::kind_name;
+use super::context::On;
 use super::frame::{Drag, button, icon_button, text, tip};
 use super::*;
 use clio_catalog::SortKey;
@@ -63,7 +64,11 @@ impl Main {
     }
 
     pub(super) fn columns(&self, window: &Window) -> usize {
-        self.grid(self.tabs.tab().at, window).0
+        self.columns_of(self.tabs.tab().at, window)
+    }
+
+    pub(super) fn columns_of(&self, p: usize, window: &Window) -> usize {
+        self.grid(p, window).0
     }
 
     /// `size` in pixels before the display's own scaling.
@@ -91,13 +96,28 @@ impl Main {
         center.text_color(rgb(color)).text_size(px(font)).child(label).into_any_element()
     }
 
-    fn item(&self, rel: &str, id: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        let r = rel.to_string();
+    fn item(&self, p: usize, e: &Entry, id: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let rel = &e.rel;
+        let (r, r2) = (rel.to_string(), rel.to_string());
+        // Where the menu key opens its menu.
+        let mark = (p == self.tabs.tab().at && self.tabs.cur().anchor.as_ref() == Some(rel)).then(|| {
+            let at = self.anchor_at.clone();
+            canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full()
+        });
+        let zone = (e.kind == Kind::Dir).then(|| self.zone(rel, cx)).flatten();
         div().id(id).flex_none().on_mouse_down(MouseButton::Left, cx.listener(move |m, e, w, cx| {
             cx.stop_propagation();
             w.focus(&m.focus, cx);
             m.press_item(&r, e, cx)
         }))
+        .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
+            cx.stop_propagation();
+            m.context_on_item(&r2, e.position, w, cx)
+        }))
+        .relative()
+        .when(self.is_cut(rel), |d| d.opacity(0.5))
+        .children(mark)
+        .children(zone)
     }
 
     /// Asks for pictures of what is on screen in all panes, then one screen further in both directions.
@@ -159,11 +179,12 @@ impl Main {
                 let pic = self.picture(&e, px_side, scale);
                 let more = if dir { String::new() } else { [e.ext().to_uppercase(), summary(&e)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("  ") };
                 let ring = if on { t.accent } else if dir { t.pane } else { t.raised };
-                let label = div().px(s(6.0)).pt(s(4.0))
-                    .child(text(e.name().to_string()).text_size(s(t.size_list)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.item)).when(dir, |d| d.text_center()))
+                let name = self.rename_box(self.tabs.pane(p).id, &e.rel)
+                    .unwrap_or_else(|| text(e.name().to_string()).text_size(s(t.size_list)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.item)).when(dir, |d| d.text_center()));
+                let label = div().px(s(6.0)).pt(s(4.0)).child(name)
                     .child(text(more).text_size(s(t.size_tiny)).text_color(rgb(t.faint)));
                 row = row.child(
-                    self.item(&e.rel, i, cx)
+                    self.item(p, &e, i, cx)
                         .w(s(w))
                         .h(s(w + LABEL_H))
                         .relative()
@@ -240,7 +261,7 @@ impl Main {
             let mono = |x: String, w: f32| dim(x, w).font(t.mono.clone()).text_size(s(t.size_small));
             let kind = if dir { kind_name(&e) } else { e.ext().to_uppercase() };
             Some(
-                self.item(&e.rel, i, cx)
+                self.item(p, &e, i, cx)
                     .w_full()
                     .h(s(t.list_row))
                     .px(s(12.0))
@@ -252,7 +273,8 @@ impl Main {
                     .when(on, |d| d.bg(rgb(t.selected)))
                     .when(!on, |d| d.hover(|x| x.bg(rgb(t.band))))
                     .child(
-                        div().flex_1().min_w_0().flex().items_center().gap(s(8.0)).child(div().flex_none().size(s(icon_size)).child(pic)).child(text(e.name().to_string()).min_w_0())
+                        div().flex_1().min_w_0().flex().items_center().gap(s(8.0)).child(div().flex_none().size(s(icon_size)).child(pic))
+                            .child(self.rename_box(self.tabs.pane(p).id, &e.rel).unwrap_or_else(|| text(e.name().to_string()).min_w_0()))
                             .when(self.marks.is_favorite(&e.rel), |d| d.child(icon("star-on", 11.0, t.warn))),
                     )
                     .when(fit.place, |d| d.child(dim(format!("/{}", e.rel.rsplit_once('/').map_or("", |(d, _)| d)), 132.0)))
@@ -279,7 +301,9 @@ impl Main {
         let pane = div().id(("pane", self.tabs.pane(i).id)).flex_none().w(s(w)).h(s(h)).flex().flex_col().bg(rgb(t.pane)).border_1().border_color(rgb(t.pane_edge)).rounded(s(t.r_pane)).overflow_hidden()
             // Before anything inside reacts to the click.
             .capture_any_mouse_down(cx.listener(move |m, _, _, cx| m.activate(i, cx)));
-        let files = div().flex_1().min_h_0();
+        let at = self.pane_at[i].clone();
+        let folder = self.tabs.pane(i).p.folder.clone();
+        let files = div().flex_1().min_h_0().relative().child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full()).children(self.zone(&folder, cx));
         let files = if self.tabs.pane(i).items.is_empty() {
             let hint = match (self.loaded, self.tabs.pane(i).filter.active()) {
                 (false, _) => "読み込み中…",
@@ -302,6 +326,10 @@ impl Main {
         let files = files.on_mouse_down(MouseButton::Left, cx.listener(|m, _, _, cx| {
             m.tabs.cur_mut().selected.clear();
             cx.notify();
+        }))
+        .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| {
+            m.tabs.cur_mut().selected.clear();
+            m.open_context(On::Blank, vec![], e.position, w, cx);
         }));
         pane.child(self.toolbar(i, w, cx)).children(self.tabs.pane(i).filters_open.then(|| self.filter_bar(i, cx))).child(files).child(self.bottom_bar(i, w, cx))
     }
@@ -326,7 +354,7 @@ impl Main {
         let last = crumbs.len().saturating_sub(1);
         let crumbs: Vec<_> = crumbs.into_iter().enumerate().flat_map(|(i, (name, rel))| {
             let slash = (i > 0).then(|| div().flex_none().text_color(rgb(0x6a6a6a)).child(if self.prefs.full_paths { "\\" } else { "/" }).into_any_element());
-            let part = div().id(("crumb", i)).min_w(s(12.0)).child(text(name)).text_color(rgb(if i == last { t.strong } else { t.dim })).cursor_pointer()
+            let part = div().id(("crumb", i)).relative().children(self.zone(&rel, cx)).min_w(s(12.0)).child(text(name)).text_color(rgb(if i == last { t.strong } else { t.dim })).cursor_pointer()
                 .hover(|x| x.text_color(rgb(t.strong)))
                 .when(i == last, |d| d.flex_none().max_w_full().font_weight(FontWeight::SEMIBOLD))
                 .on_click(cx.listener(move |m, _, _, cx| m.go(rel.clone(), cx)));

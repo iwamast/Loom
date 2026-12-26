@@ -345,6 +345,11 @@ impl Render for Main {
         if let Some(t) = self.typed.take() {
             window.on_next_frame(move |_, _| log(|| format!("result shown after {:.0} ms", t.elapsed().as_secs_f64() * 1e3)));
         }
+        self.zones.clear();
+        self.check_cut();
+        if self.carry.as_ref().is_some_and(|c| c.outside) && !cx.has_active_drag() {
+            self.carry = None; // left the window again
+        }
         let t = th();
         let (side_w, details_w) = self.panels(window);
         let title = self.title_bar(window, cx);
@@ -362,6 +367,11 @@ impl Render for Main {
         let ask = canvas(cx.processor(|m, _: Bounds<Pixels>, w, _| m.request(w)), |_, _, _, _| {}).absolute().size_0();
         let details = if self.layout.details_open { self.details(details_w, window, cx).into_any_element() } else { self.details_strip(cx).into_any_element() };
         let quick = self.quick.is_open().then(|| self.quick_panel(window, cx));
+        let over: Vec<AnyElement> = self.carry_signs().into_iter()
+            .chain(self.progress(cx).map(IntoElement::into_any_element))
+            .chain(self.dialog(window, cx).map(IntoElement::into_any_element))
+            .chain(self.context_menu(cx))
+            .collect();
         let gap = if self.layout.details_open { self.splitter(Drag::Details, cx).into_any_element() } else { div().w(s(MARGIN)).flex_none().into_any_element() };
         div()
             .size_full()
@@ -377,6 +387,27 @@ impl Render for Main {
             .on_key_down(cx.listener(|m, e, w, cx| m.key(e, w, cx)))
             .on_mouse_move(cx.listener(|m, e, w, cx| m.mouse_move(e, w, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|m, _, _, cx| m.mouse_up(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|m, _, _, cx| m.mouse_up(cx)))
+            // Elements hear nothing of a pressed mouse that has left the window.
+            .child(canvas(|_, _, _| {}, {
+                let me = cx.entity();
+                move |_, _, w, _| w.on_mouse_event(move |e: &MouseMoveEvent, phase, w, cx| {
+                    if phase == DispatchPhase::Bubble && !Bounds::new(Point::default(), w.viewport_size()).contains(&e.position) {
+                        me.update(cx, |m, cx| m.mouse_move(e, w, cx));
+                    }
+                })
+            }).absolute().size_0())
+            .on_modifiers_changed(cx.listener(|m, e: &ModifiersChangedEvent, _, cx| {
+                if let Some(c) = m.carry.as_mut().filter(|c| !c.outside) {
+                    c.keys = (e.modifiers.control, e.modifiers.shift);
+                    cx.notify();
+                }
+            }))
+            .on_drag_move(cx.listener(|m, e: &DragMoveEvent<ExternalPaths>, _, cx| {
+                let paths = e.drag(cx).clone();
+                m.carried_in(&paths, e.event.position, win::drag_keys(), cx)
+            }))
+            .on_drop(cx.listener(|m, _: &ExternalPaths, _, cx| m.let_go(cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|m, _, _, cx| m.travel(true, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|m, _, _, cx| m.travel(false, cx)))
             .when(matches!(self.drag, Some(Drag::Side | Drag::Details | Drag::Ratio)), |d| {
@@ -393,5 +424,6 @@ impl Render for Main {
             .child(ask)
             // Below the title bar, so that the window can still be moved.
             .children(quick.map(|q| div().absolute().top(s(TITLE_H)).left_0().right_0().bottom_0().child(q)))
+            .children(over)
     }
 }

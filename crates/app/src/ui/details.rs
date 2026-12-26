@@ -1,5 +1,5 @@
 //! Right side: preview and facts about the selection. Folds into a narrow strip.
-use super::frame::{band, button, icon_button};
+use super::frame::{band, button, icon_button, tip};
 use super::*;
 
 impl Main {
@@ -38,7 +38,7 @@ impl Main {
             .child(icon_button("fold", "fold", "右にたたむ", false).on_click(cx.listener(|m, _, _, cx| m.fold_details(false, cx))));
         let panel = div().id("details-panel").w(s(width)).flex_none().h_full().overflow_y_scroll().bg(rgb(t.side)).border_1().border_color(rgb(t.pane_edge));
         let panel = panel.rounded(s(t.r_panel)).flex().flex_col().text_size(s(t.size_list)).child(head);
-        let copy = button("copy", "パスをコピー").flex_1().justify_center().h(s(28.0)).on_click(cx.listener(|m, _, _, cx| m.copy_paths(cx)));
+        let copy = button("copy", "パスをコピー").tooltip(tip("Ctrl+Shift+C")).flex_1().justify_center().h(s(28.0)).on_click(cx.listener(|m, _, _, cx| m.copy_paths(&m.selection(), cx)));
         if self.tabs.cur().selected.len() > 1 {
             let sum = self.tabs.cur().selected.iter().filter_map(|r| self.entries.get(r)).map(|e| e.size).sum();
             return panel

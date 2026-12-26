@@ -50,6 +50,11 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn select(&mut self, r: Range<usize>, cx: &mut Context<Self>) {
+        (self.selected, self.reversed) = (r, false);
+        cx.notify();
+    }
+
     fn caret(&self) -> usize {
         if self.reversed { self.selected.start } else { self.selected.end }
     }

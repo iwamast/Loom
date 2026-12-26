@@ -7,7 +7,7 @@ const OFFERED: usize = 14;
 
 impl Main {
     pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
-        [&self.search, &self.tag_input, &self.name_input].iter().any(|i| i.read(cx).focus.is_focused(window))
+        [&self.search, &self.tag_input, &self.name_input, &self.rename_input].iter().any(|i| i.read(cx).focus.is_focused(window))
     }
 
     fn marked(&mut self, r: anyhow::Result<bool>, cx: &mut Context<Self>) {
@@ -26,7 +26,11 @@ impl Main {
     }
 
     fn chosen(&self) -> Vec<Entry> {
-        self.tabs.cur().selected.iter().filter_map(|r| self.entries.get(r)).cloned().collect()
+        self.entries_of(&self.selection())
+    }
+
+    fn entries_of(&self, rels: &[String]) -> Vec<Entry> {
+        rels.iter().filter_map(|r| self.entries.get(r)).cloned().collect()
     }
 
     fn add_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
@@ -56,6 +60,22 @@ impl Main {
 
     /// Keys while typing a tag or the name of a favourite.
     pub(super) fn marks_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.rename_input.read(cx).focus.is_focused(window) {
+            if self.rename_input.read(cx).composing() {
+                return;
+            }
+            match e.keystroke.key.as_str() {
+                "enter" if !self.finish_rename(true, cx) => {}
+                "enter" => window.focus(&self.focus, cx),
+                "escape" => {
+                    self.files.renaming = None;
+                    window.focus(&self.focus, cx);
+                }
+                _ => return,
+            }
+            cx.notify();
+            return cx.stop_propagation();
+        }
         let naming = self.name_input.read(cx).focus.is_focused(window);
         let input = if naming { &self.name_input } else { &self.tag_input }.clone();
         if input.read(cx).composing() {
@@ -78,7 +98,11 @@ impl Main {
 
     /// Adds the selection (or the open folder) to the favourites; takes it out when all of it is in.
     pub(super) fn toggle_favorite(&mut self, cx: &mut Context<Self>) {
-        let mut of = self.chosen();
+        self.toggle_favorite_of(&self.selection(), cx);
+    }
+
+    pub(super) fn toggle_favorite_of(&mut self, rels: &[String], cx: &mut Context<Self>) {
+        let mut of = self.entries_of(rels);
         if of.is_empty() {
             of.extend(self.entries.get(&self.tabs.cur().p.folder).cloned());
         }
@@ -98,7 +122,7 @@ impl Main {
     pub(super) fn start_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let one = self.tabs.cur().selected.first().filter(|_| self.tabs.cur().selected.len() == 1);
         let Some(path) = [self.favorite.as_ref(), one, Some(&self.tabs.cur().p.folder)].into_iter().flatten().find(|p| self.marks.is_favorite(p)).cloned() else {
-            self.note = Some("F2 は、お気に入りの表示名を変えるキーです（ファイル名は変わりません）".into());
+            self.note = Some("名前を変えるファイルやフォルダを選んでください".into());
             return cx.notify();
         };
         let label = self.marks.favorites().iter().find(|f| f.path == path).map_or(String::new(), |f| f.label().to_string());

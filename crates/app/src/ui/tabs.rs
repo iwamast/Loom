@@ -83,6 +83,14 @@ impl Main {
         self.switched(t, cx);
     }
 
+    /// A folder in a tab of its own, beside the current one.
+    pub(super) fn open_tab(&mut self, folder: String, cx: &mut Context<Self>) {
+        self.change_tabs(|t| {
+            t.add();
+            t.cur_mut().go(folder);
+        }, cx);
+    }
+
     pub(super) fn close_tab(&mut self, cx: &mut Context<Self>) {
         let id = self.tabs.tab().id;
         self.change_tabs(|t| t.close(id), cx);
@@ -151,7 +159,9 @@ impl Main {
                 .text_color(rgb(if on { t.strong } else { t.dim }))
                 .when(on, |d| d.bg(rgb(t.band)))
                 .when(!on, |d| d.hover(|x| x.bg(rgb(t.side))))
+                .relative()
                 .tooltip(tip(full.join("　|　")))
+                .children(self.zone(&tab.panes[tab.at].p.folder, cx))
                 .children(row)
                 .child(
                     div().id("close").size(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).hover(|x| x.bg(rgb(t.hover)))

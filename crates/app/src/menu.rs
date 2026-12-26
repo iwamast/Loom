@@ -149,6 +149,22 @@ impl Menu {
         }
     }
 
+    /// The first order again. Tools that were added stay in the menu of items.
+    pub fn reset(&mut self, blank: bool) {
+        let own: Vec<String> = self.tools.iter().map(|t| format!("tool:{}", t.id)).filter(|t| !Self::default().items.contains(t)).collect();
+        for t in known_tools() {
+            if !self.tools.iter().any(|o| o.id == t.id) {
+                self.tools.push(t);
+            }
+        }
+        let mut d = Self::default();
+        if !blank {
+            let at = d.items.iter().rposition(|i| i.starts_with("tool:")).map_or(0, |i| i + 1);
+            d.items.splice(at..at, own);
+        }
+        *self.list(blank) = std::mem::take(d.list(blank));
+    }
+
     pub fn remove_tool(&mut self, id: &str) {
         self.tools.retain(|t| t.id != id);
         let entry = format!("tool:{id}");
@@ -357,6 +373,9 @@ mod tests {
         assert_eq!(m.label("tool:t1").0, "B");
         let back: Menu = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
         assert_eq!(back, m);
+        m.items.clear();
+        m.reset(false);
+        assert_eq!(m, back);
         m.remove_tool("t1");
         assert_eq!(m, Menu::default());
     }

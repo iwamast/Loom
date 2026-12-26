@@ -208,7 +208,7 @@ impl Main {
     pub(super) fn quick_key(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
         if e.keystroke.modifiers.control {
             if e.keystroke.key == "c" {
-                self.copy_paths(cx);
+                self.copy_paths(&self.selection(), cx);
             }
             return;
         }

@@ -1,5 +1,10 @@
 //! Main window. This file holds its state and what can be done; the modules below draw it.
+mod context;
 mod details;
+mod dialog;
+mod drop;
+mod editor;
+mod files;
 mod find;
 mod frame;
 mod input;
@@ -9,6 +14,8 @@ mod quick;
 mod sidebar;
 mod tabs;
 mod work;
+#[cfg(test)]
+mod tests;
 
 use crate::engine::{Engine, Event};
 use crate::filter::{self, Filter};
@@ -16,7 +23,7 @@ use crate::icons::icon;
 use crate::images::{Images, Loaded, Want};
 use crate::listing::{self, Entries, TreeRow};
 use crate::theme::{s, shade, th};
-use crate::{dragout, log};
+use crate::{dragout, log, win};
 use frame::Drag;
 use clio_catalog::{Entry, Kind, Layout, Marks, Prefs, Project, Recent, SavedWindow, ThumbState, ViewMode};
 use futures::StreamExt;
@@ -25,7 +32,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::*;
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -103,6 +110,18 @@ pub struct Main {
     sent_visible: Vec<String>,
     pending: usize,
     quick: quick::QuickLook,
+    files: files::Files,
+    rename_input: Entity<input::TextInput>,
+    /// The first one is on screen.
+    dialogs: VecDeque<dialog::Dialog>,
+    menu_set: crate::menu::Menu,
+    context: Option<context::ContextMenu>,
+    carry: Option<drop::Carry>,
+    /// Places to drop files on, gathered while drawing.
+    zones: Vec<(Bounds<Pixels>, String)>,
+    /// Where the last clicked item and the panes were drawn.
+    anchor_at: Rc<Cell<Bounds<Pixels>>>,
+    pane_at: [Rc<Cell<Bounds<Pixels>>>; 2],
     /// For measurements: logged once everything on screen has its picture.
     ready_logged: bool,
 }
@@ -152,9 +171,12 @@ impl Main {
         })
         .detach();
         let me = cx.entity().downgrade();
-        window.on_window_should_close(cx, move |_, cx| {
-            let _ = me.update(cx, |m, _| m.save_prefs());
-            true
+        window.on_window_should_close(cx, move |w, cx| {
+            me.update(cx, |m, cx| {
+                m.save_prefs();
+                m.may_close(w, cx)
+            })
+            .unwrap_or(true)
         });
         cx.observe_window_bounds(window, |m, w, _| {
             m.layout.window = match w.window_bounds() {
@@ -182,15 +204,23 @@ impl Main {
         let name_input = cx.new(input::TextInput::new);
         let naming_focus = name_input.read(cx).focus.clone();
         cx.on_blur(&naming_focus, window, |m, _, cx| m.finish_naming(cx)).detach();
+        let rename_input = cx.new(input::TextInput::new);
+        let rename_focus = rename_input.read(cx).focus.clone();
+        cx.on_blur(&rename_focus, window, |m, _, cx| {
+            m.finish_rename(false, cx);
+        }).detach();
+        let (menu_set, menu_error) = crate::menu::Menu::load();
         let start = arg.or_else(|| recent.roots.first().cloned());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, marks: Marks::default(), tag_input, name_input, naming: None, favorite: None, meta_changed: false, relisting: false, typed: None, error: None, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, marks: Marks::default(), tag_input, name_input, naming: None, favorite: None, meta_changed: false, relisting: false, typed: None, error: menu_error, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
             asks: [None, None], drag: None, sent_visible: vec![],
             pending: 0, quick: Default::default(), ready_logged: false,
+            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(),
         };
+        m.listen_to_jobs(window, cx);
         if let Some(p) = start {
             m.open_project(p, window, cx);
         }
@@ -224,6 +254,10 @@ impl Main {
 
     fn open_project(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = Menu::None;
+        if self.busy() {
+            self.note = Some("ファイルの処理が終わってから切り替えてください".into());
+            return cx.notify();
+        }
         self.opening += 1;
         let ticket = self.opening;
         // Off the UI thread: a sleeping disk or dead network path can take seconds.
@@ -246,6 +280,7 @@ impl Main {
     fn switch_to(&mut self, project: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
         self.close_quick(cx);
+        self.forget_undo();
         self.open = None; // stops the old engine and its worker
         self.images.clear(window);
         self.entries.clear();
@@ -272,6 +307,7 @@ impl Main {
                 }
                 let r = this.update_in(cx, |m, window, cx| {
                     m.engine_events(batch, window);
+                    m.settle(window, cx);
                     m.relist_soon(cx);
                     m.sync_quick(cx);
                     cx.notify();
@@ -306,6 +342,8 @@ impl Main {
                     for e in &d.upserted {
                         self.entries.insert(e.rel.clone(), e.clone());
                     }
+                    // Before the guesses of the catalog.
+                    self.take_notes();
                     self.follow(&d.moved, &d.upserted);
                     relist = true;
                 }
@@ -441,7 +479,13 @@ impl Main {
         if e.pressed_button != Some(MouseButton::Left) {
             self.press = None;
             self.drag = None;
+            if self.carry.take_if(|c| !c.outside).is_some() {
+                cx.notify();
+            }
             return;
+        }
+        if self.carry.is_some() {
+            return self.carry_on(e, window, cx);
         }
         if self.drag.is_some() {
             return self.mouse_drag(e, window, cx);
@@ -451,32 +495,17 @@ impl Main {
         if f32::from(d.x).abs().max(f32::from(d.y).abs()) < 5.0 {
             return;
         }
-        let Some(o) = &self.open else { return };
-        let paths: Vec<PathBuf> = if self.tabs.cur().selected.contains(rel) {
-            self.tabs.cur().selected.iter().map(|r| o.project.abs(r)).collect()
-        } else {
-            vec![o.project.abs(rel)]
-        };
+        let rel = rel.clone();
         self.press = None;
-        let hwnd = self.hwnd;
-        // The drag runs its own message loop, so it must not start while GPUI's state is borrowed.
-        cx.spawn(async move |this, cx| {
-            let r = dragout::drag_files(hwnd, &paths);
-            release_mouse(hwnd);
-            log(|| format!("drag finished: {r:?}"));
-            if let Err(e) = r {
-                let _ = this.update(cx, |m, cx| {
-                    m.error = Some(format!("ドラッグできません: {e:#}"));
-                    cx.notify();
-                });
-            }
-        })
-        .detach();
+        self.pick_up(&rel, e, cx);
     }
 
     fn mouse_up(&mut self, cx: &mut Context<Self>) {
         self.drag = None;
         self.menu_before = Menu::None;
+        if self.carry.as_ref().is_some_and(|c| !c.outside) {
+            return self.let_go(cx);
+        }
         if let Some((_, rel, true)) = self.press.take() {
             self.tabs.cur_mut().selected = [rel].into();
             cx.notify();
@@ -490,13 +519,19 @@ impl Main {
         cx.notify();
     }
 
-    fn copy_paths(&mut self, cx: &mut Context<Self>) {
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.tabs.cur_mut().selected = self.tabs.cur().items.iter().cloned().collect();
+        cx.notify();
+    }
+
+    /// Of the open folder when there are none.
+    fn copy_paths(&mut self, rels: &[String], cx: &mut Context<Self>) {
         let Some(o) = &self.open else { return };
         let full = self.prefs.full_paths;
-        let v: Vec<_> = if self.tabs.cur().selected.is_empty() {
+        let v: Vec<_> = if rels.is_empty() {
             vec![o.project.display_path(&self.tabs.cur().p.folder, full)]
         } else {
-            self.tabs.cur().selected.iter().map(|r| o.project.display_path(r, full)).collect()
+            rels.iter().map(|r| o.project.display_path(r, full)).collect()
         };
         self.note = Some(if v.len() == 1 { format!("コピーしました: {}", v[0]) } else { format!("{} 件のパスをコピーしました", v.len()) });
         cx.write_to_clipboard(ClipboardItem::new_string(v.join("\n")));
@@ -528,6 +563,20 @@ impl Main {
 
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if !self.dialogs.is_empty() {
+            return self.dialog_key(e, window, cx);
+        }
+        if self.context.is_some() {
+            return self.context_key(e, window, cx);
+        }
+        if self.carry.is_some() {
+            // Nothing may change under files that are being dragged.
+            if k.key == "escape" {
+                self.carry = None;
+                cx.notify();
+            }
+            return;
+        }
         if !self.quick.is_open() {
             match k.key.as_str() {
                 "w" if k.modifiers.control => return self.close_tab(cx),
@@ -549,11 +598,21 @@ impl Main {
         let m = &e.keystroke.modifiers;
         let row = if self.tabs.cur().p.view == ViewMode::Tile { self.columns(window) as isize } else { 1 };
         match e.keystroke.key.as_str() {
-            "c" if m.control => self.copy_paths(cx),
-            "a" if m.control => {
-                self.tabs.cur_mut().selected = self.tabs.cur().items.iter().cloned().collect();
+            "c" if m.control && m.shift => self.copy_paths(&self.selection(), cx),
+            "c" | "x" if m.control => self.copy_files(&self.selection(), k.key == "x", cx),
+            "v" if m.control && self.loaded => self.paste(&self.tabs.cur().p.folder.clone(), cx),
+            "z" if m.control && m.shift => self.undo(true, cx),
+            "z" if m.control => self.undo(false, cx),
+            "y" if m.control => self.undo(true, cx),
+            "n" if m.control && m.shift && self.loaded => self.new_folder(&self.tabs.cur().p.folder.clone(), cx),
+            "delete" if !m.control && !m.shift && !m.alt => self.delete(&self.selection(), cx),
+            "delete" if m.shift => {
+                self.note = Some("完全な削除はできません（Delete でごみ箱に入れます）".into());
                 cx.notify();
             }
+            "menu" => self.context_by_key(window, cx),
+            "f10" if m.shift => self.context_by_key(window, cx),
+            "a" if m.control => self.select_all(cx),
             "f" if m.control => self.focus_search(window, cx),
             "d" if m.control => self.toggle_favorite(cx),
             "t" if !m.control && !m.alt => {
@@ -561,7 +620,7 @@ impl Main {
                 // Or the letter itself would be typed into the box.
                 cx.stop_propagation();
             }
-            "f2" => self.start_naming(window, cx),
+            "f2" => self.rename_selected(window, cx),
             "backspace" => self.up(cx),
             "space" => self.open_quick(false, cx),
             "left" => self.step(-1, false, window, cx),

@@ -8,6 +8,7 @@ mod listing;
 mod menu;
 mod theme;
 mod ui;
+mod win;
 
 use gpui::*;
 use std::io::Write;
