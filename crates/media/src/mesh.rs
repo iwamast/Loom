@@ -61,24 +61,25 @@ pub fn load(path: &Path, more: bool) -> Result<MeshData> {
 }
 
 /// Which sides of a triangle, given by corner numbers within its polygon of `n` corners, are real edges.
-fn edges(tri: [usize; 3], n: usize) -> u32 {
+pub(crate) fn edges(tri: [usize; 3], n: usize) -> u32 {
     let real = |a: usize, b: usize| a.abs_diff(b) == 1 || a.abs_diff(b) == n - 1;
     real(tri[1], tri[2]) as u32 | (real(tri[2], tri[0]) as u32) << 1 | (real(tri[0], tri[1]) as u32) << 2
 }
 
 /// Different names after `usemtl`. The reader below forgets materials that no .mtl file defines.
-fn obj_materials(path: &Path) -> std::io::Result<usize> {
+pub(crate) fn obj_materials(path: &Path) -> std::io::Result<Vec<String>> {
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
-    let (mut line, mut names) = (vec![], std::collections::HashSet::new());
+    let (mut line, mut known, mut names) = (vec![], std::collections::HashSet::new(), vec![]);
     while r.read_until(b'\n', &mut line)? > 0 {
         if let Some(n) = line.trim_ascii().strip_prefix(b"usemtl ") {
-            if !names.contains(n.trim_ascii()) {
-                names.insert(n.trim_ascii().to_vec());
+            if !known.contains(n.trim_ascii()) {
+                known.insert(n.trim_ascii().to_vec());
+                names.push(String::from_utf8_lossy(n.trim_ascii()).into_owned());
             }
         }
         line.clear();
     }
-    Ok(names.len())
+    Ok(names)
 }
 
 fn load_obj(path: &Path, more: bool) -> Result<MeshData> {
@@ -117,7 +118,7 @@ fn load_obj(path: &Path, more: bool) -> Result<MeshData> {
             begin += n;
         }
     }
-    let materials = count.and_then(|c| c.join().ok()).and_then(|r| r.ok()).unwrap_or(0) as u32;
+    let materials = count.and_then(|c| c.join().ok()).and_then(|r| r.ok()).unwrap_or_default().len() as u32;
     let uvs = if any { uvs } else { vec![] };
     Ok(MeshData { uv_sets: any as u32, uvs, materials, ..finish(verts, parts, vertices, false)? })
 }
