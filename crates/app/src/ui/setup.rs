@@ -345,9 +345,9 @@ impl Main {
         let common = !self.set.remember.has(Seen::Columns);
         let about = if common { "いまは列が全フォルダ共通の設定なので、ここでの変更はすべてのフォルダに効きます。" } else { "ここで決めるのは、まだ自分の列を持たないフォルダの列です。フォルダごとに変えた列は、そのまま残ります。" };
         div()
-            .child(self.head_help("一覧の列", "columns-help", &[about, "ドラッグするか、選んで Alt+↑↓ で並べ替えられます。", "フォルダごとに変えるには、リストの見出しをドラッグするか、右クリックします。", "列がペインの幅に入りきらないときは、Shift を押しながらホイールで横に動かせます。", "「初期の並びに戻す」は、チェックも最初の 4 つに戻します。"], cx))
+            .child(self.head_help("一覧の列", "columns-help", &[about, "ドラッグするか、選んで Alt+↑↓ で並べ替えられます。", "フォルダごとに変えるには、リストの見出しをドラッグするか、右クリックします。幅は、見出しの境目をドラッグして変えます。ダブルクリックで中身に合います。", "列がペインの幅に入りきらないときは、Shift を押しながらホイールで横に動かせます。", "「初期の列と幅に戻す」は、チェックも最初の 4 つに戻します。"], cx))
             .child(div().flex().flex_col().children(columns))
-            .child(div().flex().justify_end().child(plain("columns-reset", "初期の並びに戻す").on_click(cx.listener(|m, _, _, cx| m.reset_list(cx)))))
+            .child(div().flex().justify_end().child(plain("columns-reset", "初期の列と幅に戻す").on_click(cx.listener(|m, _, _, cx| m.reset_list(cx)))))
             .child(self.head_help("タイルの名前の下に出す項目", "tile-help", &["解像度は、テクスチャにだけ出します。ほかのファイルは種類を出します。"], cx))
             .child(cards().children(tile))
             .child(self.head_help("サイドバーに表示する欄", "sections-help", &["ドラッグするか、選んで Alt+↑↓ で並べ替えられます。サイドバーの見出しでも、同じように入れ替えられます。"], cx))

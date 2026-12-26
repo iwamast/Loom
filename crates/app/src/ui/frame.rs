@@ -35,6 +35,8 @@ pub(super) enum Drag {
     Part,
     /// A head of the list.
     Column,
+    /// The border of a column.
+    Width,
     /// A line of a list in the settings.
     SetRow,
 }
@@ -241,6 +243,7 @@ impl Main {
             }
             Some(Drag::Shelf) => return self.drag_shelf(e.position.x, cx),
             Some(Drag::SideRow) => return self.drag_side(e.position.y, cx),
+            Some(Drag::Width) => return self.drag_edge(e.position.x, cx),
             Some(Drag::Part | Drag::Column | Drag::SetRow) | None => return,
         }
         cx.notify();
@@ -380,6 +383,8 @@ impl Render for Main {
         if let Some(t) = self.typed.take() {
             window.on_next_frame(move |_, _| log(|| format!("result shown after {:.0} ms", t.elapsed().as_secs_f64() * 1e3)));
         }
+        let begun = std::time::Instant::now();
+        let timed = [Drag::Width].iter().any(|d| self.drag == Some(*d));
         QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || self.drag == Some(Drag::Column) || self.help.is_open());
         self.help_starts();
         self.zones.clear();
@@ -418,6 +423,8 @@ impl Render for Main {
             .chain(self.progress(window, cx).map(IntoElement::into_any_element))
             .chain(self.dialog(window, cx).map(IntoElement::into_any_element))
             .chain(self.context_menu(cx))
+            // For measurements: from the start of drawing until everything is painted.
+            .chain(timed.then(|| canvas(|_, _, _| {}, move |_, _, _, _| log(|| format!("drawn in {:.2} ms", begun.elapsed().as_secs_f64() * 1e3))).absolute().size_0().into_any_element()))
             .collect();
         let gap = if wide && !setup { self.splitter(Drag::Details, cx).into_any_element() } else { div().w(s(MARGIN)).flex_none().into_any_element() };
         div()
@@ -432,6 +439,7 @@ impl Render for Main {
             .font(t.font.clone())
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|m, e, w, cx| m.key(e, w, cx)))
+            .capture_any_mouse_down(cx.listener(|m, _, _, cx| if m.edge.take().is_some() { cx.notify() }))
             .on_mouse_move(cx.listener(|m, e, w, cx| m.mouse_move(e, w, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|m, _, w, cx| m.mouse_up(w, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|m, _, w, cx| m.mouse_up(w, cx)))
@@ -457,7 +465,7 @@ impl Render for Main {
             .on_drop(cx.listener(|m, _: &ExternalPaths, w, cx| m.let_go(w, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|m, _, _, cx| m.travel(true, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|m, _, _, cx| m.travel(false, cx)))
-            .when(matches!(self.drag, Some(Drag::Side | Drag::Details | Drag::Ratio)), |d| {
+            .when(matches!(self.drag, Some(Drag::Side | Drag::Details | Drag::Ratio | Drag::Width)), |d| {
                 if self.drag == Some(Drag::Ratio) && self.tabs.tab().vertical { d.cursor_row_resize() } else { d.cursor_col_resize() }
             })
             // Two parts, because a gradient has only two colours.

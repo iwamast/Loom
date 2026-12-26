@@ -1,10 +1,10 @@
 //! The file pane: toolbar, filters, tiles or list, and the bar below.
-use super::details::kind_name;
 use super::context::On;
 use super::places::{coll_of, shades};
 use super::frame::{button, text, tip};
 use super::frame::Drag;
-use super::memory::{NAME, column_name, column_width};
+use super::memory::{NAME, column_name};
+use super::widths::LEAST_NAME;
 use super::*;
 use clio_catalog::SortKey;
 
@@ -34,23 +34,29 @@ fn kind_color(e: &Entry) -> u32 {
     filter::kind_of(e).map_or(t.pane, |k| [t.mesh, t.texture, t.hda, t.sbsar, t.other][k])
 }
 
-fn resolution(e: &Entry) -> String {
+pub(super) fn resolution(e: &Entry) -> String {
     e.meta.width.zip(e.meta.height).map_or(String::new(), |(w, h)| format!("{w} × {h}"))
 }
 
 /// The folder a file is in. Of long paths the end is shown, where they differ most.
 fn place(rel: &str) -> Div {
+    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(place_line(rel))
+}
+
+pub(super) fn place_line(rel: &str) -> String {
     let dir = rel.rsplit_once('/').map_or("", |(d, _)| d);
-    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().child(if outside(rel) { dir.replace('/', "\\") } else { format!("/{dir}") })
+    if outside(rel) { dir.replace('/', "\\") } else { format!("/{dir}") }
 }
 
 /// Columns of the list that there is room for.
 struct Fit {
     place: bool,
-    /// Id and width, from left to right. The width of the name is what is left.
+    /// Id and width, from left to right.
     cells: Vec<(&'static str, f32)>,
     /// More than the pane has: it scrolls sideways.
     width: Option<f32>,
+    /// The name gets the width that is left, and its own one is the least.
+    grow: bool,
 }
 
 /// A head of the list that is pressed or being moved.
@@ -279,11 +285,12 @@ impl Main {
     fn columns_that_fit(&self, p: usize, window: &Window) -> Fit {
         let v = self.tabs.pane(p);
         let ids = self.columns_in(&v.p);
-        let need = 24.0 + ids.iter().map(|c| column_width(c) + BETWEEN).sum::<f32>() - BETWEEN;
+        let cells: Vec<_> = ids.iter().map(|c| (*c, self.width_of(&v.p, c).unwrap_or(LEAST_NAME))).collect();
+        let need = 24.0 + cells.iter().map(|c| c.1 + BETWEEN).sum::<f32>() - BETWEEN;
         let all = self.pane_width(p, window);
         // Where files of several folders are listed, their folder stands beside the name if there is room and no column for it.
         let place = v.flat() && !ids.contains(&"path") && need + PLACE_W + BETWEEN <= all;
-        Fit { place, cells: ids.into_iter().map(|c| (c, column_width(c))).collect(), width: (need > all).then_some(need) }
+        Fit { place, cells, width: (need > all).then_some(need), grow: self.width_of(&v.p, NAME).is_none() }
     }
 
     /// The mouse moves with a head pressed. Whether it is about that.
@@ -355,9 +362,9 @@ impl Main {
                 .tooltip(tip(if key.is_some() { "クリックで並べ替え　ドラッグで列を移動　右クリックで項目を選ぶ" } else { "ドラッグで列を移動　右クリックで項目を選ぶ" }))
                 .child(canvas(move |b, _, _| at.borrow_mut().push((id, b)), |_, _, _, _| {}).absolute().size_full())
                 .child(text(format!("{}{mark}", column_name(id))))
-                .when(first != Some(id) && to != Some(Some(id)), |d| d.child(line(1.0, 12.0, DIVIDER).left(s(-BETWEEN / 2.0))))
                 .when(to == Some(Some(id)), |d| d.child(drop().left(s(if first == Some(id) { -5.0 } else { -BETWEEN / 2.0 }))))
                 .when(to == Some(None) && last == Some(id), |d| d.child(drop().right(s(-5.0))))
+                .child(self.edge_grip(p, id, last != Some(id) || id == NAME && fit.place, BETWEEN, DIVIDER, cx))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.head = Some(HeadDrag { pane: p, id, from: e.position, moved: false, to: None })))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
@@ -391,7 +398,9 @@ impl Main {
             .children(fit.cells.iter().flat_map(|&(id, w)| {
                 if id == NAME {
                     // The folder stays beside the name.
-                    return [Some(cell(id, cx).flex_1().min_w(s(w)).into_any_element()), fit.place.then(|| div().relative().h_full().flex().items_center().w(s(PLACE_W)).flex_none().child(div().absolute().top(s(7.0)).left(s(-BETWEEN / 2.0)).w(px(1.0)).h(s(12.0)).bg(rgb(DIVIDER))).child(text("場所")).into_any_element())];
+                    let name = cell(id, cx);
+                    let name = if fit.grow { name.flex_1().min_w(s(w)) } else { name.w(s(w)).flex_none() };
+                    return [Some(name.into_any_element()), fit.place.then(|| div().relative().h_full().flex().items_center().w(s(PLACE_W)).flex_none().when(last != Some(NAME), |d| d.child(div().absolute().top(s(7.0)).right(s(-BETWEEN / 2.0)).w(px(1.0)).h(s(12.0)).bg(rgb(DIVIDER)))).child(text("場所")).into_any_element())];
                 }
                 [Some(cell(id, cx).w(s(w)).flex_none().when(["size", "tris"].contains(&id), |d| d.justify_end()).into_any_element()), None]
             }).flatten().collect::<Vec<_>>())
@@ -411,8 +420,9 @@ impl Main {
             };
             let dim = |x: String, w: f32| text(x).w(s(w)).flex_none().text_color(rgb(if on { t.dim_on } else { t.dim }));
             let mono = |x: String, w: f32| dim(x, w).font(t.mono.clone()).text_size(s(t.size_small));
+            let own = fit.cells.iter().find(|c| c.0 == NAME).map_or(LEAST_NAME, |c| c.1);
             let mut name = Some(
-                div().flex_1().min_w(s(column_width(NAME))).flex().items_center().gap(s(8.0)).child(div().flex_none().size(s(icon_size)).child(pic))
+                div().when(fit.grow, |d| d.flex_1().min_w(s(own))).when(!fit.grow, |d| d.w(s(own)).flex_none().overflow_hidden()).flex().items_center().gap(s(8.0)).child(div().flex_none().size(s(icon_size)).child(pic))
                     .child(self.rename_box(self.tabs.pane(p).id, &e.rel).unwrap_or_else(|| text(e.name().to_string()).min_w_0()))
                     .when(flat && !fit.place, |d| d.child(place(&e.rel).flex_1().text_size(s(t.size_small)).text_color(rgb(if on { t.faint_on } else { t.faint }))))
                     .when(self.marks.is_favorite(&e.rel), |d| d.child(icon("star-on", 11.0, t.warn)))
@@ -420,14 +430,10 @@ impl Main {
             );
             let mut folder = fit.place.then(|| place(&e.rel).w(s(PLACE_W)).flex_none().text_color(rgb(if on { t.dim_on } else { t.dim })));
             let cells: Vec<_> = fit.cells.iter().flat_map(|&(id, w)| if id == NAME { [name.take(), folder.take()] } else { [Some(match id {
-                "tags" => dim(self.marks.tags(&e.rel).collect::<Vec<_>>().join(", "), w),
-                "dims" => dim(resolution(&e), w),
-                "tris" => mono(e.meta.triangles.map_or(String::new(), listing::thousands), w).text_right(),
+                "tags" | "dims" | "kind" => dim(self.cell_text(id, &e), w),
+                "time" | "added" => mono(self.cell_text(id, &e), w),
                 "path" => place(&e.rel).w(s(w)).flex_none().text_color(rgb(if on { t.dim_on } else { t.dim })),
-                "kind" => dim(if dir { kind_name(&e) } else { e.ext().to_uppercase() }, w),
-                "time" => mono(if dir { String::new() } else { local_time(e.mtime) }, w),
-                "added" => mono(if dir || e.added == 0 { String::new() } else { local_time(e.added) }, w),
-                _ => mono(if dir { String::new() } else { listing::file_size(e.size) }, w).text_right(),
+                _ => mono(self.cell_text(id, &e), w).text_right(),
             }), None] }).flatten().collect();
             Some(
                 self.item(p, &e, i, cx)

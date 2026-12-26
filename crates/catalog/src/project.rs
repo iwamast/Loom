@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// (roaming, local) folders as Windows gives them. `CLIOTHECA_DATA_DIR` redirects both, for tests.
@@ -109,6 +110,9 @@ pub struct PanePref {
     /// Columns of the list; none for the usual ones.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub columns: Option<Vec<String>>,
+    /// Those that the user has changed. They count together with `columns`.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub widths: BTreeMap<String, f32>,
     /// Searches also look into sub-folders.
     pub deep: bool,
     /// Searches look through the whole project, whatever `deep` says.
@@ -141,6 +145,7 @@ impl Default for PanePref {
             sort: SortKey::Name,
             descending: false,
             columns: None,
+            widths: BTreeMap::new(),
             deep: true,
             whole: false,
         }

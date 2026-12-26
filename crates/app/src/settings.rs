@@ -163,6 +163,9 @@ pub struct ListLook {
     /// All columns from left to right, with those that are not shown.
     pub order: Vec<String>,
     pub shown: Vec<String>,
+    /// Widths that the user has changed.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub widths: std::collections::BTreeMap<String, f32>,
     /// Below the names of tiles.
     pub tile: String,
 }

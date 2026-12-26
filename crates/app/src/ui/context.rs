@@ -209,9 +209,9 @@ impl Main {
                 // About the head that was clicked.
                 let ways = now.iter().position(|c| *c == one).into_iter().flat_map(|i| {
                     let name = column_name(one);
-                    [off(i > 0, row("column-left", format!("「{name}」を左へ"), "", None)), off(i + 1 < now.len(), row("column-right", format!("「{name}」を右へ"), "", None)), line()]
+                    [off(i > 0, row("column-left", format!("「{name}」を左へ"), "", None)), off(i + 1 < now.len(), row("column-right", format!("「{name}」を右へ"), "", None)), row("column-fit", format!("「{name}」の幅を中身に合わせる"), "", None), row("column-width", format!("「{name}」の幅を ←→ で変える"), "", None), line()]
                 });
-                [say("表示する列")].into_iter().chain(ways).chain(ticks).chain([line(), row("columns-order", "初期の並びに戻す", "", None)]).collect()
+                [say("表示する列")].into_iter().chain(ways).chain(ticks).chain([line(), row("columns-order", "初期の列と幅に戻す", "", None)]).collect()
             }
             On::Sort => {
                 let keys = find::SORTS.iter().enumerate().map(|(i, x)| row(format!("sort:{i}"), x.1, "", Some(v.p.sort == x.0)));
@@ -401,7 +401,7 @@ impl Main {
         cx.notify();
         self.command(&c.rows[row].id, &c, window, cx);
         // Where several things are switched on and off, the menu stays.
-        if matches!(c.on, On::Side | On::Offers | On::Columns) && c.rows[row].id != "filter-new" {
+        if matches!(c.on, On::Side | On::Offers | On::Columns) && !["filter-new", "column-width"].contains(&c.rows[row].id.as_str()) {
             c.rows = self.fixed_rows(c.on, &c.rels).unwrap_or_default();
             c.hot = Some(row);
             self.context = Some(c);
@@ -468,7 +468,13 @@ impl Main {
             "paste" => self.paste(if c.on == On::Blank { &c.folder } else { &one }, cx),
             "copy-path" => self.copy_paths(if matches!(c.on, On::Blank | On::Path) { &[] } else { &rels }, cx),
             "copy-var" => self.copy_var(if matches!(c.on, On::Blank | On::Path) { &[] } else { &rels }, window, cx),
-            "columns-order" => self.first_order(cx),
+            "columns-order" => self.first_columns(cx),
+            "column-width" => self.edge_by_key(&one, cx),
+            "column-fit" => {
+                if let Some(id) = self.columns_in(&self.tabs.cur().p).into_iter().find(|c| *c == one) {
+                    self.fit_column(self.tabs.tab().at, id, window, cx)
+                }
+            }
             "column-left" | "column-right" => self.nudge_column(&one, if id == "column-left" { -1 } else { 1 }, cx),
             "sort-up" | "sort-down" => self.sort_now(self.tabs.cur().p.sort, id == "sort-down", cx),
             "bar-here" | "gap-here" => {

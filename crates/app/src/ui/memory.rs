@@ -11,8 +11,8 @@ pub(super) const NAME: &str = "name";
 /// Every column from left to right, until the user moves one: id, name, width. For the name that is the least.
 /// The first ones are shown until the user chooses.
 pub(super) const COLUMNS: [(&str, &str, f32); 9] = [
-    (NAME, "名前", 120.0), ("time", "更新日時", 112.0), ("size", "サイズ", 64.0), ("kind", "種類", 76.0), ("tags", "タグ", 120.0),
-    ("dims", "解像度", 92.0), ("tris", "ポリ数", 76.0), ("path", "パス", 150.0), ("added", "追加日時", 112.0),
+    (NAME, "名前", 120.0), ("time", "更新日時", 108.0), ("size", "サイズ", 64.0), ("kind", "種類", 64.0), ("tags", "タグ", 120.0),
+    ("dims", "解像度", 92.0), ("tris", "ポリ数", 76.0), ("path", "パス", 150.0), ("added", "追加日時", 108.0),
 ];
 const USUAL: usize = 4;
 
@@ -78,7 +78,7 @@ fn fill(p: &mut PanePref, v: View) {
     p.view = v.view.unwrap_or(d.view);
     p.tile_size = v.size.filter(|s| s.is_finite()).unwrap_or(d.tile_size).clamp(MIN_TILE, MAX_TILE);
     (p.sort, p.descending) = v.sort.unwrap_or((d.sort, d.descending));
-    p.columns = v.columns;
+    (p.columns, p.widths) = (v.columns, v.widths);
 }
 
 impl Main {
@@ -102,7 +102,7 @@ impl Main {
         if self.folders.common != View::default() || !self.folders.views.is_empty() || (p.view, p.tile_size, p.sort, p.descending) == (d.view, d.tile_size, d.sort, d.descending) {
             return;
         }
-        let v = View { view: Some(p.view), size: Some(p.tile_size), sort: Some((p.sort, p.descending)), columns: None };
+        let v = View { view: Some(p.view), size: Some(p.tile_size), sort: Some((p.sort, p.descending)), ..Default::default() };
         if let Err(e) = self.folders.edit(|f| f.set_view(None, v)) {
             self.error = Some(format!("{e:#}"));
         }
@@ -114,15 +114,16 @@ impl Main {
         let own = self.set.remember.has(what);
         if what == Seen::Columns && !own {
             let v = self.columns_in(&p);
+            self.set.list.widths = self.own_widths(&p);
             self.keep_list(&v);
-            self.tabs.views().for_each(|v| v.p.columns = None);
+            self.tabs.views().for_each(|v| (v.p.columns, v.p.widths) = Default::default());
             return self.save_set(cx);
         }
         let v = match what {
             Seen::View => View { view: Some(p.view), ..Default::default() },
             Seen::Size => View { size: Some(p.tile_size), ..Default::default() },
             Seen::Sort => View { sort: Some((p.sort, p.descending)), ..Default::default() },
-            Seen::Columns => View { columns: p.columns.clone(), ..Default::default() },
+            Seen::Columns => View { columns: p.columns.clone(), widths: p.widths.clone(), ..Default::default() },
             Seen::Filters => return,
         };
         let r = self.folders.edit(|f| f.set_view(own.then_some(p.folder.as_str()), v));
@@ -220,7 +221,7 @@ impl Main {
     }
 
     pub(super) fn reset_list(&mut self, cx: &mut Context<Self>) {
-        (self.set.list.order, self.set.list.shown) = Default::default();
+        (self.set.list.order, self.set.list.shown, self.set.list.widths) = Default::default();
         self.save_set(cx);
         cx.notify();
     }
@@ -230,6 +231,8 @@ impl Main {
     }
 
     fn set_columns(&mut self, v: Vec<&str>, cx: &mut Context<Self>) {
+        let widths = self.own_widths(&self.tabs.cur().p);
+        self.tabs.cur_mut().p.widths = widths;
         self.tabs.cur_mut().p.columns = Some(v.into_iter().map(str::to_string).collect());
         self.keep_view(Seen::Columns, cx);
         cx.notify();
@@ -249,10 +252,13 @@ impl Main {
         self.set_columns(v, cx);
     }
 
-    /// The columns that are shown, in their first order.
-    pub(super) fn first_order(&mut self, cx: &mut Context<Self>) {
-        let v = self.columns_in(&self.tabs.cur().p);
-        self.set_columns(COLUMNS.iter().map(|c| c.0).filter(|c| v.contains(c)).collect(), cx);
+    /// The first columns in their first order, as wide as at first.
+    pub(super) fn first_columns(&mut self, cx: &mut Context<Self>) {
+        let p = &mut self.tabs.cur_mut().p;
+        (p.columns, p.widths) = (Some(COLUMNS[..USUAL].iter().map(|c| c.0.to_string()).collect()), Default::default());
+        self.edge = None;
+        self.keep_view(Seen::Columns, cx);
+        cx.notify();
     }
 
     /// Before another column, or behind the last one.
@@ -292,7 +298,7 @@ impl Main {
                         Seen::View => v.p.view = p.view,
                         Seen::Size => v.p.tile_size = p.tile_size,
                         Seen::Sort => (v.p.sort, v.p.descending) = (p.sort, p.descending),
-                        _ => v.p.columns = p.columns,
+                        _ => (v.p.columns, v.p.widths) = (p.columns, p.widths),
                     }
                 }
             } else {
@@ -316,7 +322,7 @@ impl Main {
             Seen::View => now.view = p.view,
             Seen::Size => now.tile_size = p.tile_size,
             Seen::Sort => (now.sort, now.descending) = (p.sort, p.descending),
-            Seen::Columns => now.columns = p.columns,
+            Seen::Columns => (now.columns, now.widths) = (p.columns, p.widths),
             Seen::Filters => {}
         }
         self.relist();

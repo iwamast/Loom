@@ -23,6 +23,7 @@ mod shelf;
 mod sidebar;
 mod stores;
 mod tabs;
+mod widths;
 mod work;
 #[cfg(test)]
 mod tests;
@@ -178,6 +179,7 @@ pub struct Main {
     /// The heads of the lists as drawn, and the pressed one.
     head_at: [Rc<RefCell<Vec<(&'static str, Bounds<Pixels>)>>>; 2],
     head: Option<pane::HeadDrag>,
+    edge: Option<widths::Edge>,
     /// How far each list is scrolled to the side.
     sideways: [ScrollHandle; 2],
     /// For measurements: logged once everything on screen has its picture.
@@ -313,7 +315,7 @@ impl Main {
             launched: vec![],
             asks: [None, None], drag: None, sent_visible: Default::default(),
             pending: 0, quick: Default::default(), ready_logged: false,
-            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, arranging: false, part: None, homeless, moving: false, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, sideways: Default::default(), help: Default::default(),
+            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, arranging: false, part: None, homeless, moving: false, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
         };
         filter::use_exts(&m.set.kinds);
         m.listen_to_jobs(window, cx);
@@ -663,6 +665,7 @@ impl Main {
     fn end_drag(&mut self, cx: &mut Context<Self>) {
         match self.drag.take() {
             Some(Drag::Slider) => self.keep_size(cx),
+            Some(Drag::Width) => self.drop_edge(cx),
             Some(Drag::Part) => {
                 self.part = None;
                 self.save_set(cx);
@@ -798,8 +801,11 @@ impl Main {
             }
             return;
         }
-        if matches!(self.drag, Some(Drag::SideRow | Drag::Column | Drag::SetRow)) {
+        if matches!(self.drag, Some(Drag::SideRow | Drag::Column | Drag::SetRow | Drag::Width)) {
             if k.key == "escape" {
+                if self.drag == Some(Drag::Width) {
+                    self.give_up_edge();
+                }
                 (self.drag, self.side_to) = (None, None);
                 self.free_row(false);
                 if let Some(h) = &mut self.head {
@@ -836,6 +842,9 @@ impl Main {
         }
         if self.quick.is_open() {
             return self.quick_key(e, window, cx);
+        }
+        if self.edge_key(e, cx) {
+            return cx.stop_propagation();
         }
         let m = &e.keystroke.modifiers;
         let row = if self.tabs.cur().p.view == ViewMode::Tile { self.columns(window) as isize } else { 1 };

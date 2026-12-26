@@ -153,6 +153,10 @@ impl Tabs {
     }
 
     /// Pane `i` of the tab on screen.
+    pub fn pane_mut(&mut self, i: usize) -> &mut View {
+        &mut self.tab_mut().panes[i]
+    }
+
     pub fn pane(&self, i: usize) -> &View {
         &self.tab().panes[i]
     }

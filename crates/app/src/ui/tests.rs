@@ -1290,8 +1290,9 @@ fn moving_columns(cx: &mut TestAppContext) {
     assert_eq!(now(&mut u), "kind name size time");
     u.go("D");
     assert_eq!(now(&mut u), "kind name size time dims");
-    u.main.update(u.cx, |m, cx| m.first_order(cx));
-    assert_eq!(now(&mut u), "name time size kind dims");
+    u.main.update(u.cx, |m, cx| m.first_columns(cx));
+    assert_eq!(now(&mut u), "name time size kind");
+    u.main.update(u.cx, |m, cx| m.turn_column("dims", cx));
     // Too many for the pane: all are there, as wide as they should be, and heads and rows move sideways together.
     for id in ["tags", "tris", "path", "added"] {
         u.main.update(u.cx, |m, cx| m.turn_column(id, cx));
@@ -1299,7 +1300,7 @@ fn moving_columns(cx: &mut TestAppContext) {
     u.cx.simulate_resize(size(px(860.0), px(480.0)));
     u.settle();
     let (name, last) = (head(&mut u, "name"), head(&mut u, "added"));
-    assert!(name.size.width >= px(120.0) && last.size.width == px(112.0) && last.right() > px(860.0), "{name:?} {last:?}");
+    assert!(name.size.width >= px(120.0) && last.size.width == px(108.0) && last.right() > px(860.0), "{name:?} {last:?}");
     let at = u.row(0, "D/c.png");
     u.cx.simulate_event(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(-120.0), px(0.0))), ..Default::default() });
     u.settle();
@@ -1317,6 +1318,97 @@ fn moving_columns(cx: &mut TestAppContext) {
     u.settle();
     let (name, next) = (head(&mut u, "name"), head(&mut u, "time"));
     assert!(next.left() - name.right() > px(100.0));
+}
+
+#[gpui::test]
+fn widths_of_columns(cx: &mut TestAppContext) {
+    use clio_catalog::SortKey;
+    let mut u = ui(cx, &["a.png", "とても長い名前のファイルです、とても長い名前のファイルです.png", "D/c.png"]);
+    let head = |u: &mut Ui, id: &str| u.main.read_with(u.cx, |m, _| m.head_places(0).into_iter().find(|h| h.0 == id).unwrap().1);
+    let wide = |u: &mut Ui, id: &str| f32::from(head(u, id).size.width);
+    let edge = |u: &mut Ui, id: &str| {
+        let b = head(u, id);
+        point(b.right() + px(8.0), b.center().y)
+    };
+    let drag = |u: &mut Ui, from: Point<Pixels>, by: f32| {
+        u.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        for x in [1.0, by / 2.0, by] {
+            u.cx.simulate_mouse_move(from + point(px(x), px(0.0)), MouseButton::Left, Modifiers::default());
+            u.settle();
+        }
+    };
+    let sort = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.tabs.cur().p.sort, m.tabs.cur().p.descending));
+    let filled = wide(&mut u, "name");
+    // A click settles nothing and sorts nothing.
+    let at = edge(&mut u, "time");
+    u.click(at, 1);
+    assert!(u.main.read_with(u.cx, |m, _| m.tabs.cur().p.columns.is_none()));
+    // The border stays with the mouse; what is right of it goes along, what is left stays.
+    let (time, size_at) = (head(&mut u, "time"), head(&mut u, "size").left());
+    drag(&mut u, at, 30.0);
+    assert_eq!((head(&mut u, "time").left(), wide(&mut u, "time"), head(&mut u, "size").left()), (time.left(), 138.0, size_at + px(30.0)));
+    u.drop(at + point(px(30.0), px(0.0)));
+    assert_eq!((wide(&mut u, "name"), sort(&mut u)), (filled, (SortKey::Name, false)));
+    // Rows and heads stay together when the list is wider than the pane, and the least widths hold.
+    let at = edge(&mut u, "name");
+    drag(&mut u, at, -2000.0);
+    u.drop(at);
+    assert_eq!(wide(&mut u, "name"), 120.0);
+    let at = edge(&mut u, "size");
+    drag(&mut u, at, -500.0);
+    u.drop(at);
+    assert_eq!(wide(&mut u, "size"), 40.0);
+    // Esc gives it up.
+    let at = edge(&mut u, "kind");
+    drag(&mut u, at, 50.0);
+    assert_eq!(wide(&mut u, "kind"), 114.0);
+    u.keys("escape");
+    u.drop(at);
+    assert_eq!(wide(&mut u, "kind"), 64.0);
+    // Arrow keys after a click on it, until Esc; then they are for the files again.
+    u.click(at, 1);
+    u.keys("right right left");
+    assert_eq!(wide(&mut u, "kind"), 72.0);
+    u.keys("escape right");
+    assert_eq!((wide(&mut u, "kind"), u.main.read_with(u.cx, |m, _| m.selection().len())), (72.0, 1));
+    // The heads can still be moved, and take their widths along.
+    let (from, to) = (head(&mut u, "time").center(), head(&mut u, "name").origin + point(px(4.0), px(8.0)));
+    u.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    for p in [from - point(px(6.0), px(0.0)), to] {
+        u.cx.simulate_mouse_move(p, MouseButton::Left, Modifiers::default());
+        u.settle();
+    }
+    u.drop(to);
+    assert_eq!((u.main.read_with(u.cx, |m, _| m.columns_in(&m.tabs.cur().p).join(" ")), wide(&mut u, "time")), ("time name size kind".into(), 138.0));
+    // Folders below follow until they have their own.
+    u.go("D");
+    assert_eq!((wide(&mut u, "time"), wide(&mut u, "name")), (138.0, 120.0));
+    let at = edge(&mut u, "time");
+    drag(&mut u, at, 20.0);
+    u.drop(at);
+    u.go("");
+    assert_eq!(wide(&mut u, "time"), 138.0);
+    u.go("D");
+    assert_eq!(wide(&mut u, "time"), 158.0);
+    u.go("");
+    // To the content, by a double click.
+    let at = edge(&mut u, "name");
+    u.click(at, 2);
+    let w = wide(&mut u, "name");
+    assert!(w > 200.0 && w < 900.0, "{w}");
+    // For all folders alike.
+    u.main.update(u.cx, |m, cx| m.turn_memory(clio_catalog::Seen::Columns, cx));
+    u.go("D");
+    assert_eq!((wide(&mut u, "time"), wide(&mut u, "name")), (138.0, w));
+    let at = edge(&mut u, "time");
+    drag(&mut u, at, -20.0);
+    u.drop(at);
+    u.go("");
+    assert_eq!(wide(&mut u, "time"), 118.0);
+    // As at first: the name fills the pane again.
+    u.main.update(u.cx, |m, cx| m.first_columns(cx));
+    u.settle();
+    assert_eq!((wide(&mut u, "name"), wide(&mut u, "time")), (filled, 108.0));
 }
 
 #[gpui::test]

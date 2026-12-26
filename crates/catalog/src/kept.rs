@@ -5,7 +5,7 @@ use crate::project::{SortKey, ViewMode, outside, read_json, write_json};
 use crate::Entry;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -560,6 +560,9 @@ pub struct View {
     /// Columns of the list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub columns: Option<Vec<String>>,
+    /// Widths of the columns that the user has changed. They go with the columns.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub widths: BTreeMap<String, f32>,
 }
 
 impl View {
@@ -572,7 +575,9 @@ impl View {
         self.view = o.view.or(self.view);
         self.size = o.size.or(self.size);
         self.sort = o.sort.or(self.sort);
-        self.columns = o.columns.or(self.columns.take());
+        if o.columns.is_some() {
+            (self.columns, self.widths) = (o.columns, o.widths);
+        }
     }
 
     fn drop(&mut self, what: Seen) {
@@ -580,7 +585,7 @@ impl View {
             Seen::View => self.view = None,
             Seen::Size => self.size = None,
             Seen::Sort => self.sort = None,
-            Seen::Columns => self.columns = None,
+            Seen::Columns => (self.columns, self.widths) = Default::default(),
             Seen::Filters => {}
         }
     }
