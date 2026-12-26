@@ -7,7 +7,8 @@ use super::sidebar::{Section, SideRow};
 use super::*;
 use crate::launch::How;
 use crate::menu::{LINE, shown};
-use clio_catalog::{BAR, GAP, is_bar};
+use super::shelf::real;
+use clio_catalog::{BAR, GAP, ROOT, is_bar, is_program};
 use clio_files::archive::is_archive;
 
 const BAR_HERE: &str = "ここに区切り棒を入れる";
@@ -216,15 +217,16 @@ impl Main {
                 let keys = find::SORTS.iter().enumerate().map(|(i, x)| row(format!("sort:{i}"), x.1, "", Some(v.p.sort == x.0)));
                 [say("並び順")].into_iter().chain(keys).chain([line(), row("sort-up", "昇順 ▴", "", Some(!v.p.descending)), row("sort-down", "降順 ▾", "", Some(v.p.descending))]).collect()
             }
-            On::Path => vec![row("full-paths", "絶対パスを表示", "", Some(self.prefs.full_paths)), row("copy-path", "パスをコピー", "", Some(false)), off(!outside(folder) && coll_of(folder).is_none(), row("copy-var", "変数つきパスをコピー", "", Some(false)))],
+            On::Path => vec![row("full-paths", "絶対パスを表示", "", Some(self.prefs.full_paths)), row("copy-path", "パスをコピー", "", Some(false)), off(!outside(folder) && coll_of(folder).is_none(), row("copy-var", "変数つきパスをコピー", "", Some(false))), off(!outside(folder) && coll_of(folder).is_none(), row("shelf-here", "このフォルダをシェルフに追加", "", Some(false)))],
             On::Tag => vec![row("tag-filter", "このタグで絞り込む", "", Some(v.filter.tags.contains(one))), row("tag-name", "名前を変更・統合…", rename.clone(), Some(false))],
             On::ShelfTab => vec![row("name", "タブの名前を変更", rename.clone(), None), row("shelf-new", "新しいタブ", "", None), line(), row("drop", "タブを削除", "Delete", None)],
             On::ShelfAdd => vec![
                 off(!v.selected.is_empty(), row("shelf-selected", "選択中のものを追加", "", None)),
-                off(coll_of(folder).is_none() && !folder.is_empty(), row("shelf-here", "開いているフォルダを追加", "", None)),
+                off(coll_of(folder).is_none() && !outside(folder), row("shelf-here", "開いているフォルダを追加", "", None)),
                 line(),
                 row("shelf-dirs", "フォルダを選んで追加…", "", None),
                 row("shelf-files", "アセットを選んで追加…", "", None),
+                row("shelf-apps", "アプリやショートカットを選んで追加…", "", None),
                 line(),
                 row("bar-here", BAR_HERE, "", None),
                 row("gap-here", GAP_HERE, "", None),
@@ -307,6 +309,14 @@ impl Main {
         if blank && coll_of(&self.tabs.cur().p.folder).is_some() {
             return ["undo", "redo", "select-all"].contains(&id);
         }
+        if let (On::Shelf(_), [p]) = (on, rels) {
+            if p == ROOT {
+                return ["open", "open-tab", "paste", "copy-path", "copy-var", "windows", "reveal"].contains(&id);
+            }
+            if outside(p) && is_program(p) {
+                return ["open", "copy-path", "windows", "reveal"].contains(&id);
+            }
+        }
         match id {
             "open" => one && (dir || movable),
             "open-tab" => dir,
@@ -320,7 +330,7 @@ impl Main {
             "new-folder" => blank || on == On::Tree,
             "unpack" | "unpack-here" => movable && !dir && rels.iter().zip(kinds).all(|(r, k)| k.0 != Kind::Dir && is_archive(r.as_ref())),
             "favorite" => mine && on != On::Favorite,
-            "shelf" => mine && !matches!(on, On::Shelf(_)),
+            "shelf" => (mine || on == On::Tree && rels[0].is_empty()) && !matches!(on, On::Shelf(_)),
             "collect" => mine && kinds.iter().any(|k| k.0 != Kind::Dir),
             "color" => mine && kinds.iter().all(|k| k.0 == Kind::Dir),
             "reveal" => blank || dir || one && movable,
@@ -414,7 +424,9 @@ impl Main {
     }
 
     fn command(&mut self, id: &str, c: &ContextMenu, window: &mut Window, cx: &mut Context<Self>) {
-        let one = c.rels.first().cloned().unwrap_or_default();
+        let own = c.rels.first().cloned().unwrap_or_default();
+        let one = real(&own).to_string();
+        let rels: Vec<String> = c.rels.iter().map(|r| real(r).to_string()).collect();
         let dir = one.is_empty() || self.entry(&one).is_some_and(|e| e.kind == Kind::Dir);
         let number = one.parse::<u64>().unwrap_or(0);
         if let Some((what, x)) = id.split_once(':').filter(|x| x.0 != "tool") {
@@ -454,14 +466,14 @@ impl Main {
             "quick" => self.open_quick(false, cx),
             "cut" | "copy" => self.copy_files(&c.rels, id == "cut", cx),
             "paste" => self.paste(if c.on == On::Blank { &c.folder } else { &one }, cx),
-            "copy-path" => self.copy_paths(if matches!(c.on, On::Blank | On::Path) { &[] } else { &c.rels }, cx),
-            "copy-var" => self.copy_var(if matches!(c.on, On::Blank | On::Path) { &[] } else { &c.rels }, window, cx),
+            "copy-path" => self.copy_paths(if matches!(c.on, On::Blank | On::Path) { &[] } else { &rels }, cx),
+            "copy-var" => self.copy_var(if matches!(c.on, On::Blank | On::Path) { &[] } else { &rels }, window, cx),
             "columns-order" => self.first_order(cx),
             "column-left" | "column-right" => self.nudge_column(&one, if id == "column-left" { -1 } else { 1 }, cx),
             "sort-up" | "sort-down" => self.sort_now(self.tabs.cur().p.sort, id == "sort-down", cx),
             "bar-here" | "gap-here" => {
                 let tab = if let On::Shelf(t) = c.on { Some(t) } else { None };
-                self.add_bar(tab, &one, if id == "bar-here" { BAR } else { GAP }, window, cx);
+                self.add_bar(tab, &own, if id == "bar-here" { BAR } else { GAP }, window, cx);
             }
             "bar-turn" | "bar-left" | "bar-right" => {
                 if let On::Shelf(t) = c.on {
@@ -479,22 +491,23 @@ impl Main {
             "unpack" | "unpack-here" => self.unpack(&c.rels, id == "unpack-here", cx),
             "favorite" if c.on == On::Favorite => self.unfavorite(&one, cx),
             "favorite" => self.toggle_favorite_of(&c.rels, cx),
-            "shelf" => self.add_to_shelf(&c.rels, None, usize::MAX, cx),
+            "shelf" => self.add_to_shelf(&rels, None, usize::MAX, cx),
             "collect" => self.open_context(On::Collect, c.rels.clone(), c.at, window, cx),
             "color" => self.open_context(On::Color, c.rels.clone(), c.at, window, cx),
-            "label" => self.start_naming(if let On::Shelf(t) = c.on { SideRow::ShelfItem(t, one) } else { SideRow::Favorite(one) }, window, cx),
+            "label" => self.start_naming(if let On::Shelf(t) = c.on { SideRow::ShelfItem(t, own) } else { SideRow::Favorite(one) }, window, cx),
             "name" => self.start_naming(if c.on == On::Coll { SideRow::Coll(one) } else { SideRow::ShelfTab(number) }, window, cx),
             "drop" if c.on == On::Coll => self.delete_coll(&one, cx),
             "drop" => self.drop_shelf(number, false, window, cx),
             "unshelve" => {
                 if let On::Shelf(t) = c.on {
-                    self.unshelve(t, &one, cx);
+                    self.unshelve(t, &own, cx);
                 }
             }
             "shelf-new" => self.new_shelf(window, cx),
             "shelf-selected" => self.add_to_shelf(&self.selection(), None, usize::MAX, cx),
             "shelf-here" => self.add_to_shelf(&[c.folder.clone()], None, usize::MAX, cx),
             "shelf-dirs" | "shelf-files" => self.pick_for_shelf(id == "shelf-files", window, cx),
+            "shelf-apps" => self.pick_apps(window, cx),
             "drop-root" => self.drop_root(&one, cx),
             "uncollect" => {
                 if let Some(i) = self.own_coll() {
@@ -532,7 +545,7 @@ impl Main {
             }
             "undo" | "redo" => self.undo(id == "redo", cx),
             "select-all" => self.select_all(cx),
-            "windows" => self.windows_menu(if c.on == On::Blank { &[] } else { &c.rels }, &c.folder, c.at, window, cx),
+            "windows" => self.windows_menu(if c.on == On::Blank { &[] } else { &rels }, &c.folder, c.at, window, cx),
             "edit" => self.show_dialog(Dialog::Menu { blank: c.on == On::Blank }, window, cx),
             _ => {
                 if let (Some(t), Some(o)) = (self.menu_set.tool(id), &self.open) {

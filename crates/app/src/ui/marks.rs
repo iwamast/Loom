@@ -160,7 +160,7 @@ impl Main {
             SideRow::Tag(t) => Some(t.clone()),
             SideRow::Coll(c) if c.parse::<u64>().is_ok() => Some(self.coll_name(c)).filter(|n| !n.is_empty()),
             SideRow::ShelfTab(i) => self.shelves.tab(*i).map(|t| t.name.clone()),
-            SideRow::ShelfItem(i, p) => self.shelves.tab(*i).and_then(|t| t.items.iter().find(|x| x.place.path == *p)).map(|x| x.label().to_string()),
+            SideRow::ShelfItem(i, p) => self.shelves.tab(*i).and_then(|t| t.items.iter().find(|x| x.place.path == *p)).map(|x| self.shelf_label(x)),
             _ => None,
         };
         let Some(label) = label else {
@@ -222,6 +222,16 @@ impl Main {
             Link::Favorite => self.marks.favorites().iter().any(|f| f.path == path && f.is_file()),
             Link::Shelf(t) => self.shelves.tab(t).is_some_and(|t| t.items.iter().any(|i| i.place.path == path && i.place.is_file())),
         };
+        if outside(&path) {
+            let hwnd = self.hwnd;
+            let job = cx.background_executor().spawn(async move { win::pick_files(hwnd, "新しい場所を選ぶ", true) });
+            return cx.spawn_in(window, async move |this, cx| {
+                if let Some(p) = job.await.into_iter().next() {
+                    let _ = this.update(cx, |m, cx| m.repoint(link, &path, &p, cx));
+                }
+            })
+            .detach();
+        }
         let rx = cx.prompt_for_paths(PathPromptOptions { files: file, directories: !file, multiple: false, prompt: Some("新しい場所を選ぶ".into()) });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(p))) = rx.await {
@@ -234,6 +244,14 @@ impl Main {
     }
 
     pub(super) fn repoint(&mut self, link: Link, path: &str, to: &std::path::Path, cx: &mut Context<Self>) {
+        if let (Link::Shelf(t), true, Some(o)) = (link, outside(path), &self.open) {
+            let new = o.project.rel(to);
+            if outside(&new) {
+                let r = self.shelves.edit(|x| x.repoint(t, path, clio_catalog::Place::at(&new)));
+                self.kept(r, cx);
+                return cx.notify();
+            }
+        }
         let rel = self.open.as_ref().and_then(|o| files::relative(&o.project.root, to));
         let entry = rel.and_then(|r| self.entries.get(&r).or_else(|| self.entries.values().find(|e| e.rel.to_lowercase() == r.to_lowercase())).cloned());
         let Some(e) = entry else {
@@ -249,7 +267,7 @@ impl Main {
                 self.marked(r, cx);
             }
             Link::Shelf(t) => {
-                let r = self.shelves.edit(|x| x.repoint(t, path, &e));
+                let r = self.shelves.edit(|x| x.repoint(t, path, clio_catalog::Place::of(&e)));
                 if self.kept(r, cx).is_some() {
                     self.shelf.at = Some(SideRow::ShelfItem(t, e.rel));
                 } else if self.error.is_none() {
@@ -269,6 +287,8 @@ impl Main {
         self.menu = Menu::None;
         window.focus(&self.focus, cx);
         match self.entries.get(&path).map(|e| e.kind) {
+            _ if path == clio_catalog::ROOT => self.open_place(String::new(), cx),
+            None if outside(&path) && !self.shelf_lost(&path) => self.open_files(&[path], false, window, cx),
             Some(Kind::Dir) => self.open_place(path, cx),
             Some(_) => self.open_files(&[path], false, window, cx),
             None if self.loaded => self.show_dialog(Dialog::Lost { link, path }, window, cx),

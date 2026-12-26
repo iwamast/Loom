@@ -268,6 +268,13 @@ pub struct ShelfItem {
 /// Kept like any other item, so that versions which do not know them lose nothing.
 pub const BAR: &str = "::bar";
 pub const GAP: &str = "::gap";
+/// The project's own folder on the shelf, kept in the same way.
+pub const ROOT: &str = "::root";
+
+/// Something that can be started from the shelf, wherever it lies.
+pub fn is_program(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("lnk"))
+}
 
 pub fn is_bar(path: &str) -> bool {
     path.starts_with(BAR) || path.starts_with(GAP)
@@ -283,6 +290,8 @@ impl ShelfItem {
         match self.place.path.as_str() {
             p if p.starts_with(BAR) => "区切り棒",
             p if p.starts_with(GAP) => "すき間",
+            // As the Explorer writes them: the ending says nothing.
+            p if outside(p) && is_program(p) => self.name.as_deref().unwrap_or(&self.place.name()[..self.place.name().len() - 4]),
             _ => self.name.as_deref().unwrap_or(self.place.name()),
         }
     }
@@ -398,12 +407,12 @@ impl Shelves {
         self.put_back(to, at, item)
     }
 
-    pub fn repoint(&mut self, tab: u64, path: &str, to: &Entry) -> Option<()> {
+    pub fn repoint(&mut self, tab: u64, path: &str, to: Place) -> Option<()> {
         let t = self.tab_mut(tab)?;
-        if t.items.iter().any(|i| i.place.path == to.rel) {
+        if t.items.iter().any(|i| i.place.path == to.path) {
             return None;
         }
-        t.items.iter_mut().find(|i| i.place.path == path)?.place = Place::of(to);
+        t.items.iter_mut().find(|i| i.place.path == path)?.place = to;
         Some(())
     }
 }
@@ -1033,5 +1042,25 @@ mod tests {
         assert!(note.is_some() && s.edit(|e| Some(e.dirs.clear())).is_err());
         assert!(fs::read_to_string(d.path().join("external.json")).unwrap().contains("E:"));
         assert_eq!(External { dirs: vec!["D:/a".into(), "D:/a/b".into()] }.root_of("d:/A/b/c"), Some("D:/a/b"));
+    }
+
+    #[test]
+    fn programs_and_the_root() {
+        let mut s = Shelves::default();
+        let exe = "C:/Program Files/Tool X/Tool.EXE";
+        let v: Vec<_> = [ROOT, exe, "//srv/a/b.lnk", "Tex/in.exe"].into_iter().map(Place::at).collect();
+        let (id, _) = s.add(0, 0, &v).unwrap();
+        assert_eq!(s.tabs[0].items.iter().map(|i| i.label()).collect::<Vec<_>>(), [ROOT, "Tool", "b", "in.exe"]);
+        s.rename(id, exe, "道具").unwrap();
+        // A version that does not know them writes them back as they were.
+        let old = r#"{"version":1,"tabs":[{"id":1,"name":"a","items":[{"path":"::root","name":"P"},{"path":"C:/x/y.lnk"},{"path":"Tex"}]}]}"#;
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("shelves.json"), old).unwrap();
+        let (mut k, note) = Store::<Shelves>::load(d.path());
+        assert!(note.is_none());
+        let gone = [("Tex".to_string(), "T2".to_string())];
+        k.follow(&Trail::new(&gone, &[], &Default::default())).unwrap();
+        assert_eq!(k.tabs[0].items.iter().map(|i| i.place.path.as_str()).collect::<Vec<_>>(), [ROOT, "C:/x/y.lnk", "T2"]);
+        assert!(is_program("a/b.LNK") && !is_program("exe") && !is_program("a.exe.txt"));
     }
 }

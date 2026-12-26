@@ -444,6 +444,8 @@ impl Main {
                 m.go(go.clone(), cx);
                 if m.set.tree_order && !out && !go.is_empty() {
                     (m.side_at, m.side_press) = (Some(SideRow::Folder(go.clone())), Some(e.position));
+                } else if !out {
+                    m.link_press = Some((e.position, go.clone()));
                 }
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {

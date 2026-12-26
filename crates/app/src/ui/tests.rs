@@ -582,7 +582,7 @@ fn renaming_tags(cx: &mut TestAppContext) {
 fn paths_sorting_and_chips(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["D/x.png", "a.png", "b.fbx"]);
     u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Path, vec![], point(px(400.0), px(120.0)), w, cx));
-    assert_eq!(u.main.read_with(u.cx, |m, _| m.context_ids().len()), 3);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.context_ids().len()), 4);
     u.keys("down enter");
     assert!(u.main.read_with(u.cx, |m, _| m.prefs.full_paths && m.context.is_none()));
     // The heading of the list sorts by it, and the other way round when clicked again.
@@ -692,10 +692,11 @@ fn the_shelf(cx: &mut TestAppContext) {
     let at = u.shelved(2);
     u.click(at, 2);
     assert_eq!(u.folder(), "Z");
-    // A file is shown where it lies.
+    // A file is opened, and the list stays where it is.
     let at = u.shelved(0);
     u.click(at, 2);
-    assert_eq!((u.folder().as_str(), u.main.read_with(u.cx, |m, _| m.selection())), ("", vec!["c.txt".to_string()]));
+    assert_eq!((u.folder().as_str(), u.main.read_with(u.cx, |m, _| m.launched.len())), ("Z", 1));
+    u.go("");
     // Not onto folders: these are only short cuts.
     let (from, to) = (u.shelved(0), u.row(0, "B"));
     u.drag(from, to, plain());
@@ -1694,6 +1695,106 @@ fn quick_look_always_answers(cx: &mut TestAppContext) {
     // Nothing that could be shown: it says so.
     u.keys("space");
     assert!(!shown(&mut u) && u.main.read_with(u.cx, |m, _| m.note.is_some()));
+}
+
+#[gpui::test]
+fn root_and_programs_on_the_shelf(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/B/a.png", "in.exe"]);
+    let far = u.dir.path().join("Far");
+    let root = u.root.clone();
+    for n in ["Tool X.exe", "s.LNK", "no.txt"] {
+        put(&far.join(n), "x");
+    }
+    let on = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.shelves.tabs.iter().flat_map(|t| &t.items).map(|i| m.shelf_label(i)).collect::<Vec<_>>());
+    let shelf = |u: &mut Ui| u.main.read_with(u.cx, |m, _| point(m.shelf_left() + px(500.0), px(85.0)));
+    let up = |u: &mut Ui, at| {
+        u.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        u.settle();
+    };
+    // The top of the tree. Nothing but the shelf takes it, and it never leaves the window.
+    let row = u.main.read_with(u.cx, |m, _| m.side_list.bounds_for_item(m.side.iter().position(|r| *r == SideRow::Folder(String::new())).unwrap()).unwrap().center());
+    let to = u.row(0, "A");
+    u.drag(row, to, Modifiers::default());
+    assert!(u.main.read_with(u.cx, |m, _| m.carry.is_some() && m.aim().unwrap().no.is_some()));
+    u.cx.simulate_mouse_move(point(px(-50.0), px(100.0)), MouseButton::Left, Modifiers::default());
+    assert!(u.main.read_with(u.cx, |m, _| m.carry.is_some()));
+    let to = shelf(&mut u);
+    u.cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    u.settle();
+    up(&mut u, to);
+    assert_eq!(on(&mut u), ["Proj"]);
+    assert!(root.join("A/B/a.png").exists());
+    // The parts of the path.
+    u.go("A/B");
+    let bar = u.main.read_with(u.cx, |m, _| m.pane_at[0].get().origin);
+    let mut found = vec![];
+    for x in (0..400).step_by(4) {
+        let at = bar + point(px(x as f32), px(-18.0));
+        u.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        if let Some((_, r)) = u.main.update(u.cx, |m, _| m.link_press.take()) {
+            if !found.iter().any(|(f, _)| *f == r) {
+                found.push((r, at));
+            }
+        }
+        // Let go elsewhere: no click.
+        u.cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    }
+    assert_eq!(found.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["", "A", "A/B"]);
+    u.drag(found[1].1, to, Modifiers::default());
+    up(&mut u, to);
+    assert_eq!(on(&mut u), ["Proj", "A"]);
+    // By the right button, and only once.
+    u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Tree, vec![String::new()], point(px(100.0), px(300.0)), w, cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.context_ids().contains(&("shelf".into(), true))));
+    u.keys("escape");
+    u.main.update(u.cx, |m, cx| m.add_to_shelf(&["".into()], None, usize::MAX, cx));
+    assert_eq!(on(&mut u).len(), 2);
+    // Programs from the Explorer; nothing else from there.
+    for (n, len) in [("no.txt", 2), ("Tool X.exe", 3), ("s.LNK", 4)] {
+        let paths = ExternalPaths([far.join(n)].into_iter().collect());
+        for e in [FileDropEvent::Entered { position: to, paths }, FileDropEvent::Pending { position: to }, FileDropEvent::Submit { position: to }] {
+            u.cx.simulate_event(e);
+            u.settle();
+        }
+        assert_eq!(on(&mut u).len(), len, "{n}");
+    }
+    assert_eq!(on(&mut u), ["Proj", "A", "Tool X", "s"]);
+    assert!(far.join("Tool X.exe").exists() && u.main.read_with(u.cx, |m, _| m.launched.is_empty()));
+    let (tab, exe) = u.main.read_with(u.cx, |m, _| (m.shelf_tab().unwrap(), m.shelves.tabs[0].items[2].place.path.clone()));
+    let open = |u: &mut Ui, p: &str| {
+        u.main.update_in(u.cx, |m, w, cx| m.open_shelved(tab, p.into(), w, cx));
+        u.settle();
+    };
+    open(&mut u, &exe);
+    assert_eq!(u.main.update(u.cx, |m, _| m.launched.pop().unwrap()), (far.join("Tool X.exe"), crate::launch::How::Default));
+    open(&mut u, clio_catalog::ROOT);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().p.folder.clone()), "");
+    let ids = |u: &mut Ui, p: &str| {
+        u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Shelf(tab), vec![p.into()], point(px(100.0), px(100.0)), w, cx));
+        u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).filter(|r| r != "-").collect::<Vec<_>>().join(" "))
+    };
+    assert_eq!(ids(&mut u, &exe), "label bar-here gap-here unshelve open copy-path reveal windows edit");
+    assert_eq!(ids(&mut u, clio_catalog::ROOT), "label bar-here gap-here unshelve open open-tab paste copy-path copy-var reveal windows edit");
+    u.keys("escape");
+    // Gone, and shown as such.
+    fs::remove_file(far.join("Tool X.exe")).unwrap();
+    u.main.update(u.cx, |m, cx| {
+        m.forget_programs();
+        cx.notify();
+    });
+    u.until("lost", |m| m.shelf_lost(&exe));
+    open(&mut u, &exe);
+    assert!(u.main.read_with(u.cx, |m, _| m.launched.is_empty() && matches!(m.dialogs.front(), Some(Dialog::Lost { .. }))));
+    u.keys("escape");
+    u.main.update(u.cx, |m, cx| m.repoint(super::dialog::Link::Shelf(tab), &exe, &far.join("s2.lnk"), cx));
+    assert_eq!(on(&mut u), ["Proj", "A", "s2", "s"]);
+    // A name of its own, and off again.
+    u.main.update_in(u.cx, |m, w, cx| m.start_naming(SideRow::ShelfItem(tab, clio_catalog::ROOT.into()), w, cx));
+    u.cx.simulate_input("根");
+    u.keys("enter");
+    assert_eq!(on(&mut u)[0], "根");
+    u.main.update(u.cx, |m, cx| m.unshelve(tab, clio_catalog::ROOT, cx));
+    assert_eq!(on(&mut u).len(), 3);
 }
 
 #[gpui::test]

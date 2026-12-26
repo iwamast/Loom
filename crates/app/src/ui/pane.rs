@@ -543,9 +543,11 @@ impl Main {
         let last = crumbs.len().saturating_sub(1);
         let crumbs: Vec<_> = crumbs.into_iter().enumerate().flat_map(|(i, (name, rel))| {
             let slash = (i > 0).then(|| div().flex_none().text_color(rgb(t.mute)).child(if self.prefs.full_paths || base.is_some() { "\\" } else { "/" }).into_any_element());
+            let link = (!outside(&rel) && coll_of(&rel).is_none()).then(|| rel.clone());
             let part = div().id(("crumb", i)).relative().children(self.zone(&rel, cx)).min_w(s(12.0)).child(text(name)).text_color(rgb(if i == last { t.strong } else { t.dim })).cursor_pointer()
                 .hover(|x| x.text_color(rgb(t.strong)))
                 .when(i == last, |d| d.flex_none().max_w_full().font_weight(FontWeight::SEMIBOLD))
+                .when_some(link, |d, rel| d.on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.link_press = Some((e.position, rel.clone())))))
                 .on_click(cx.listener(move |m, _, _, cx| m.go(rel.clone(), cx)));
             slash.into_iter().chain([part.into_any_element()])
         }).collect();

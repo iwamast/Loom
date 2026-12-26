@@ -110,6 +110,8 @@ pub struct Main {
     side_focus: FocusHandle,
     /// Where the mouse went down on a favourite or a heading, and the place it is being dragged to.
     side_press: Option<Point<Pixels>>,
+    /// A folder in the tree or in a path, which can be dragged onto the shelf.
+    link_press: Option<(Point<Pixels>, String)>,
     side_to: Option<usize>,
     /// Files got new properties since the last listing.
     meta_changed: bool,
@@ -301,7 +303,7 @@ impl Main {
         let start = arg.or_else(|| recent.roots.first().cloned());
         let boot = set_error.or(menu_error).or(mine_error).filter(|_| homeless.is_none());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, side_to: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
@@ -613,7 +615,7 @@ impl Main {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, window: &Window, cx: &mut Context<Self>) {
         if e.pressed_button != Some(MouseButton::Left) {
-            (self.press, self.side_press, self.shelf.press) = (None, None, None);
+            (self.press, self.side_press, self.shelf.press, self.link_press) = (None, None, None, None);
             // Let go outside of the window.
             self.end_drag(cx);
             if self.head.take().is_some() | self.free_row(true) {
@@ -646,6 +648,9 @@ impl Main {
         if let Some((_, tab, path)) = self.shelf.press.take_if(|p| far(p.0)) {
             return self.pick_up_shelved(tab, path, e, cx);
         }
+        if let Some((_, rel)) = self.link_press.take_if(|p| far(p.0)) {
+            return self.pick_up_link(&rel, e, cx);
+        }
         let Some((from, rel, _)) = &self.press else { return };
         if !far(*from) {
             return;
@@ -676,9 +681,13 @@ impl Main {
                 self.end_drag(cx);
             }
         }
-        (self.side_press, self.shelf.press) = (None, None);
+        (self.side_press, self.shelf.press, self.link_press) = (None, None, None);
         self.menu_before = Menu::None;
-        if self.carry.as_ref().is_some_and(|c| !c.outside) {
+        // GPUI tells nobody of files that are dropped from outside when the last thing it got was a key.
+        if self.carry.as_ref().is_some_and(|c| c.outside) {
+            cx.stop_active_drag(window);
+        }
+        if self.carry.is_some() {
             return self.let_go(window, cx);
         }
         if let Some((_, rel, true)) = self.press.take() {

@@ -246,10 +246,10 @@ impl Main {
     fn lost_body(&self, link: Link, path: &str, cx: &mut Context<Self>) -> Div {
         let t = th();
         let label = match link {
-            Link::Favorite => self.marks.favorites().iter().find(|f| f.path == path).map(|f| f.label()),
-            Link::Shelf(t) => self.shelves.tab(t).and_then(|t| t.items.iter().find(|i| i.place.path == path)).map(|i| i.label()),
+            Link::Favorite => self.marks.favorites().iter().find(|f| f.path == path).map(|f| f.label().to_string()),
+            Link::Shelf(t) => self.shelves.tab(t).and_then(|t| t.items.iter().find(|i| i.place.path == path)).map(|i| self.shelf_label(i)),
         };
-        let label = label.unwrap_or(path).to_string();
+        let label = label.unwrap_or(path.to_string());
         let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(path, self.prefs.full_paths));
         let (gone, find) = (path.to_string(), path.to_string());
         div().flex().flex_col()
