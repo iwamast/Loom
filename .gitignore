@@ -8,6 +8,9 @@ debug/
 Thumbs.db
 Desktop.ini
 
+# Python
+__pycache__/
+
 # Spike (step 1)
 /spike/target/
 /spike/out/
