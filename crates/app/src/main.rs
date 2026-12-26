@@ -5,6 +5,7 @@ mod filter;
 mod icons;
 mod images;
 mod listing;
+mod menu;
 mod theme;
 mod ui;
 

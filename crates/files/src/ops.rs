@@ -42,6 +42,9 @@ pub trait Host {
     fn ask(&self, c: &Clash) -> Answer;
     /// Called for every file or folder that got another path.
     fn moved(&self, _from: &Path, _to: &Path) {}
+    /// Called for everything that went to the recycle bin, and came back from it.
+    fn binned(&self, _path: &Path, _bin: &Path) {}
+    fn restored(&self, _bin: &Path, _path: &Path) {}
 }
 
 /// Size and time of everything in a file or folder, to see whether it was touched since.
@@ -67,6 +70,8 @@ pub struct Outcome {
     pub cancelled: bool,
     /// What to select afterwards.
     pub made: Vec<PathBuf>,
+    /// Of an undo: steps that could not be taken back.
+    pub left: Vec<Step>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -313,6 +318,7 @@ impl<'a> Run<'a> {
                         n += 1;
                         self.done += 1;
                         self.host.progress(self.done, self.total, &name(&p));
+                        self.host.binned(&p, &bin);
                         self.out.steps.push(Step::Binned { path: p, bin });
                     }
                     Err(e) => self.fail(&p, e),
@@ -444,6 +450,7 @@ pub fn recycle(items: &[PathBuf], root: Option<&Path>, host: &dyn Host) -> Outco
 pub fn undo(steps: &[Step], host: &dyn Host) -> Outcome {
     let mut r = Run::new(host, None);
     r.total = steps.len() as u64;
+    let mut ok = vec![false; steps.len()];
     let mut i = steps.len();
     while i > 0 && !r.stop() {
         i -= 1;
@@ -456,6 +463,7 @@ pub fn undo(steps: &[Step], host: &dyn Host) -> Outcome {
                 } else if let Err(e) = move_file(to, from) {
                     r.fail(to, why(e));
                 } else {
+                    ok[i] = true;
                     host.moved(to, from);
                     r.out.steps.push(Step::Moved { from: to.clone(), to: from.clone() });
                     r.out.made.push(from.clone());
@@ -471,33 +479,39 @@ pub fn undo(steps: &[Step], host: &dyn Host) -> Outcome {
                 } else if let Err(e) = bin::take(bin, path) {
                     r.fail(path, e);
                 } else {
+                    ok[i] = true;
+                    host.restored(bin, path);
                     r.out.steps.push(Step::Created { print: print(path), path: path.clone() });
                     r.out.made.push(path.clone());
                 }
             }
             Step::Created { .. } => {
                 // Neighbours go to the bin together, which is much faster.
-                let mut v = vec![];
-                loop {
-                    if let Step::Created { path, print: was } = &steps[i] {
-                        if !exists(path) {
-                            r.fail(path, "すでにありません");
-                        } else if print(path) != *was {
-                            r.fail(path, "その後に変更されているため、残しました");
-                        } else {
-                            v.push(path.clone());
-                        }
-                    }
-                    if i == 0 || !matches!(steps[i - 1], Step::Created { .. }) {
-                        break;
-                    }
+                let end = i + 1;
+                while i > 0 && matches!(steps[i - 1], Step::Created { .. }) {
                     i -= 1;
                 }
+                let mut v = vec![];
+                for (path, was) in steps[i..end].iter().rev().filter_map(|s| if let Step::Created { path, print } = s { Some((path, print)) } else { None }) {
+                    if !exists(path) {
+                        r.fail(path, "すでにありません");
+                    } else if print(path) != *was {
+                        r.fail(path, "その後に変更されているため、残しました");
+                    } else {
+                        v.push(path.clone());
+                    }
+                }
+                let at = r.out.steps.len();
                 r.discard_all(v);
+                let gone: std::collections::HashSet<&PathBuf> = r.out.steps[at..].iter().filter_map(|s| if let Step::Binned { path, .. } = s { Some(path) } else { None }).collect();
+                for (n, s) in steps[i..end].iter().enumerate() {
+                    ok[i + n] = matches!(s, Step::Created { path, .. } if gone.contains(path));
+                }
             }
         }
         r.done = (steps.len() - i) as u64;
         host.progress(r.done, r.total, "");
     }
+    r.out.left = steps.iter().zip(ok).filter(|(_, ok)| !ok).map(|(s, _)| s.clone()).collect();
     r.out
 }

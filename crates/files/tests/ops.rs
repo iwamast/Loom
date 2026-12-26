@@ -157,6 +157,10 @@ fn moving_back_never_overwrites() {
     let u = undo(&o.steps, &h);
     assert!(u.steps.is_empty() && u.failed.len() == 1);
     assert!(get(&a) == "newer" && get(&to.join("a.txt")) == "a");
+    // Once the way is clear, what was left can still be taken back.
+    fs::remove_file(&a).unwrap();
+    let u = undo(&u.left, &h);
+    assert!(u.left.is_empty() && get(&a) == "a");
 }
 
 #[test]

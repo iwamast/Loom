@@ -827,6 +827,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clio-catalog",
+ "clio-files",
  "clio-thumbnailer",
  "clio-viewer",
  "futures",

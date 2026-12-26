@@ -128,6 +128,15 @@ pub(crate) fn write_json(p: &Path, v: &impl Serialize) -> Result<()> {
     Ok(())
 }
 
+/// A personal setting that holds for all projects.
+pub fn load_config<T: DeserializeOwned>(name: &str) -> Result<Option<T>> {
+    read_json(&data_roots()?.0.join(name))
+}
+
+pub fn save_config(name: &str, v: &impl Serialize) -> Result<()> {
+    write_json(&data_roots()?.0.join(name), v)
+}
+
 impl Project {
     pub fn open(root: &Path) -> Result<Self> {
         let (roaming, local) = data_roots()?;

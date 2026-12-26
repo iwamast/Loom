@@ -63,6 +63,38 @@ pub struct Marks {
     backed_up: bool,
     /// Why the file must not be written.
     locked: Option<String>,
+    /// Marks of things in the recycle bin, by their place there, until the app closes.
+    binned: HashMap<PathBuf, Binned>,
+}
+
+/// What a file operation of the app itself did. Paths are relative to the root.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Done {
+    Moved(String, String),
+    Binned(String, PathBuf),
+    Restored(PathBuf, String),
+}
+
+/// The marks of a file or of everything in a folder; paths start behind its own.
+#[derive(Clone, Debug, Default)]
+struct Shot {
+    items: BTreeMap<String, Item>,
+    favorites: Vec<Favorite>,
+}
+
+#[derive(Default)]
+struct Binned {
+    rel: String,
+    shot: Shot,
+    /// What took its place, as it was before: it wears the marks of both.
+    successor: Option<Shot>,
+    /// Where the successor went back to.
+    back: Option<String>,
+}
+
+/// `p` below `dir`, or `dir` itself: what follows it.
+fn below<'a>(p: &'a str, dir: &str) -> Option<&'a str> {
+    p.strip_prefix(dir).filter(|r| r.is_empty() || r.starts_with('/'))
 }
 
 fn stamp(p: &Path) -> Stamp {
@@ -233,6 +265,38 @@ impl Marks {
         })
     }
 
+    /// Follows operations of the app itself exactly, even when names are swapped or files are identical.
+    pub fn apply(&mut self, done: &[Done]) -> Result<bool> {
+        let mut binned = std::mem::take(&mut self.binned);
+        let r = self.edit(|d| {
+            let old = d.clone();
+            for x in done {
+                match x {
+                    Done::Moved(a, b) => {
+                        for x in binned.values_mut() {
+                            if x.rel == *b && x.successor.is_none() {
+                                x.successor = Some(d.shot(a));
+                            } else if x.rel == *a && x.successor.is_some() {
+                                x.back = Some(b.clone());
+                            }
+                        }
+                        d.relocate(a, b);
+                    }
+                    // The marks stay at the path too: Explorer may bring the file back.
+                    Done::Binned(rel, at) => drop(binned.insert(at.clone(), Binned { rel: rel.clone(), shot: d.shot(rel), ..Default::default() })),
+                    Done::Restored(at, _) => {
+                        if let Some(x) = binned.remove(at) {
+                            d.restore(x);
+                        }
+                    }
+                }
+            }
+            *d != old
+        });
+        self.binned = binned;
+        r
+    }
+
     /// Takes marks along when files moved. `all` is the catalog after the change.
     pub fn follow(&mut self, moved: &[(String, String)], fresh: &[Entry], all: &BTreeMap<String, Entry>) -> Result<bool> {
         if self.data.items.is_empty() && self.data.favorites.is_empty() {
@@ -243,6 +307,53 @@ impl Marks {
 }
 
 impl Data {
+    fn shot(&self, rel: &str) -> Shot {
+        Shot {
+            items: self.items.range(rel.to_string()..).take_while(|(k, _)| k.starts_with(rel)).filter_map(|(k, i)| Some((below(k, rel)?.to_string(), i.clone()))).collect(),
+            favorites: self.favorites.iter().filter_map(|f| Some(Favorite { path: below(&f.path, rel)?.to_string(), ..f.clone() })).collect(),
+        }
+    }
+
+    fn relocate(&mut self, a: &str, b: &str) {
+        for (k, i) in self.shot(a).items {
+            self.items.remove(&format!("{a}{k}"));
+            let at = self.items.entry(format!("{b}{k}")).or_default();
+            at.tags.extend(i.tags);
+            at.print = i.print;
+        }
+        for f in &mut self.favorites {
+            if let Some(k) = below(&f.path, a) {
+                f.path = format!("{b}{k}");
+            }
+        }
+        let mut seen = BTreeSet::new();
+        self.favorites.retain(|f| seen.insert(f.path.clone()));
+    }
+
+    fn restore(&mut self, x: Binned) {
+        // What replaced it gives back the marks that were not its own.
+        if let (Some(own), Some(at)) = (&x.successor, &x.back) {
+            for (k, i) in &x.shot.items {
+                let mine = own.items.get(k);
+                if let Some(now) = self.items.get_mut(&format!("{at}{k}")) {
+                    now.tags.retain(|t| !i.tags.contains(t) || mine.is_some_and(|m| m.tags.contains(t)));
+                }
+            }
+            for f in x.shot.favorites.iter().filter(|f| !own.favorites.iter().any(|o| o.path == f.path)) {
+                self.favorites.retain(|n| below(&n.path, at) != Some(&f.path));
+            }
+        }
+        for (k, i) in x.shot.items {
+            self.items.insert(format!("{}{k}", x.rel), i);
+        }
+        for f in x.shot.favorites {
+            let path = format!("{}{}", x.rel, f.path);
+            if !self.favorites.iter().any(|n| n.path == path) {
+                self.favorites.push(Favorite { path, ..f });
+            }
+        }
+    }
+
     fn follow(&mut self, moved: &[(String, String)], fresh: &[Entry], all: &BTreeMap<String, Entry>) -> bool {
         let known: HashMap<&str, &str> = moved.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         let mut by_print: HashMap<(u64, i64), Vec<&Entry>> = HashMap::new();
@@ -398,6 +509,32 @@ mod tests {
         t.mv("Tex/b.png", "Tex/t.png");
         t.sync();
         assert_eq!(t.tags("Tex/t.png"), ["b"]);
+    }
+
+    #[test]
+    fn own_operations_are_followed_exactly() {
+        let mut t = setup();
+        let m = |a: &str, b: &str| Done::Moved(a.into(), b.into());
+        let bin = |a: &str, b: &str| Done::Binned(a.into(), b.into());
+        let back = |a: &str, b: &str| Done::Restored(a.into(), b.into());
+        t.m.add_tag(&t.e(&["Tex/a.png"]), "a").unwrap();
+        t.m.add_tag(&t.e(&["Tex/a.png", "Tex/b.png"]), "both").unwrap();
+        t.m.add_tag(&t.e(&["Tex/b.png"]), "b").unwrap();
+        t.m.set_favorite(&t.e(&["Tex/b.png"]), true).unwrap();
+        // `a` replaces `b`, and all of it is taken back.
+        t.m.apply(&[bin("Tex/b.png", "$R1"), m("Tex/a.png", "Tex/b.png")]).unwrap();
+        assert_eq!((t.tags("Tex/a.png").len(), t.tags("Tex/b.png")), (0, vec!["a", "b", "both"]));
+        t.m.apply(&[m("Tex/b.png", "Tex/a.png"), back("$R1", "Tex/b.png")]).unwrap();
+        assert_eq!((t.tags("Tex/a.png"), t.tags("Tex/b.png")), (vec!["a", "both"], vec!["b", "both"]));
+        assert_eq!(t.favs(), [("Tex/b.png", "b.png")]);
+        // A folder, its neighbour with a similar name, and a change of case.
+        t.m.add_tag(&t.e(&["Tex/Sub/c.fbx"]), "c").unwrap();
+        t.m.apply(&[m("Tex", "tex"), m("Te", "X")]).unwrap();
+        assert_eq!((t.tags("tex/Sub/c.fbx"), t.tags("tex/a.png")), (vec!["c"], vec!["a", "both"]));
+        assert_eq!(t.favs(), [("tex/b.png", "b.png")]);
+        // Deleted and brought back by Explorer.
+        t.m.apply(&[bin("tex/a.png", "$R2")]).unwrap();
+        assert_eq!(t.tags("tex/a.png"), ["a", "both"]);
     }
 
     #[test]
