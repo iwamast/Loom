@@ -182,6 +182,33 @@ impl Tabs {
         self.list.insert(self.at, Tab::new(p));
     }
 
+    /// Puts the pane of another tab beside, above or below the one of the current tab. Whether that was possible.
+    pub fn join(&mut self, id: usize, vertical: bool, first: bool) -> bool {
+        if !self.can_join(id) {
+            return false;
+        }
+        let i = self.list.iter().position(|t| t.id == id).unwrap();
+        let v = self.list.remove(i).panes.remove(0);
+        self.at -= usize::from(i < self.at);
+        let t = self.tab_mut();
+        (t.vertical, t.ratio, t.at) = (vertical, 0.5, usize::from(!first));
+        t.panes.insert(t.at, v);
+        true
+    }
+
+    /// Another tab, and both of one pane.
+    pub fn can_join(&self, id: usize) -> bool {
+        id != self.tab().id && self.tab().panes.len() == 1 && self.list.iter().any(|t| t.id == id && t.panes.len() == 1)
+    }
+
+    /// Moves a tab to another place. The current one stays the current one.
+    pub fn order(&mut self, from: usize, to: usize) {
+        let now = self.tab().id;
+        let t = self.list.remove(from);
+        self.list.insert(to, t);
+        self.at = self.list.iter().position(|t| t.id == now).unwrap();
+    }
+
     /// The last tab is replaced by one at the project's root.
     pub fn close(&mut self, id: usize) {
         let Some(i) = self.list.iter().position(|t| t.id == id) else { return };

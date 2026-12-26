@@ -87,6 +87,10 @@ pub struct Main {
     tab_scroll: ScrollHandle,
     /// The dragged tab changed places and has not been drawn there yet.
     tab_moved: bool,
+    /// The tab that is pressed or dragged.
+    tab_held: Option<tabs::Held>,
+    /// Where the panes of the current tab are, all together.
+    panes_at: Rc<Cell<Bounds<Pixels>>>,
     marks: Marks,
     shelves: Store<Shelves>,
     colls: Store<Collections>,
@@ -308,7 +312,7 @@ impl Main {
         let start = arg.or_else(|| recent.roots.first().cloned());
         let boot = set_error.or(menu_error).or(mine_error).filter(|_| homeless.is_none());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
@@ -671,6 +675,11 @@ impl Main {
             Some(Drag::Slider) => self.keep_size(cx),
             Some(Drag::Width) => self.drop_edge(cx),
             Some(Drag::Shelf) => self.drop_shelf_tab(cx),
+            // Let go outside of the window.
+            Some(Drag::Tab) => {
+                self.tab_held = None;
+                cx.notify();
+            }
             Some(Drag::Part) => {
                 self.part = None;
                 self.save_set(cx);
@@ -682,6 +691,7 @@ impl Main {
     fn mouse_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.drag.take() {
             Some(Drag::SideRow) => self.drop_side(cx),
+            Some(Drag::Tab) => self.drop_tab(cx),
             Some(Drag::Column) => self.drop_head(cx),
             Some(Drag::SetRow) => self.drop_row(cx),
             d => {
@@ -806,9 +816,10 @@ impl Main {
             }
             return;
         }
-        if matches!(self.drag, Some(Drag::SideRow | Drag::Column | Drag::SetRow | Drag::Width | Drag::Shelf)) {
+        if matches!(self.drag, Some(Drag::SideRow | Drag::Column | Drag::SetRow | Drag::Width | Drag::Shelf | Drag::Tab)) {
             if k.key == "escape" {
                 self.shelf.tab_to = None;
+                self.give_up_tab();
                 if self.drag == Some(Drag::Width) {
                     self.give_up_edge();
                 }

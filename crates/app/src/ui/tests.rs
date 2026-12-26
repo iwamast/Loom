@@ -952,6 +952,76 @@ fn the_middle_button(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tabs_become_panes(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "A/b.txt", "B/c.txt"]);
+    let state = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.tabs.list.iter().map(|t| t.panes.iter().map(|v| v.p.folder.clone()).collect::<Vec<_>>().join("|")).collect::<Vec<_>>(), m.tabs.at, m.tabs.tab().at, m.tabs.tab().vertical));
+    let is = |v: &[&str], at: usize, pane: usize, vertical: bool| (v.iter().map(|x| x.to_string()).collect::<Vec<_>>(), at, pane, vertical);
+    // Three tabs; the one of A with something selected and a history.
+    u.go("A");
+    u.main.update(u.cx, |m, cx| {
+        m.tabs.cur_mut().selected = ["A/b.txt".to_string()].into();
+        m.open_tab("B".into(), cx);
+        m.open_tab("".into(), cx);
+    });
+    u.settle();
+    let tab = |u: &mut Ui, i: usize| u.main.read_with(u.cx, |m, _| m.tab_place(i));
+    let pane = |u: &mut Ui, x: f32, y: f32| u.main.read_with(u.cx, |m, _| { let b = m.panes_at.get(); b.origin + point(b.size.width * x, b.size.height * y) });
+    assert_eq!(state(&mut u), is(&["A", "B", ""], 2, 0, false));
+    // Pressing alone changes nothing; a click brings it to the front.
+    let at = tab(&mut u, 0);
+    u.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    u.settle();
+    assert_eq!(state(&mut u).1, 2);
+    u.drop(at);
+    assert_eq!(state(&mut u).1, 0);
+    let at = tab(&mut u, 2);
+    u.click(at, 1);
+    // Among the tabs it only changes places, and the current one stays in front.
+    let (from, to) = (tab(&mut u, 0), tab(&mut u, 1) + point(px(40.0), px(0.0)));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(state(&mut u), is(&["B", "A", ""], 2, 0, false));
+    // Esc: everything as it was.
+    let (from, to) = (tab(&mut u, 1), pane(&mut u, 0.1, 0.5));
+    let before = tab(&mut u, 0);
+    u.drag(from, before - point(px(40.0), px(0.0)), plain());
+    assert_eq!(state(&mut u).0, ["A", "B", ""]);
+    u.cx.simulate_mouse_move(to, MouseButton::Left, plain());
+    u.keys("escape");
+    u.drop(to);
+    assert_eq!(state(&mut u), is(&["B", "A", ""], 2, 0, false));
+    // The current tab itself goes nowhere.
+    let (from, to) = (tab(&mut u, 2), pane(&mut u, 0.9, 0.5));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(state(&mut u), is(&["B", "A", ""], 2, 0, false));
+    // To the left, with what was selected there.
+    let (from, to) = (tab(&mut u, 1), pane(&mut u, 0.1, 0.5));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(state(&mut u), is(&["B", "A|"], 1, 0, false));
+    assert_eq!(u.main.read_with(u.cx, |m, _| (m.tabs.cur().selected.iter().cloned().collect::<Vec<_>>(), m.tabs.cur().items.len(), m.can_travel(0, true))), (vec!["A/b.txt".to_string()], 2, true));
+    // Not into two panes, and not two of them into one.
+    let (from, to) = (tab(&mut u, 0), pane(&mut u, 0.9, 0.5));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(state(&mut u), is(&["B", "A|"], 1, 0, false));
+    let at = tab(&mut u, 0);
+    u.click(at, 1);
+    let (from, to) = (tab(&mut u, 1), pane(&mut u, 0.9, 0.5));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(state(&mut u), is(&["B", "A|"], 0, 0, false));
+    // Below.
+    u.main.update(u.cx, |m, cx| m.open_tab("A".into(), cx));
+    u.settle();
+    let (from, to) = (tab(&mut u, 0), pane(&mut u, 0.5, 0.9));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(state(&mut u), is(&["A|B", "A|"], 0, 1, true));
+}
+
+#[gpui::test]
 fn collections(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["A/a.txt", "B/b.txt", "c.txt", "d.txt"]);
     u.menu_on(context::On::Items, &["c.txt", "A/a.txt", "A"]);

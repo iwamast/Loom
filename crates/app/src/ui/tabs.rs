@@ -32,6 +32,55 @@ pub(super) enum Middle {
     Tab(usize),
 }
 
+/// A tab that is pressed.
+pub(super) struct Held {
+    id: usize,
+    /// Where it was pressed, and then where the mouse is.
+    from: Point<Pixels>,
+    moved: bool,
+    /// Its place among the tabs before.
+    place: usize,
+    /// It is over the pane, and would become a second one on this side.
+    side: Option<Side>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Side {
+    Left,
+    Right,
+    Above,
+    Below,
+}
+
+impl Side {
+    /// Each half of the pane stands for its side. Above and below are a quarter of the height each, and only in the
+    /// middle, so that the way to the left and right edge is never through them.
+    fn of(b: Bounds<Pixels>, at: Point<Pixels>) -> Option<Self> {
+        if !b.contains(&at) {
+            return None;
+        }
+        let (x, y) = ((at.x - b.left()) / b.size.width, (at.y - b.top()) / b.size.height);
+        Some(match (x, y) {
+            (x, y) if (0.3..0.7).contains(&x) && y < 0.25 => Side::Above,
+            (x, y) if (0.3..0.7).contains(&x) && y > 0.75 => Side::Below,
+            (x, _) if x < 0.5 => Side::Left,
+            _ => Side::Right,
+        })
+    }
+
+    /// Whether the panes are one above the other, and the new one is the first.
+    fn ways(self) -> (bool, bool) {
+        (matches!(self, Side::Above | Side::Below), matches!(self, Side::Left | Side::Above))
+    }
+
+    fn half(self, b: Bounds<Pixels>) -> Bounds<Pixels> {
+        let (vertical, first) = self.ways();
+        let part = if vertical { size(b.size.width, b.size.height / 2.0) } else { size(b.size.width / 2.0, b.size.height) };
+        let at = if first { b.origin } else { b.bottom_right() - point(part.width, part.height) };
+        Bounds::new(at, part)
+    }
+}
+
 impl Main {
     /// For everything that stands for a folder.
     pub(super) fn middle(&self, what: Middle, cx: &mut Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
@@ -190,23 +239,79 @@ impl Main {
         self.change_tabs(|m| m.tabs.tab_mut().close_pane(), cx);
     }
 
-    /// Moves the current tab along with the mouse.
-    pub(super) fn drag_tab(&mut self, x: Pixels, cx: &mut Context<Self>) {
+    fn hold_tab(&mut self, id: usize, from: Point<Pixels>) {
+        let Some(place) = self.tabs.list.iter().position(|t| t.id == id) else { return };
+        self.drag = Some(Drag::Tab);
+        self.tab_held = Some(Held { id, from, moved: false, place, side: None });
+    }
+
+    /// Moves the held tab along with the mouse. Over the panes it can be let go to become one of them.
+    pub(super) fn drag_tab(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(h) = &mut self.tab_held else { return };
+        if !h.moved && (at.x - h.from.x).abs().max((at.y - h.from.y).abs()) < px(5.0) {
+            return;
+        }
+        (h.moved, h.from) = (true, at);
+        let (id, front) = (h.id, self.setup.as_ref().is_some_and(|x| x.front));
+        let panes = self.panes_at.get();
+        h.side = Side::of(panes, at).filter(|_| !front && self.tabs.can_join(id));
+        cx.notify();
         // Places are known only after the moved tab has been drawn.
-        if self.tab_moved {
+        if self.tab_moved || at.y > self.tab_scroll.bounds().bottom() + s(8.0) {
             return;
         }
         let bounds: Option<Vec<_>> = (0..self.tabs.list.len()).map(|i| self.tab_scroll.bounds_for_item(i)).map(|b| b.map(|b| (f32::from(b.left()), f32::from(b.size.width)))).collect();
-        let Some(bounds) = bounds else { return };
-        let to = work::drop_place(&bounds, self.tabs.at, f32::from(x - self.tab_scroll.offset().x));
-        if to != self.tabs.at {
-            let t = self.tabs.list.remove(self.tabs.at);
-            self.tabs.list.insert(to, t);
-            self.tabs.at = to;
+        let (Some(bounds), Some(i)) = (bounds, self.tabs.list.iter().position(|t| t.id == id)) else { return };
+        let to = work::drop_place(&bounds, i, f32::from(at.x - self.tab_scroll.offset().x));
+        if to != i {
+            self.tabs.order(i, to);
             self.tab_moved = true;
             self.tab_scroll.scroll_to_item(to);
-            cx.notify();
         }
+    }
+
+    pub(super) fn drop_tab(&mut self, cx: &mut Context<Self>) {
+        let Some(h) = self.tab_held.take() else { return };
+        cx.notify();
+        if let Some(side) = h.side {
+            let (vertical, first) = side.ways();
+            return self.change_tabs(|m| _ = m.tabs.join(h.id, vertical, first), cx);
+        }
+        // Only a click brings it to the front: the one in front may be what it is dragged to.
+        if let Some(i) = self.tabs.list.iter().position(|t| t.id == h.id).filter(|i| !h.moved && (*i != self.tabs.at || self.setup_front())) {
+            self.change_tabs(|m| m.tabs.at = i, cx);
+        }
+    }
+
+    /// Back to where it was.
+    pub(super) fn give_up_tab(&mut self) {
+        let Some(h) = self.tab_held.take() else { return };
+        if let Some(i) = self.tabs.list.iter().position(|t| t.id == h.id) {
+            self.tabs.order(i, h.place.min(self.tabs.list.len() - 1));
+        }
+    }
+
+    /// What the dragged tab would become, and its name at the mouse.
+    pub(super) fn tab_signs(&self) -> Vec<AnyElement> {
+        let Some(h) = self.tab_held.as_ref().filter(|h| h.moved) else { return vec![] };
+        let (t, b) = (th(), self.panes_at.get());
+        let area = h.side.map(|x| {
+            let b = x.half(b);
+            div().absolute().left(b.left()).top(b.top()).w(b.size.width).h(b.size.height).rounded(s(t.r_pane)).border_2().border_color(rgb(t.accent)).bg(rgba(t.accent << 8 | 0x47)).into_any_element()
+        });
+        let below = h.from.y > self.tab_scroll.bounds().bottom() + s(8.0);
+        let name = self.tabs.list.iter().find(|t| t.id == h.id).filter(|_| below).map(|x| {
+            let names: Vec<_> = x.panes.iter().map(|v| self.place_name(&v.p.folder)).collect();
+            let tag = div().flex().items_center().gap(s(5.0)).px(s(8.0)).py(s(4.0)).max_w(s(300.0)).rounded(s(t.r_button)).bg(rgb(t.tab)).border_1().border_color(rgb(if h.side.is_some() { t.accent } else { t.raised_edge })).shadow_md()
+                .text_size(s(t.size_list)).text_color(rgb(t.strong)).child(icon("folder", 14.0, self.tint(&x.panes[0].p.folder))).child(div().min_w_0().truncate().child(names.join("　|　")));
+            deferred(anchored().position(h.from + point(s(12.0), s(12.0))).snap_to_window_with_margin(px(4.0)).child(tag)).with_priority(3).into_any_element()
+        });
+        area.into_iter().chain(name).collect()
+    }
+
+    #[cfg(test)]
+    pub(super) fn tab_place(&self, i: usize) -> Point<Pixels> {
+        self.tab_scroll.bounds_for_item(i).unwrap().center()
     }
 
     pub(super) fn tab_strip(&mut self, cx: &mut Context<Self>) -> Div {
@@ -265,12 +370,7 @@ impl Main {
                         .on_click(cx.listener(move |m, _, _, cx| m.close_one(id, cx))),
                 )
                 .on_mouse_down(MouseButton::Middle, self.middle(Middle::Tab(id), cx))
-                .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
-                    m.drag = Some(Drag::Tab);
-                    if let Some(i) = m.tabs.list.iter().position(|t| t.id == id).filter(|i| *i != m.tabs.at || m.setup_front()) {
-                        m.change_tabs(|m| m.tabs.at = i, cx);
-                    }
-                }))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.hold_tab(id, e.position)))
         }).collect();
         let add = div().id("add-tab").flex_none().w(s(28.0)).h(s(30.0)).flex().items_center().justify_center().rounded_t(s(4.0)).hover(|x| x.bg(rgb(t.side)))
             .tooltip(tip(self.set.keys.hint("タブを追加", "new-tab"))).child(icon("plus", 13.0, t.dim)).on_click(cx.listener(|m, _, _, cx| m.new_tab(cx)));
@@ -304,6 +404,16 @@ fn tab_size(d: Stateful<Div>) -> Stateful<Div> {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[test]
+    fn sides_of_a_pane() {
+        let b = Bounds::new(point(px(100.0), px(100.0)), size(px(1000.0), px(400.0)));
+        let of = |x: f32, y: f32| Side::of(b, point(px(x), px(y)));
+        assert_eq!([of(110.0, 110.0), of(590.0, 300.0), of(610.0, 300.0), of(1090.0, 490.0)], [Some(Side::Left), Some(Side::Left), Some(Side::Right), Some(Side::Right)]);
+        assert_eq!([of(600.0, 110.0), of(600.0, 490.0), of(50.0, 200.0), of(600.0, 90.0)], [Some(Side::Above), Some(Side::Below), None, None]);
+        assert_eq!(Side::Right.half(b), Bounds::new(point(px(600.0), px(100.0)), size(px(500.0), px(400.0))));
+        assert_eq!(Side::Above.half(b), Bounds::new(point(px(100.0), px(100.0)), size(px(1000.0), px(200.0))));
+    }
 
     #[test]
     fn same_names_in_tabs() {

@@ -25,7 +25,7 @@ pub(super) enum Drag {
     Details,
     /// The border between two panes.
     Ratio,
-    /// The current tab.
+    /// The pressed tab.
     Tab,
     /// The current tab of the shelf.
     Shelf,
@@ -234,7 +234,7 @@ impl Main {
             Some(Drag::Slider) => return self.slide(e.position.x, cx),
             Some(Drag::Side) => self.layout.side = (x - 1.5 * MARGIN).clamp(SIDE.start, SIDE.end).round(),
             Some(Drag::Details) => self.layout.details = (total - x - 1.5 * MARGIN).clamp(DETAILS.start, DETAILS.end).round(),
-            Some(Drag::Tab) => return self.drag_tab(e.position.x, cx),
+            Some(Drag::Tab) => return self.drag_tab(e.position, cx),
             Some(Drag::Ratio) => {
                 let ((side, _), (w, h)) = (self.panels(window), self.center(window));
                 let y = f32::from(e.position.y) / th().scale - TITLE_H - self.shelf_h() - MARGIN - TABS_H;
@@ -388,7 +388,7 @@ impl Render for Main {
         }
         let begun = std::time::Instant::now();
         let timed = [Drag::Width, Drag::ShelfEdge].iter().any(|d| self.drag == Some(*d));
-        QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || self.drag == Some(Drag::Column) || self.help.is_open());
+        QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || matches!(self.drag, Some(Drag::Column | Drag::Tab | Drag::Shelf)) || self.help.is_open());
         self.help_starts();
         self.shelf.see_window(f32::from(window.viewport_size().height) / th().scale);
         self.zones.clear();
@@ -413,7 +413,9 @@ impl Render for Main {
             let two = self.tabs.tab().panes.len() > 1;
             let first = self.pane(0, window, cx);
             let rest = two.then(|| [self.splitter(Drag::Ratio, cx).into_any_element(), self.pane(1, window, cx).into_any_element()]);
-            let panes = div().flex_1().min_h_0().flex().when(self.tabs.tab().vertical, |d| d.flex_col()).child(first).children(rest.into_iter().flatten());
+            let at = self.panes_at.clone();
+            let panes = div().relative().flex_1().min_h_0().flex().when(self.tabs.tab().vertical, |d| d.flex_col()).child(first).children(rest.into_iter().flatten())
+                .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().size_full());
             div().size_full().flex().flex_col().child(self.tab_strip(cx)).children(self.arranging.then(|| self.bars_editor(cx))).child(panes)
         };
         // Runs after both panes know what they show.
@@ -423,7 +425,7 @@ impl Render for Main {
         self.help.on(Layer::Quick);
         let quick = self.quick.is_open().then(|| self.quick_panel(window, cx));
         self.help.on(Layer::Dialog);
-        let over: Vec<AnyElement> = self.carry_signs().into_iter()
+        let over: Vec<AnyElement> = self.carry_signs().into_iter().chain(self.tab_signs())
             .chain(self.progress(window, cx).map(IntoElement::into_any_element))
             .chain(self.dialog(window, cx).map(IntoElement::into_any_element))
             .chain(self.context_menu(cx))
