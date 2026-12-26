@@ -10,7 +10,9 @@ use super::*;
 use clio_catalog::{BAR, Place, ROOT, ShelfItem, is_bar, is_program, outside};
 
 const STRIP: f32 = 27.0;
-const BODY: f32 = 54.0;
+/// Where the things are, and one of them: 4 are left free above and below.
+const BODY: f32 = 70.0;
+const ITEM: f32 = 62.0;
 
 pub(super) struct Shelf {
     /// `ShelfTab` or `ShelfItem`: what the keyboard is at.
@@ -518,7 +520,7 @@ impl Main {
         let ring = |r: &SideRow| if here && self.shelf.at.as_ref() == Some(r) { rgb(t.focus) } else { rgba(0) };
         let head = (p == 0).then(|| div().id("shelf-head").flex_none().h(s(24.0)).pl(s(2.0)).pr(s(10.0)).flex().items_center().gap(s(4.0)).cursor_pointer().text_size(s(t.size_small)).font_weight(FontWeight::BOLD).text_color(rgb(t.heading))
             .tooltip(tip(if open { "シェルフをたたむ" } else { "シェルフを開く" })).hover(|x| x.text_color(rgb(t.strong)))
-            .child(icon(if open { "down" } else { "right" }, 9.0, t.dim)).child("シェルフ")
+            .child(icon(if open { "down" } else { "right" }, 9.0, t.dim)).children((width >= 260.0).then_some("シェルフ"))
             .on_click(cx.listener(|m, _, _, cx| {
                 m.layout.shelf_open = !m.layout.shelf_open;
                 cx.notify();
@@ -594,9 +596,9 @@ impl Main {
                 let light = rgba(0xffffff14);
                 let edge = if on && here { rgb(t.focus) } else if on { rgb(t.accent) } else { rgba(0) };
                 let (p1, p2) = (path.clone(), path);
-                return div().id(("shelved", i)).relative().flex_none().w(s(if line { 11.0 } else { 18.0 })).h(s(46.0)).flex().items_center().justify_center().rounded(s(t.r_button)).border_1().border_color(edge)
+                return div().id(("shelved", i)).relative().flex_none().w(s(if line { 11.0 } else { 18.0 })).h(s(ITEM)).flex().items_center().justify_center().rounded(s(t.r_button)).border_1().border_color(edge)
                     .when(on, |d| d.bg(light)).when(!line && !on, |d| d.hover(|x| x.bg(light)))
-                    .when(line, |d| d.child(div().w(px(t.bar_w)).h(s(34.0)).bg(rgb(t.bar))))
+                    .when(line, |d| d.child(div().w(px(t.bar_w)).h(s(50.0)).bg(rgb(t.bar))))
                     .tooltip(tip(format!("{}　ドラッグか Alt+←→ で移動、Delete で削除、右クリックでメニュー", it.label())))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                         cx.stop_propagation();
@@ -631,7 +633,7 @@ impl Main {
                 None => icon(if it.place.is_file() { "file" } else { "folder" }, 22.0, t.dim).into_any_element(),
             };
             let edge = if on && here { t.focus } else if lost { t.lost_edge } else if on { t.accent } else { t.item_edge };
-            let d = div().id(("shelved", i)).relative().flex_none().w(s(66.0)).h(s(46.0)).flex().flex_col().items_center().justify_center().gap(s(3.0)).px(s(2.0)).rounded(s(t.r_button)).border_1().border_color(rgb(edge))
+            let d = div().id(("shelved", i)).relative().flex_none().w(s(66.0)).h(s(ITEM)).flex().flex_col().items_center().justify_center().gap(s(3.0)).px(s(2.0)).rounded(s(t.r_button)).border_1().border_color(rgb(edge))
                 .bg(rgb(if on { t.selected } else { t.raised })).text_size(s(t.size_tiny)).line_height(s(14.0)).text_color(rgb(if lost { t.faint } else { t.text })).child(pic);
             if own && self.naming.as_ref() == Some(&row) {
                 return d.child(self.name_box().flex_none().w(s(60.0)).h(s(16.0)).px(px(1.0)));
@@ -661,7 +663,7 @@ impl Main {
                     m.open_context(On::Shelf(tab), vec![p2.clone()], e.position, w, cx)
                 }))
         }).collect();
-        let add = div().id(("shelf-add", p)).flex_none().h(s(46.0)).px(s(12.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_size(s(t.size_small)).text_color(rgb(t.dim)).cursor_pointer()
+        let add = div().id(("shelf-add", p)).flex_none().h(s(ITEM)).px(s(12.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_dashed().border_color(rgb(t.popup_edge)).text_size(s(t.size_small)).text_color(rgb(t.dim)).cursor_pointer()
             .hover(|x| x.bg(rgb(t.raised)))
             .child(div().child("＋ 追加…").when(empty, |d| d.child("よく使うフォルダやアセットを、ここへドラッグして置けます（右クリックの「シェルフに追加」でも）")))
             .on_click(cx.listener(|m, e: &ClickEvent, w, cx| m.open_context(On::ShelfAdd, vec![], e.position(), w, cx)));
@@ -686,7 +688,7 @@ impl Main {
         }).absolute().size_0();
         let (off, most) = (-self.shelf.scroll[p].offset().x, self.shelf.scroll[p].max_offset().x);
         let push = |by: f32, can: bool, cx: &mut Context<Self>| {
-            div().id((if by < 0.0 { "shelf-back" } else { "shelf-on" }, p)).flex_none().w(s(18.0)).h(s(46.0)).flex().items_center().justify_center().rounded(s(t.r_button)).text_color(rgb(if can { t.item } else { t.mute }))
+            div().id((if by < 0.0 { "shelf-back" } else { "shelf-on" }, p)).flex_none().w(s(18.0)).h(s(ITEM)).flex().items_center().justify_center().rounded(s(t.r_button)).text_color(rgb(if can { t.item } else { t.mute }))
                 .when(can, |d| d.cursor_pointer().hover(|x| x.bg(rgb(t.hover)))).child(if by < 0.0 { "‹" } else { "›" })
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
                     cx.stop_propagation();

@@ -206,7 +206,7 @@ impl Main {
         self.shelf.at = None;
         self.shelf.reset_scroll();
         self.tidy_splits();
-        self.note = Some("分割をやめました。開いていたシェルフは保存されています（＋ から開けます）".into());
+        self.note = Some("分割を閉じました。開いていたシェルフは保存されています（＋ から開けます）".into());
         cx.notify();
     }
 

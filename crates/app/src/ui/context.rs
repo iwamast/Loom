@@ -450,7 +450,7 @@ impl Main {
             off_unless(p > 0 && shown.is_some(), row("shelf-left", "左のシェルフへ", "", None)),
             off_unless(p + 1 < n && shown.is_some(), row("shelf-right", "右のシェルフへ", "", None)),
             off_unless(n > 1, row("shelf-edge", "分割の幅を ←→ で変える", "", None)),
-            off_unless(n > 1, row("shelf-unsplit", "この分割をやめる", "", None)),
+            off_unless(n > 1, row("shelf-unsplit", "分割を閉じる", "", None)),
         ]
     }
 
