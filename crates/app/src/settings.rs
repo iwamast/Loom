@@ -1,6 +1,6 @@
 //! Choices of the user that hold for all projects (`settings.json`). Only data, nothing about drawing.
 use crate::keys::Keys;
-use clio_catalog::{Seen, load_config, save_config};
+use clio_catalog::{Base, Seen, load_config, save_config};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "settings.json";
@@ -155,6 +155,8 @@ pub struct Settings {
     pub hidden: bool,
     /// Extensions of the filters that the user changed.
     pub kinds: crate::filter::Exts,
+    #[serde(skip)]
+    base: Base,
 }
 
 /// What files show about themselves where nothing else is said. Empty until the user changes it.
@@ -184,13 +186,23 @@ impl Settings {
                 (Self::default(), Some(format!("アプリの設定を読めないため、初期状態で表示します（元のファイルは settings.broken.json に残しました）: {e:#}")))
             }
         };
+        s.base = Base::of(&s);
         s.bars.tidy();
         s.look.scale = s.look.scale.clamp(80, 150);
         (s, note)
     }
 
-    pub fn save(&self) -> anyhow::Result<()> {
-        save_config(FILE, self)
+    /// Only what was changed here; what another window has changed since is taken over.
+    pub fn save(&mut self) -> anyhow::Result<()> {
+        let mut base = std::mem::take(&mut self.base);
+        let r = save_config(FILE, self, &mut base);
+        self.base = base;
+        r
+    }
+
+    /// What another window has made of it.
+    pub fn news(&self) -> Option<Self> {
+        self.base.is_old::<Self>(FILE).then(Self::load).and_then(|(s, e)| e.is_none().then_some(s))
     }
 }
 

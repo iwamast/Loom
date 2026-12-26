@@ -11,6 +11,8 @@ const MANY: usize = 5;
 enum Way {
     /// Our own large view.
     Look,
+    /// The window for models.
+    Model,
     /// The program that Windows has for it.
     Windows,
 }
@@ -19,8 +21,7 @@ enum Way {
 fn way(kind: Kind) -> Way {
     match kind {
         Kind::Image => Way::Look,
-        // A viewer for models of its own goes here one day.
-        Kind::Mesh => Way::Look,
+        Kind::Mesh => Way::Model,
         _ => Way::Windows,
     }
 }
@@ -28,7 +29,7 @@ fn way(kind: Kind) -> Way {
 impl Main {
     /// Of several, one is looked at and all that need a program get it. `sure`: the user knows how many there are.
     pub(super) fn open_files(&mut self, rels: &[String], sure: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let (look, other): (Vec<_>, Vec<_>) = rels.iter().filter(|r| self.entry(r).is_none_or(|e| e.kind != Kind::Dir)).cloned().partition(|r| self.entry(r).is_some_and(|e| way(e.kind) == Way::Look));
+        let (look, other): (Vec<_>, Vec<_>) = rels.iter().filter(|r| self.entry(r).is_none_or(|e| e.kind != Kind::Dir)).cloned().partition(|r| self.entry(r).is_some_and(|e| way(e.kind) != Way::Windows));
         if other.len() > MANY && !sure {
             return self.show_dialog(Dialog::Many { rels: rels.to_vec() }, window, cx);
         }
@@ -37,7 +38,10 @@ impl Main {
         }
         let anchor = self.tabs.cur().anchor.clone();
         if let Some(r) = anchor.filter(|a| look.contains(a)).or(look.first().cloned()) {
-            self.look_at(&r, false, cx);
+            match self.entry(&r).map(|e| way(e.kind)) {
+                Some(Way::Model) => self.open_model(&r, cx),
+                _ => self.look_at(&r, false, cx),
+            }
         }
     }
 

@@ -2,11 +2,22 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+use serde_json::Value;
+
+thread_local! {
+    static OWN_DATA: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Only for tests, which run side by side in one process: this thread has its data here.
+pub fn use_data_dir(d: &Path) {
+    OWN_DATA.set(Some(d.into()));
+}
 
 /// (roaming, local) folders as Windows gives them. `CLIOTHECA_DATA_DIR` redirects both, for tests.
 pub(crate) fn base_roots() -> Result<(PathBuf, PathBuf)> {
-    if let Some(d) = std::env::var_os("CLIOTHECA_DATA_DIR") {
-        let d = PathBuf::from(d);
+    if let Some(d) = OWN_DATA.with_borrow(|d| d.clone()).or_else(|| std::env::var_os("CLIOTHECA_DATA_DIR").map(PathBuf::from)) {
         return Ok((d.join("Roaming"), d.join("Local")));
     }
     let get = |k: &str| {
@@ -210,8 +221,38 @@ pub struct Project {
     pub hidden: bool,
 }
 
+/// Another window may be writing the same file at this moment. That takes no time, so it is worth waiting for.
+fn patiently<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    const SHARING: i32 = 32;
+    for _ in 0..40 {
+        match f() {
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING) => std::thread::sleep(Duration::from_millis(5)),
+            r => return r,
+        }
+    }
+    f()
+}
+
+/// Held from reading a file until it is written, so that no other window writes in between. Leaves nothing behind.
+pub(crate) fn lock(p: &Path) -> Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    crate::home::guard(p)?;
+    std::fs::create_dir_all(p.parent().context("no parent")?)?;
+    let file = p.with_extension("json.lock");
+    let open = || std::fs::OpenOptions::new().write(true).create(true).share_mode(0).custom_flags(DELETE_ON_CLOSE).open(&file);
+    let since = Instant::now();
+    loop {
+        match patiently(open) {
+            Ok(f) => return Ok(f),
+            Err(_) if since.elapsed() < Duration::from_secs(3) => {}
+            Err(e) => return Err(e).with_context(|| format!("{} を書き込めません", p.display())),
+        }
+    }
+}
+
 pub(crate) fn read_json<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
-    match std::fs::read(p) {
+    match patiently(|| std::fs::read(p)) {
         // Editors on Windows like to add a BOM.
         Ok(b) => {
             let b = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b);
@@ -226,14 +267,23 @@ pub(crate) fn read_json<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
 pub(crate) fn write_json(p: &Path, v: &impl Serialize) -> Result<()> {
     crate::home::guard(p)?;
     std::fs::create_dir_all(p.parent().context("no parent")?)?;
-    let tmp = p.with_extension("json.tmp");
-    let mut f = std::fs::File::create(&tmp)?;
-    std::io::Write::write_all(&mut f, &serde_json::to_vec_pretty(v)?)?;
-    // On disk before it replaces the old file, or a power cut could leave an empty one.
-    f.sync_all()?;
-    drop(f);
-    std::fs::rename(&tmp, p)?;
-    Ok(())
+    // Of its own for each writer: two in one file would leave a mix of both.
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let tmp = p.with_extension(format!("json.{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let bytes = serde_json::to_vec_pretty(v)?;
+    let write = || {
+        let mut f = std::fs::File::create(&tmp)?;
+        std::io::Write::write_all(&mut f, &bytes)?;
+        // On disk before it replaces the old file, or a power cut could leave an empty one.
+        f.sync_all()?;
+        drop(f);
+        patiently(|| std::fs::rename(&tmp, p))
+    };
+    let r = write();
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(r?)
 }
 
 /// The folder of personal settings that hold for all projects.
@@ -246,8 +296,67 @@ pub fn load_config<T: DeserializeOwned>(name: &str) -> Result<Option<T>> {
     read_json(&data_roots()?.0.join(name))
 }
 
-pub fn save_config(name: &str, v: &impl Serialize) -> Result<()> {
-    write_json(&data_roots()?.0.join(name), v)
+/// Writes what was changed since `base`, and keeps what another window has written in the meantime. Both `v` and
+/// `base` are what the file holds then.
+pub fn save_config<T: Serialize + DeserializeOwned>(name: &str, v: &mut T, base: &mut Base) -> Result<()> {
+    let file = data_roots()?.0.join(name);
+    let _lock = lock(&file)?;
+    let mine = serde_json::to_value(&*v)?;
+    // One that cannot be read is replaced, as it always was.
+    if let Some(now) = read_json::<Value>(&file).ok().flatten().filter(|now| *now != base.0) {
+        if let Ok(both) = serde_json::from_value(merge(&base.0, mine, now)) {
+            *v = both;
+        }
+    }
+    write_json(&file, v)?;
+    base.0 = serde_json::to_value(&*v)?;
+    Ok(())
+}
+
+/// A setting as it was in the file when it was last read or written.
+#[derive(Clone, Debug, Default)]
+pub struct Base(Value);
+
+/// It says nothing about what the setting is.
+impl PartialEq for Base {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Base {
+    pub fn of(v: &impl Serialize) -> Self {
+        Self(serde_json::to_value(v).unwrap_or_default())
+    }
+
+    /// Whether the file says something else now.
+    pub fn is_old<T: Serialize + DeserializeOwned>(&self, name: &str) -> bool {
+        load_config::<T>(name).ok().flatten().is_some_and(|v| Self::of(&v).0 != self.0)
+    }
+}
+
+/// `mine` where it differs from `base`, or else `now`. Lists are taken as a whole.
+fn merge(base: &Value, mine: Value, now: Value) -> Value {
+    if mine == *base {
+        return now;
+    }
+    match (mine, now) {
+        (Value::Object(mut mine), Value::Object(mut now)) => {
+            let keys: std::collections::BTreeSet<String> = mine.keys().chain(now.keys()).cloned().collect();
+            let v = keys.into_iter().filter_map(|k| {
+                let was = base.get(&k);
+                let v = match (mine.remove(&k), now.remove(&k)) {
+                    (Some(m), Some(n)) => merge(was.unwrap_or(&Value::Null), m, n),
+                    (Some(m), None) if was != Some(&m) => m,
+                    (None, Some(n)) if was.is_none() => n,
+                    _ => return None,
+                };
+                Some((k, v))
+            });
+            Value::Object(v.collect())
+        }
+        (mine, _) => mine,
+    }
 }
 
 /// Whether a path in the form the app uses lies outside of the project: `D:/a`, or `//server/share/a`.
@@ -377,11 +486,13 @@ pub struct Layout {
     pub hidden: Vec<String>,
     pub shelf_open: bool,
     pub window: Option<SavedWindow>,
+    /// The window of a model.
+    pub model: Option<SavedWindow>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None }
+        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None, model: None }
     }
 }
 
@@ -396,7 +507,8 @@ impl Layout {
         let d = Self::default();
         l.side = if l.side.is_finite() { l.side.clamp(160.0, 360.0) } else { d.side };
         l.details = if l.details.is_finite() { l.details.clamp(240.0, 520.0) } else { d.details };
-        l.window = l.window.filter(|w| [w.x, w.y, w.width, w.height].iter().all(|v| v.is_finite()) && w.width >= 300.0 && w.height >= 200.0);
+        let sane = |w: &SavedWindow| [w.x, w.y, w.width, w.height].iter().all(|v| v.is_finite()) && w.width >= 300.0 && w.height >= 200.0;
+        (l.window, l.model) = (l.window.filter(sane), l.model.filter(sane));
         l
     }
 
@@ -480,5 +592,55 @@ mod tests {
         assert!(v.view == ViewMode::List && v.tile_size == 180.0 && v.folder == "a/b" && v.deep);
         p.save_prefs(&old).unwrap();
         assert_eq!(p.load_prefs(), old);
+    }
+
+    #[test]
+    fn changes_of_two_windows() {
+        use serde_json::json;
+        let base = json!({"a": 1, "b": {"x": [1], "y": [2]}, "gone": 1, "off": 1});
+        let mine = json!({"a": 2, "b": {"x": [1], "y": [2, 3]}, "gone": 1, "new": 5});
+        let now = json!({"a": 1, "b": {"x": [], "y": [2]}, "off": 1, "other": 6});
+        assert_eq!(merge(&base, mine.clone(), now.clone()), json!({"a": 2, "b": {"x": [], "y": [2, 3]}, "new": 5, "other": 6}));
+        assert_eq!(merge(&base, base.clone(), now.clone()), now);
+        assert_eq!(merge(&base, mine.clone(), base.clone()), mine);
+    }
+
+    /// Nothing is lost when both read, change and write.
+    #[test]
+    fn one_after_the_other() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("x.json");
+        std::thread::scope(|s| for n in 0..4 {
+            let f = &f;
+            s.spawn(move || for i in 0..25 {
+                let _l = lock(f).unwrap();
+                let mut v: Vec<i32> = read_json(f).unwrap().unwrap_or_default();
+                v.push(n * 100 + i);
+                write_json(f, &v).unwrap();
+            });
+        });
+        assert_eq!(read_json::<Vec<i32>>(&f).unwrap().unwrap().len(), 100);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    /// Two windows of the app, or two tests.
+    #[test]
+    fn written_and_read_at_once() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("x.json");
+        write_json(&f, &vec![0; 2000]).unwrap();
+        let bad: Vec<String> = std::thread::scope(|s| {
+            let v: Vec<_> = (0..4).map(|n| {
+                let f = &f;
+                s.spawn(move || (0..60).filter_map(|i| {
+                    let w = write_json(f, &vec![n; 2000 + i]).err().map(|e| format!("write: {e:#}"));
+                    let r = read_json::<Vec<i32>>(f).map(|v| v.unwrap()).map_or_else(|e| Some(format!("read: {e:#}")), |v| v.iter().any(|x| *x != v[0]).then(|| "mixed".into()));
+                    w.or(r)
+                }).collect::<Vec<_>>())
+            }).collect();
+            v.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        assert!(bad.is_empty(), "{} of 240, such as {:?}", bad.len(), bad.iter().collect::<std::collections::BTreeSet<_>>());
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
     }
 }

@@ -119,6 +119,8 @@ impl Main {
                 }
             }
             ViewerEvent::Zoom(z) => q.zoom = z,
+            // Only in a window for models.
+            ViewerEvent::Speed(_) => {}
             ViewerEvent::Exited => {
                 log(|| "viewer exited".into());
                 (q.viewer, q.hwnd) = (None, 0);
@@ -245,6 +247,12 @@ impl Main {
         let channel = |n: u8| move |o: &mut Opts| o.channel = if o.channel == n { 0 } else { n };
         match e.keystroke.key.as_str() {
             "space" | "escape" if !e.is_held => self.close_quick(cx),
+            "enter" if !e.is_held => {
+                let rel = self.quick.item.as_ref().map(|i| i.rel.clone());
+                if let Some(r) = rel.filter(|r| self.entry(r).is_some_and(|e| e.kind == Kind::Mesh)) {
+                    self.open_model(&r, cx);
+                }
+            }
             "left" | "up" => self.quick_step(-1, window, cx),
             "right" | "down" => self.quick_step(1, window, cx),
             "r" => self.set_opts(channel(1), cx),
@@ -393,7 +401,11 @@ impl Main {
             for (n, (look, label)) in [(Look::Lit, "Lit"), (Look::Wire, "Wire"), (Look::Uv, "UV")].into_iter().enumerate() {
                 bar = bar.child(on(button(("look", n), label), o.look == look).px(s(10.0)).on_click(cx.listener(move |m, _, _, cx| m.set_opts(|o| o.look = look, cx))));
             }
-            bar = bar.child(gap()).child(button("fit", "視点を戻す").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))));
+            bar = bar.child(gap()).child(button("fit", "視点を戻す").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))))
+                .child(button("open-model", "3D ビューアで開く").on_click({
+                    let rel = e.rel.clone();
+                    cx.listener(move |m, _, _, cx| m.open_model(&rel, cx))
+                }));
             help = match (o.look, info) {
                 (Look::Uv, Some(i)) if i.uv_sets == 0 => "このモデルには UV がありません",
                 (Look::Uv, _) => "青: 表向き　橙: 反転した面",
@@ -440,7 +452,7 @@ impl Main {
         });
         let help: &[&str] = match e.kind {
             Kind::Image => &["ドラッグ　移動", "ホイール　拡大・縮小", "R G B A　チャンネル", "T　タイル表示", "[ ]　明るさ", "F　全体　　1　等倍"],
-            Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　W　Wire　　U　UV", "F　視点を戻す"],
+            Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　W　Wire　　U　UV", "F　視点を戻す", "Enter　3D ビューアで開く"],
             _ => &[],
         };
         let help: Vec<_> = help.iter().chain(&["← →　前後のアセット", "Space / Esc　閉じる"]).copied().collect();
@@ -458,7 +470,7 @@ impl Main {
 }
 
 /// Width (X), height (Y) and depth (Z).
-fn dimensions(s: [f32; 3], meters: bool) -> String {
+pub(super) fn dimensions(s: [f32; 3], meters: bool) -> String {
     let largest = s.iter().copied().fold(0.0, f32::max);
     let (f, unit) = match meters {
         true if largest < 1.0 => (100.0, " cm"),

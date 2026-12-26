@@ -255,7 +255,29 @@ impl Main {
         self.side_list.remeasure();
         self.ready_logged = false;
         window.refresh();
+        self.redraw_models(cx);
         cx.notify();
+    }
+
+    /// Takes over what was changed in another window, before anything is changed in this one.
+    pub(super) fn take_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Not in the middle of something that goes by places in the old lists.
+        if self.homeless.is_some() || self.moving || self.arranging || self.context.is_some() {
+            return;
+        }
+        if let Some(m) = self.menu_set.news() {
+            self.menu_set = m;
+            if let Some(x) = &mut self.setup {
+                x.menus.forget();
+            }
+            cx.notify();
+        }
+        if let Some(s) = self.set.news() {
+            self.set = s;
+            filter::use_exts(&self.set.kinds);
+            self.look_changed(window, cx);
+            self.name_keys(cx);
+        }
     }
 
     /// Texts that name a key and do not change otherwise.
@@ -669,7 +691,7 @@ impl Main {
         let (mine, c) = clio_catalog::config_dir().map_or_else(|e| (Store::default(), Some(format!("{e:#}"))), |d| Store::load(&d));
         self.mine = mine;
         self.recent = Recent::load();
-        self.layout = Layout { window: self.layout.window, ..Layout::load() };
+        self.layout = Layout { window: self.layout.window, model: self.layout.model, ..Layout::load() };
         self.saved_layout = self.layout.clone();
         self.look_changed(window, cx);
         filter::use_exts(&self.set.kinds);

@@ -781,6 +781,7 @@ dependencies = [
  "fast_image_resize",
  "glam",
  "image",
+ "rayon",
  "tempfile",
  "tobj",
  "ufbx",

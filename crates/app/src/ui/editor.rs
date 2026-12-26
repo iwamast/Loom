@@ -41,6 +41,11 @@ impl Menus {
     pub fn new(name: Entity<input::TextInput>) -> Self {
         Self { scene: Scene::File, group: None, naming: None, name }
     }
+
+    /// The lists are others now: places in the old ones mean nothing.
+    pub fn forget(&mut self) {
+        (self.group, self.naming) = (None, None);
+    }
 }
 
 /// An entry that is being dragged. From nowhere if it is not shown now.

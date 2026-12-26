@@ -17,6 +17,7 @@ mod memory;
 mod opening;
 mod pane;
 mod places;
+mod model;
 mod quick;
 mod setup;
 mod shelf;
@@ -165,6 +166,12 @@ pub struct Main {
     sent_visible: (Vec<String>, Vec<(String, u64)>),
     pending: usize,
     quick: quick::QuickLook,
+    /// Windows of models, the newest last.
+    models: Vec<WindowHandle<model::ModelWindow>>,
+    /// What the window that is being opened is to show, and the list around it.
+    coming: Option<(model::Item, Vec<String>)>,
+    /// This window itself.
+    home: AnyWindowHandle,
     files: files::Files,
     rename_input: Entity<input::TextInput>,
     /// The first one is on screen.
@@ -263,6 +270,8 @@ impl Main {
             }
         })
         .detach();
+        // They belong to this one.
+        cx.on_release(|m, cx| m.close_models(cx)).detach();
         let me = cx.entity().downgrade();
         window.on_window_should_close(cx, move |w, cx| {
             me.update(cx, |m, cx| {
@@ -326,7 +335,7 @@ impl Main {
             #[cfg(test)]
             launched: vec![],
             asks: [None, None], drag: None, sent_visible: Default::default(),
-            pending: 0, quick: Default::default(), ready_logged: false,
+            pending: 0, quick: Default::default(), models: vec![], coming: None, home: Window::window_handle(window), ready_logged: false,
             files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, arranging: false, part: None, homeless, moving: false, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
         };
         filter::use_exts(&m.set.kinds);
@@ -395,6 +404,7 @@ impl Main {
     fn switch_to(&mut self, mut project: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
         self.close_quick(cx);
+        self.close_models(cx);
         self.forget_undo();
         self.open = None; // stops the old engine and its worker
         (project.hidden, self.outside.hidden) = (self.set.hidden, self.set.hidden);
@@ -434,6 +444,7 @@ impl Main {
                     m.settle(window, cx);
                     m.relist_soon(cx);
                     m.sync_quick(cx);
+                    m.sync_models(cx);
                     cx.notify();
                 });
                 if r.is_err() {

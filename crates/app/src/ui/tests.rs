@@ -41,6 +41,7 @@ fn put(p: &Path, s: &str) {
 }
 
 fn ui<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> Ui<'a> {
+    // For threads other than this one, so that nothing ever gets to the user's own data.
     static DATA: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     DATA.get_or_init(|| {
         let d = tempfile::Builder::new().prefix("clio-ui-data-").tempdir().unwrap();
@@ -49,6 +50,8 @@ fn ui<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> Ui<'a> {
     });
     cx.executor().allow_parking();
     let dir = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+    // Each test has settings of its own: they run side by side.
+    clio_catalog::use_data_dir(&dir.path().join("Data"));
     let root = PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\")).join("Proj");
     for (i, f) in files.iter().enumerate() {
         put(&root.join(f), &format!("{i}"));
@@ -2536,7 +2539,7 @@ fn files_open_with_their_programs(cx: &mut TestAppContext) {
     u.settle();
     assert!(took(&mut u).is_empty());
     // Several.
-    u.select(&["A/m.fbx", "A/pic.png"]);
+    u.select(&["A/pic.png", "A/m.fbx"]);
     u.keys("enter");
     assert!(took(&mut u).is_empty() && u.main.read_with(u.cx, |m, _| m.quick.is_open()));
     u.keys("space");
@@ -2840,6 +2843,46 @@ fn entries_of_windows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn settings_of_two_windows(cx: &mut TestAppContext) {
+    use crate::menu::{Menu, Scene};
+    use crate::settings::Settings;
+    let u = ui(cx, &["a.txt"]);
+    let mine = clio_catalog::config_dir().unwrap();
+    assert!(mine.starts_with(u.dir.path()));
+    let gone = |m: &Menu, s: Scene, id: &str| m.hidden(s).contains(&id.to_string());
+    // As at the start of the app.
+    u.main.update(u.cx, |m, _| m.set = Settings::load().0);
+    // The other one changes something else, and this one has not seen it yet.
+    let (mut menu, mut set) = (Menu::load().0, Settings::load().0);
+    menu.set_mut(Scene::File).drop_all("zip");
+    menu.save().unwrap();
+    set.tree_order = !set.tree_order;
+    set.save().unwrap();
+    u.main.update(u.cx, |m, cx| {
+        m.menu_changed(|m| m.set_mut(Scene::Folder).drop_all("color"), cx);
+        m.set.hidden = true;
+        m.save_set(cx);
+        assert!(m.error.is_none());
+        assert_eq!(m.set.tree_order, set.tree_order);
+    });
+    let (now, all) = (Menu::load().0, Settings::load().0);
+    assert!(gone(&now, Scene::File, "zip") && gone(&now, Scene::Folder, "color") && !gone(&now, Scene::Folder, "zip"));
+    assert!(all.hidden && all.tree_order == set.tree_order);
+    // The same list: seen as soon as one turns to this window.
+    let mut menu = now;
+    menu.set_mut(Scene::File).drop_all("copy-path");
+    menu.save().unwrap();
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.take_settings(w, cx);
+        m.menu_changed(|m| m.set_mut(Scene::File).drop_all("reveal"), cx);
+    });
+    let now = Menu::load().0;
+    assert!(["zip", "copy-path", "reveal"].iter().all(|x| gone(&now, Scene::File, x)));
+    // Nothing is left beside the files.
+    assert!(fs::read_dir(mine).unwrap().flatten().all(|e| { let n = e.file_name(); let n = n.to_string_lossy(); !n.ends_with(".tmp") && !n.ends_with(".lock") }));
+}
+
+#[gpui::test]
 fn menus_in_the_settings(cx: &mut TestAppContext) {
     use crate::menu::{Item, Part, Scene};
     let mut u = ui(cx, &["D/x.txt", "a.txt"]);
@@ -2877,4 +2920,136 @@ fn menus_in_the_settings(cx: &mut TestAppContext) {
     assert_eq!(u.menu(), [("zip".to_string(), true)]);
     u.keys("left escape");
     assert!(u.main.read_with(u.cx, |m, _| m.context.is_none()));
+}
+
+/// What the windows of models show: file, models around it, message, note.
+fn shown(u: &mut Ui) -> Vec<(String, Vec<String>, Option<String>, Option<String>)> {
+    let w = u.main.read_with(u.cx, |m, _| m.models.clone());
+    w.iter().filter_map(|h| h.read_with(u.cx, |w, _| (w.item.rel.clone(), w.list.clone(), w.says().0, w.says().1)).ok()).collect()
+}
+
+fn press_there(u: &mut Ui, k: &str) {
+    let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+    let mut c = VisualTestContext::from_window(h.into(), u.cx);
+    c.simulate_keystrokes(k);
+    u.settle();
+}
+
+fn done(u: &mut Ui) {
+    let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+    h.update(u.cx, |w, _, _| w.loaded(clio_viewer::Info { triangles: 12, size: Some([1.0, 2.0, 3.0]), ..Default::default() })).unwrap();
+    u.settle();
+}
+
+#[gpui::test]
+fn models_have_a_window(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.fbx", "A/b.png", "A/c.obj", "A/d.txt", "A/e.fbx", "z.fbx"]);
+    u.go("A");
+    u.until("listed", |m| m.items().len() == 5);
+    let models = ["A/a.fbx", "A/c.obj", "A/e.fbx"].map(String::from).to_vec();
+    // Many clicks in a row: one window.
+    let at = u.row(0, "A/a.fbx");
+    for n in 1..=4 {
+        u.cx.simulate_event(MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: n, first_mouse: false });
+        u.cx.simulate_event(MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: n });
+    }
+    u.settle();
+    assert_eq!(shown(&mut u), [("A/a.fbx".into(), models.clone(), Some("Waiting".into()), None)]);
+    assert!(!u.main.read_with(u.cx, |m, _| m.quick.is_open()));
+    done(&mut u);
+    assert_eq!(shown(&mut u)[0].2, None);
+    // To the next models, and no further; the list goes along.
+    press_there(&mut u, "left");
+    assert_eq!(shown(&mut u)[0].0, "A/a.fbx");
+    press_there(&mut u, "right");
+    assert_eq!((shown(&mut u)[0].0.as_str(), u.main.read_with(u.cx, |m, _| m.selection())), ("A/c.obj", vec!["A/c.obj".to_string()]));
+    press_there(&mut u, "right right right");
+    assert_eq!(shown(&mut u)[0].0, "A/e.fbx");
+    // The list shows something else by now: it is left alone.
+    u.go("");
+    u.until("top", |m| m.items().contains(&"z.fbx".to_string()));
+    u.select(&["z.fbx"]);
+    press_there(&mut u, "left");
+    assert_eq!((shown(&mut u)[0].0.as_str(), u.main.read_with(u.cx, |m, _| m.selection())), ("A/c.obj", vec!["z.fbx".to_string()]));
+    // Enter in the list, and Enter in the quick look, which goes away; the same window takes them.
+    u.keys("enter");
+    assert_eq!(shown(&mut u), [("z.fbx".into(), vec!["z.fbx".into()], Some("Waiting".into()), None)]);
+    u.go("A");
+    u.until("listed", |m| m.items().len() == 5);
+    u.select(&["A/a.fbx"]);
+    u.keys("space");
+    assert!(u.main.read_with(u.cx, |m, _| m.quick.is_open()) && shown(&mut u)[0].0 == "z.fbx");
+    u.cx.simulate_event(KeyDownEvent { keystroke: Keystroke::parse("enter").unwrap(), is_held: true, prefer_character_input: false });
+    u.settle();
+    assert!(u.main.read_with(u.cx, |m, _| m.quick.is_open()));
+    u.keys("enter");
+    assert!(!u.main.read_with(u.cx, |m, _| m.quick.is_open()));
+    assert_eq!(shown(&mut u), [("A/a.fbx".into(), models.clone(), Some("Waiting".into()), None)]);
+    // Escape closes the help first, then the window; the next one is a new window with the place of the old.
+    press_there(&mut u, "f1 escape");
+    assert_eq!(shown(&mut u).len(), 1);
+    press_there(&mut u, "escape");
+    assert!(shown(&mut u).is_empty());
+    assert!(u.main.read_with(u.cx, |m, _| m.layout.model.is_none_or(|w| w.width >= 300.0)));
+    u.select(&["A/e.fbx"]);
+    u.keys("enter");
+    assert_eq!(shown(&mut u)[0].0, "A/e.fbx");
+    // It goes with the project.
+    u.main.update(u.cx, |m, cx| m.close_models(cx));
+    u.settle();
+    assert!(shown(&mut u).is_empty() && u.cx.windows().len() == 1);
+}
+
+#[gpui::test]
+fn models_follow_the_disk(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.fbx", "b.fbx"]);
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    done(&mut u);
+    let key = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.entries["a.fbx"].key);
+    let saved = |u: &mut Ui, s: &str| {
+        let old = key(u);
+        fs::write(u.root.join("a.fbx"), s).unwrap();
+        u.until("saved", |m| m.entries["a.fbx"].key != old);
+    };
+    saved(&mut u, "longer than before");
+    assert_eq!((shown(&mut u)[0].2.clone(), shown(&mut u)[0].3.clone()), (None, Some("again".into())));
+    done(&mut u);
+    assert_eq!(shown(&mut u)[0].3, None);
+    // What could not be read again leaves the one before.
+    saved(&mut u, "half");
+    let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+    h.update(u.cx, |w, _, _| w.failed("x")).unwrap();
+    assert_eq!((shown(&mut u)[0].2.clone(), shown(&mut u)[0].3.clone()), (None, Some("読み直せません: x".into())));
+    fs::remove_file(u.root.join("a.fbx")).unwrap();
+    u.until("gone", |m| !m.entries.contains_key("a.fbx"));
+    assert!(shown(&mut u)[0].3.as_ref().unwrap().contains("見つかりません"));
+    // The one that is there is found from the one that is not.
+    press_there(&mut u, "right");
+    assert_eq!((shown(&mut u)[0].0.as_str(), shown(&mut u)[0].2.clone()), ("b.fbx", Some("Waiting".into())));
+    let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+    h.update(u.cx, |w, _, _| w.failed("壊れています")).unwrap();
+    assert_eq!(shown(&mut u)[0].2, Some("壊れています".into()));
+}
+
+#[gpui::test]
+fn looks_of_the_model_window(cx: &mut TestAppContext) {
+    use clio_viewer::{Look, View};
+    let mut u = ui(cx, &["a.fbx"]);
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    let stage = |u: &mut Ui| {
+        let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+        h.read_with(u.cx, |w, _| w.stage.clone()).unwrap()
+    };
+    press_there(&mut u, "2 6 g h");
+    let s = stage(&mut u);
+    assert_eq!((s.look, s.view, s.grid, s.numbers, s.person), (Look::Wire, View::Front, false, true, false));
+    // These fly, and mean nothing here.
+    press_there(&mut u, "w a s d q e ctrl-1");
+    assert_eq!(stage(&mut u), s);
+    press_there(&mut u, "3 7 g n");
+    let s = stage(&mut u);
+    assert_eq!((s.look, s.view, s.grid, s.numbers), (Look::Uv, View::Side, true, false));
+    assert_eq!((s.ground, s.font), (crate::theme::th().quick, crate::theme::th().font.family.to_string()));
 }

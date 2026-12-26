@@ -1,5 +1,6 @@
 //! Reading textures and meshes, shared by the thumbnail worker and the viewer.
 pub mod mesh;
+pub mod model;
 pub mod tex;
 use std::path::Path;
 

@@ -147,7 +147,7 @@ impl Skip {
         let rel = rel.to_lowercase();
         let n = rel.rsplit('/').next().unwrap();
         // Our own, half written: files being unpacked (crates/files/src/archive.rs) and the shared settings.
-        n.starts_with(".cliotheca-tmp-") || n == "cliotheca.project.json.tmp" || self.names.iter().any(|x| x == n) || self.paths.contains(&rel)
+        n.starts_with(".cliotheca-tmp-") || n.starts_with("cliotheca.project.json.") || self.names.iter().any(|x| x == n) || self.paths.contains(&rel)
     }
 
     fn unseen(&self, attributes: u32) -> bool {

@@ -10,10 +10,12 @@ use image::DynamicImage;
 use rayon::prelude::*;
 use wgpu::util::DeviceExt;
 
-const SAMPLES: u32 = 4;
-const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub const SAMPLES: u32 = 4;
+pub const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// Upload step, so that the copy in transit stays small next to the content itself.
 const STEP: usize = 64 << 20;
+/// Behind everything.
+const GROUND: [f32; 3] = [0.075; 3];
 /// Size of the unit square of UVs in the coordinates of `Flat`, and with some room around it.
 const UV_UNIT: f32 = 2048.0;
 pub const UV_ROOM: f32 = UV_UNIT * 1.08;
@@ -53,13 +55,15 @@ pub struct GpuMesh {
 pub enum Content {
     Tex(GpuTex),
     Mesh(GpuMesh),
+    /// For the window of its own, which `stage` draws.
+    Model(crate::stage::GpuModel),
 }
 
 /// Multisampled buffers, only needed for meshes.
 pub struct Targets {
     size: (u32, u32),
-    msaa: wgpu::TextureView,
-    depth: wgpu::TextureView,
+    pub msaa: wgpu::TextureView,
+    pub depth: wgpu::TextureView,
 }
 
 #[repr(C)]
@@ -165,7 +169,7 @@ impl Gpu {
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
         let format = wgpu::TextureFormat::Bgra8Unorm;
-        let pipe = |vs, fs, format: wgpu::TextureFormat, draws: Draws| {
+        let pipe = &|vs, fs, format: wgpu::TextureFormat, draws: Draws| {
             let mesh = draws == Draws::Mesh;
             let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Uint32];
             let slot = |size: usize, attributes| Some(wgpu::VertexBufferLayout { array_stride: size as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes });
@@ -218,13 +222,24 @@ impl Gpu {
                 ..Default::default()
             })
         };
+        // Most of the time to start goes into these: side by side.
+        let [mesh, uv, grid, flat, mip8, mip16] = std::thread::scope(|s| {
+            [
+                ("mesh_vs", "mesh_fs", format, Draws::Mesh),
+                ("uv_vs", "uv_fs", format, Draws::Uv),
+                ("full_vs", "grid_fs", format, Draws::Grid),
+                ("full_vs", "flat_fs", format, Draws::Full),
+                ("full_vs", "mip_fs", wgpu::TextureFormat::Rgba8Unorm, Draws::Full),
+                ("full_vs", "mip_fs", wgpu::TextureFormat::Rgba16Float, Draws::Full),
+            ].map(|(vs, fs, f, d)| s.spawn(move || pipe(vs, fs, f, d))).map(|t| t.join().unwrap())
+        });
         Ok(Self {
-            mesh: pipe("mesh_vs", "mesh_fs", format, Draws::Mesh),
-            uv: pipe("uv_vs", "uv_fs", format, Draws::Uv),
-            grid: pipe("full_vs", "grid_fs", format, Draws::Grid),
-            flat: pipe("full_vs", "flat_fs", format, Draws::Full),
-            mip8: pipe("full_vs", "mip_fs", wgpu::TextureFormat::Rgba8Unorm, Draws::Full),
-            mip16: pipe("full_vs", "mip_fs", wgpu::TextureFormat::Rgba16Float, Draws::Full),
+            mesh,
+            uv,
+            grid,
+            flat,
+            mip8,
+            mip16,
             smooth: sampler(wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear),
             sharp: sampler(wgpu::FilterMode::Nearest, wgpu::MipmapFilterMode::Nearest),
             instance,
@@ -235,7 +250,7 @@ impl Gpu {
         })
     }
 
-    fn texture(&self, (width, height): (u32, u32), format: wgpu::TextureFormat, mips: u32, samples: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    pub fn texture(&self, (width, height): (u32, u32), format: wgpu::TextureFormat, mips: u32, samples: u32, usage: wgpu::TextureUsages) -> wgpu::Texture {
         self.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -300,7 +315,7 @@ impl Gpu {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.smooth) },
                 ],
             });
-            let mut pass = begin(&mut enc, &level(l), None, None);
+            let mut pass = begin(&mut enc, &level(l), None, None, GROUND);
             pass.set_pipeline(pipe);
             pass.set_bind_group(0, &bind, &[]);
             pass.draw(0..3, 0..1);
@@ -314,6 +329,53 @@ impl Gpu {
         Ok(GpuTex { view: tex.create_view(&Default::default()), size, texel: sw as f32 / w as f32, mode })
     }
 
+    /// In steps, so that no second copy of everything is needed on the way.
+    pub fn vertices(&self, bytes: &[u8]) -> wgpu::Buffer {
+        let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+        let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes.len() as u64, usage, mapped_at_creation: false });
+        for (i, c) in bytes.chunks(STEP).enumerate() {
+            self.queue.write_buffer(&buf, (i * STEP) as u64, c);
+            self.settle();
+        }
+        buf
+    }
+
+    pub fn targets<'a>(&self, size: (u32, u32), targets: &'a mut Option<Targets>) -> &'a Targets {
+        if targets.as_ref().is_none_or(|t| t.size != size) {
+            let att = wgpu::TextureUsages::RENDER_ATTACHMENT;
+            let make = |f| self.texture(size, f, 1, SAMPLES, att).create_view(&Default::default());
+            *targets = Some(Targets { size, msaa: make(self.format), depth: make(DEPTH) });
+        }
+        targets.as_ref().unwrap()
+    }
+
+    /// Triangles laid out by their UVs in the unit square: what tells the edges, the UVs, and the ranges to draw.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_uv(&self, enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, size: (u32, u32), t: &Targets, uv: Flat, bg: [f32; 3], pipe: &wgpu::RenderPipeline, what: Option<(&wgpu::Buffer, &wgpu::Buffer)>, ranges: impl Iterator<Item = std::ops::Range<u32>>) {
+        let screen = Vec2::new(size.0 as f32, size.1 as f32);
+        let u = UvU { at: uv.at.into(), view: screen.into(), zoom: uv.scale(Vec2::splat(UV_ROOM), screen), unit: UV_UNIT, _pad: [0.0; 2] };
+        let ubuf = self.uniform(bytemuck::bytes_of(&u));
+        let bind = |p: &wgpu::RenderPipeline| self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &p.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
+        });
+        let (grid, lines) = (bind(&self.grid), bind(pipe));
+        let mut pass = begin(enc, &t.msaa, Some(view), None, bg);
+        pass.set_pipeline(&self.grid);
+        pass.set_bind_group(0, &grid, &[]);
+        pass.draw(0..3, 0..1);
+        if let Some((edges, uvs)) = what {
+            pass.set_pipeline(pipe);
+            pass.set_bind_group(0, &lines, &[]);
+            pass.set_vertex_buffer(0, edges.slice(..));
+            pass.set_vertex_buffer(1, uvs.slice(..));
+            for r in ranges {
+                pass.draw(r, 0..1);
+            }
+        }
+    }
+
     pub fn upload_mesh(&self, m: &MeshData) -> Result<GpuMesh> {
         let bytes: &[u8] = bytemuck::cast_slice(&m.verts);
         let uvs: &[u8] = bytemuck::cast_slice(&m.uvs);
@@ -321,17 +383,8 @@ impl Gpu {
             bail!("三角形が多すぎます ({})", m.verts.len() / 3);
         }
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        let upload = |bytes: &[u8]| {
-            let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-            let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes.len() as u64, usage, mapped_at_creation: false });
-            for (i, c) in bytes.chunks(STEP).enumerate() {
-                self.queue.write_buffer(&buf, (i * STEP) as u64, c);
-                self.settle();
-            }
-            buf
-        };
-        let vbuf = upload(bytes);
-        let uvs = (!uvs.is_empty()).then(|| upload(uvs));
+        let vbuf = self.vertices(bytes);
+        let uvs = (!uvs.is_empty()).then(|| self.vertices(uvs));
         if let Some(e) = pollster::block_on(scope.pop()) {
             bail!("GPU のメモリが足りません: {e}");
         }
@@ -339,8 +392,11 @@ impl Gpu {
         Ok(GpuMesh { vbuf, uvs, count: m.verts.len() as u32, center: (m.min + m.max) * 0.5, radius })
     }
 
-    fn uniform(&self, bytes: &[u8]) -> wgpu::Buffer {
-        let usage = wgpu::BufferUsages::UNIFORM;
+    pub fn uniform(&self, bytes: &[u8]) -> wgpu::Buffer {
+        self.buffer(bytes, wgpu::BufferUsages::UNIFORM)
+    }
+
+    pub fn buffer(&self, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
         self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytes, usage })
     }
 
@@ -349,7 +405,7 @@ impl Gpu {
     pub fn draw(&self, view: &wgpu::TextureView, size: (u32, u32), targets: &mut Option<Targets>, content: Option<&Content>, cam: Camera, flat: Flat, uv: Flat, o: Opts) {
         let mut enc = self.device.create_command_encoder(&Default::default());
         match content {
-            None => drop(begin(&mut enc, view, None, None)),
+            None | Some(Content::Model(_)) => drop(begin(&mut enc, view, None, None, GROUND)),
             Some(Content::Tex(t)) => {
                 let screen = Vec2::new(size.0 as f32, size.1 as f32);
                 let u = FlatU {
@@ -374,40 +430,15 @@ impl Gpu {
                         wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sharp) },
                     ],
                 });
-                let mut pass = begin(&mut enc, view, None, None);
+                let mut pass = begin(&mut enc, view, None, None, GROUND);
                 pass.set_pipeline(&self.flat);
                 pass.set_bind_group(0, &bind, &[]);
                 pass.draw(0..3, 0..1);
             }
             Some(Content::Mesh(m)) => {
-                if targets.as_ref().is_none_or(|t| t.size != size) {
-                    let att = wgpu::TextureUsages::RENDER_ATTACHMENT;
-                    let make = |f| self.texture(size, f, 1, SAMPLES, att).create_view(&Default::default());
-                    *targets = Some(Targets { size, msaa: make(self.format), depth: make(DEPTH) });
-                }
-                let t = targets.as_ref().unwrap();
+                let t = self.targets(size, targets);
                 if o.look == Look::Uv {
-                    let screen = Vec2::new(size.0 as f32, size.1 as f32);
-                    let u = UvU { at: uv.at.into(), view: screen.into(), zoom: uv.scale(Vec2::splat(UV_ROOM), screen), unit: UV_UNIT, _pad: [0.0; 2] };
-                    let ubuf = self.uniform(bytemuck::bytes_of(&u));
-                    let bind = |p: &wgpu::RenderPipeline| self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: None,
-                        layout: &p.get_bind_group_layout(0),
-                        entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
-                    });
-                    let (grid, lines) = (bind(&self.grid), bind(&self.uv));
-                    let mut pass = begin(&mut enc, &t.msaa, Some(view), None);
-                    pass.set_pipeline(&self.grid);
-                    pass.set_bind_group(0, &grid, &[]);
-                    pass.draw(0..3, 0..1);
-                    if let Some(b) = &m.uvs {
-                        pass.set_pipeline(&self.uv);
-                        pass.set_bind_group(0, &lines, &[]);
-                        pass.set_vertex_buffer(0, m.vbuf.slice(..));
-                        pass.set_vertex_buffer(1, b.slice(..));
-                        pass.draw(0..m.count, 0..1);
-                    }
-                    drop(pass);
+                    self.draw_uv(&mut enc, view, size, t, uv, GROUND, &self.uv, m.uvs.as_ref().map(|b| (&m.vbuf, b)), std::iter::once(0..m.count));
                     self.queue.submit([enc.finish()]);
                     return;
                 }
@@ -422,7 +453,7 @@ impl Gpu {
                     layout: &self.mesh.get_bind_group_layout(0),
                     entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
                 });
-                let mut pass = begin(&mut enc, &t.msaa, Some(view), Some(&t.depth));
+                let mut pass = begin(&mut enc, &t.msaa, Some(view), Some((&t.depth, 1.0)), GROUND);
                 pass.set_pipeline(&self.mesh);
                 pass.set_bind_group(0, &bind, &[]);
                 pass.set_vertex_buffer(0, m.vbuf.slice(..));
@@ -433,8 +464,9 @@ impl Gpu {
     }
 }
 
-fn begin<'a>(enc: &'a mut wgpu::CommandEncoder, view: &wgpu::TextureView, resolve: Option<&wgpu::TextureView>, depth: Option<&wgpu::TextureView>) -> wgpu::RenderPass<'a> {
-    let bg = 0.075;
+/// `depth` with what it is at first.
+pub fn begin<'a>(enc: &'a mut wgpu::CommandEncoder, view: &wgpu::TextureView, resolve: Option<&wgpu::TextureView>, depth: Option<(&wgpu::TextureView, f32)>, bg: [f32; 3]) -> wgpu::RenderPass<'a> {
+    let [r, g, b] = bg.map(|v| v as f64);
     enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: None,
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -442,13 +474,13 @@ fn begin<'a>(enc: &'a mut wgpu::CommandEncoder, view: &wgpu::TextureView, resolv
             depth_slice: None,
             resolve_target: resolve,
             ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color { r: bg, g: bg, b: bg, a: 1.0 }),
+                load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
                 store: if resolve.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
             },
         })],
-        depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
+        depth_stencil_attachment: depth.map(|(view, far)| wgpu::RenderPassDepthStencilAttachment {
             view,
-            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(far), store: wgpu::StoreOp::Discard }),
             stencil_ops: None,
         }),
         timestamp_writes: None,
@@ -458,7 +490,7 @@ fn begin<'a>(enc: &'a mut wgpu::CommandEncoder, view: &wgpu::TextureView, resolv
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use image::{ImageBuffer, Rgb, Rgba};
 
@@ -466,6 +498,12 @@ mod tests {
         let (w, h) = (64u32, 64u32); // 64 * 4 = 256: no row padding
         let t = g.texture((w, h), g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
         g.draw(&t.create_view(&Default::default()), (w, h), &mut None, Some(c), Camera::default(), flat, Flat::default(), o);
+        read(g, &t)
+    }
+
+    /// Needs a width that is a multiple of 64.
+    pub fn read(g: &Gpu, t: &wgpu::Texture) -> Vec<[u8; 4]> {
+        let (w, h) = (t.width(), t.height());
         let buf = g.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (w * h * 4) as u64,
