@@ -45,7 +45,7 @@ pub(super) enum On {
     Offers,
     /// An own filter in the row of filters.
     Chip,
-    /// Lists that follow from a command: collections to choose from, and colours.
+    /// Lists that follow from a command: collections to choose from.
     Collect,
     /// Programs for a file.
     OpenWith,
