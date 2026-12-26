@@ -1,0 +1,456 @@
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use std::path::{Path, PathBuf};
+
+/// (roaming, local) folders as Windows gives them. `CLIOTHECA_DATA_DIR` redirects both, for tests.
+pub(crate) fn base_roots() -> Result<(PathBuf, PathBuf)> {
+    if let Some(d) = std::env::var_os("CLIOTHECA_DATA_DIR") {
+        let d = PathBuf::from(d);
+        return Ok((d.join("Roaming"), d.join("Local")));
+    }
+    let get = |k: &str| {
+        std::env::var_os(k).map(|p| PathBuf::from(p).join("Cliotheca")).with_context(|| format!("{k} is not set"))
+    };
+    Ok((get("APPDATA")?, get("LOCALAPPDATA")?))
+}
+
+/// (personal data, caches). The first may have been moved elsewhere by the user.
+fn mark(root: &Path) -> String {
+    format!("{:08x}", crate::fnv1a(&[root.to_string_lossy().to_lowercase().as_bytes()]) as u32)
+}
+
+/// Whether `key` names the folders of the project at `root`.
+pub fn is_key_of(key: &str, root: &Path) -> bool {
+    key.rsplit_once('_').is_some_and(|k| k.1 == mark(root))
+}
+
+pub fn data_roots() -> Result<(PathBuf, PathBuf)> {
+    let (roaming, local) = base_roots()?;
+    Ok((crate::home::home_in(&roaming)?, local))
+}
+
+pub const SHARED: &str = "cliotheca.project.json";
+
+/// Optional, team-shared settings at `<root>/cliotheca.project.json`. Written only when the user says so.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SharedConfig {
+    /// Display name; the root folder's name when absent.
+    pub name: Option<String>,
+    /// File or folder names to leave out of the catalog, in addition to the built-in ones.
+    pub ignore: Vec<String>,
+    /// Environment variable that stands for the root in other programs, without `$`.
+    pub variable: Option<String>,
+}
+
+pub fn valid_variable(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Changes the name and the variable in the shared file, making it if need be. Everything else in it stays.
+pub fn save_shared(root: &Path, name: Option<&str>, variable: Option<&str>) -> Result<SharedConfig> {
+    let file = root.join(SHARED);
+    if variable.is_some_and(|v| !valid_variable(v)) {
+        bail!("変数名に使えるのは半角の英数字と _ だけで、数字からは始められません");
+    }
+    if std::fs::metadata(&file).is_ok_and(|m| m.permissions().readonly()) {
+        bail!("{} は読み取り専用です。バージョン管理で編集できるようにしてから、もう一度保存してください", file.display());
+    }
+    let mut all: serde_json::Map<String, serde_json::Value> = read_json(&file).context("共有設定のファイルが正しい形式ではないため、書き換えませんでした")?.unwrap_or_default();
+    for (key, v) in [("name", name), ("variable", variable)] {
+        match v {
+            Some(v) => drop(all.insert(key.into(), v.into())),
+            None => drop(all.remove(key)),
+        }
+    }
+    write_json(&file, &all).with_context(|| format!("{} に書き込めません", file.display()))?;
+    Ok(read_json(&file)?.unwrap_or_default())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewMode {
+    #[default]
+    Tile,
+    List,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SortKey {
+    #[default]
+    Name,
+    Modified,
+    Size,
+    Resolution,
+    Triangles,
+    Type,
+}
+
+/// Where a pane's search and filters look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Folder,
+    /// The folder and everything in it.
+    Below,
+    Project,
+}
+
+/// What one pane shows, and how.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanePref {
+    pub view: ViewMode,
+    pub tile_size: f32,
+    /// Relative to the root.
+    pub folder: String,
+    pub sort: SortKey,
+    pub descending: bool,
+    /// Columns of the list; none for the usual ones.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<String>>,
+    /// Searches also look into sub-folders.
+    pub deep: bool,
+    /// Searches look through the whole project, whatever `deep` says.
+    pub whole: bool,
+}
+
+impl PanePref {
+    pub fn scope(&self) -> Scope {
+        match (self.whole, self.deep) {
+            (true, _) => Scope::Project,
+            (_, true) => Scope::Below,
+            _ => Scope::Folder,
+        }
+    }
+
+    pub fn set_scope(&mut self, s: Scope) {
+        self.whole = s == Scope::Project;
+        if s != Scope::Project {
+            self.deep = s == Scope::Below;
+        }
+    }
+}
+
+impl Default for PanePref {
+    fn default() -> Self {
+        Self {
+            view: ViewMode::Tile,
+            tile_size: 108.0,
+            folder: String::new(),
+            sort: SortKey::Name,
+            descending: false,
+            columns: None,
+            deep: true,
+            whole: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabPref {
+    /// One or two.
+    pub panes: Vec<PanePref>,
+    /// The pane being worked in.
+    pub at: usize,
+    /// One above the other instead of side by side.
+    pub vertical: bool,
+    /// Share of the first pane.
+    pub ratio: f32,
+}
+
+/// Per-user, per-project view state (`pref/view.json`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub full_paths: bool,
+    pub expanded: Vec<String>,
+    pub tabs: Vec<TabPref>,
+    pub tab: usize,
+    /// Tab of the shelf.
+    pub shelf: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Project {
+    pub root: PathBuf,
+    pub name: String,
+    pub pref_dir: PathBuf,
+    pub cache_dir: PathBuf,
+    pub shared: SharedConfig,
+    /// Names, and folders as paths, that the user leaves out of the catalog.
+    pub exclude: Vec<String>,
+}
+
+pub(crate) fn read_json<T: DeserializeOwned>(p: &Path) -> Result<Option<T>> {
+    match std::fs::read(p) {
+        // Editors on Windows like to add a BOM.
+        Ok(b) => {
+            let b = b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&b);
+            Ok(Some(serde_json::from_slice(b).with_context(|| p.display().to_string())?))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| p.display().to_string()),
+    }
+}
+
+/// Write through a temp file so a crash cannot leave half a file.
+pub(crate) fn write_json(p: &Path, v: &impl Serialize) -> Result<()> {
+    crate::home::guard(p)?;
+    std::fs::create_dir_all(p.parent().context("no parent")?)?;
+    let tmp = p.with_extension("json.tmp");
+    let mut f = std::fs::File::create(&tmp)?;
+    std::io::Write::write_all(&mut f, &serde_json::to_vec_pretty(v)?)?;
+    // On disk before it replaces the old file, or a power cut could leave an empty one.
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, p)?;
+    Ok(())
+}
+
+/// The folder of personal settings that hold for all projects.
+pub fn config_dir() -> Result<PathBuf> {
+    Ok(data_roots()?.0)
+}
+
+/// A personal setting that holds for all projects.
+pub fn load_config<T: DeserializeOwned>(name: &str) -> Result<Option<T>> {
+    read_json(&data_roots()?.0.join(name))
+}
+
+pub fn save_config(name: &str, v: &impl Serialize) -> Result<()> {
+    write_json(&data_roots()?.0.join(name), v)
+}
+
+/// Whether a path in the form the app uses lies outside of the project: `D:/a`, or `//server/share/a`.
+/// No name within a project can look like that.
+pub fn outside(rel: &str) -> bool {
+    matches!(rel.as_bytes(), [a, b':', ..] if a.is_ascii_alphabetic()) || rel.starts_with("//")
+}
+
+impl Project {
+    pub fn open(root: &Path) -> Result<Self> {
+        let (roaming, local) = data_roots()?;
+        Self::open_in(root, &roaming, &local)
+    }
+
+    pub fn open_in(root: &Path, roaming: &Path, local: &Path) -> Result<Self> {
+        let canon = std::fs::canonicalize(root).with_context(|| format!("{} を開けません", root.display()))?;
+        if !canon.is_dir() {
+            bail!("{} はフォルダではありません", root.display());
+        }
+        let s = canon.to_string_lossy();
+        let root = match s.strip_prefix(r"\\?\UNC\") {
+            Some(unc) => PathBuf::from(format!(r"\\{unc}")),
+            None => PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)),
+        };
+        let shared: SharedConfig = read_json(&root.join(SHARED))?.unwrap_or_default();
+        let folder = match root.file_name() {
+            Some(n) => n.to_string_lossy().into_owned(),
+            None => root.to_string_lossy().chars().filter(|c| c.is_alphanumeric()).collect(),
+        };
+        // The ID comes from the path: two checkouts of one project must not share a cache.
+        let key = format!("{folder}_{}", mark(&root));
+        let p = Self {
+            name: shared.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or(folder),
+            exclude: read_json::<crate::Excluded>(&roaming.join(&key).join("pref").join("excluded.json")).ok().flatten().unwrap_or_default().names,
+            pref_dir: roaming.join(&key).join("pref"),
+            cache_dir: local.join(&key).join("cache"),
+            root,
+            shared,
+        };
+        std::fs::create_dir_all(p.cache_dir.join("thumbs"))?;
+        Ok(p)
+    }
+
+    /// Unreadable preferences fall back to defaults rather than blocking the project.
+    pub fn load_prefs(&self) -> Prefs {
+        let file = self.pref_dir.join("view.json");
+        let mut p: Prefs = read_json(&file).ok().flatten().unwrap_or_default();
+        if p.tabs.is_empty() {
+            // Written before there were tabs: the pane's values are at the top level.
+            let one: PanePref = read_json(&file).ok().flatten().unwrap_or_default();
+            p.tabs = vec![TabPref { panes: vec![one], ratio: 0.5, ..Default::default() }];
+        }
+        for t in &mut p.tabs {
+            t.ratio = if t.ratio.is_finite() { t.ratio.clamp(0.1, 0.9) } else { 0.5 };
+            for v in &mut t.panes {
+                v.tile_size = if v.tile_size.is_finite() { v.tile_size.clamp(96.0, 180.0) } else { 108.0 };
+            }
+        }
+        p
+    }
+
+    pub fn save_prefs(&self, p: &Prefs) -> Result<()> {
+        write_json(&self.pref_dir.join("view.json"), p)
+    }
+
+    /// Name of its folders among those of all projects.
+    pub fn key(&self) -> String {
+        self.cache_dir.parent().and_then(|d| d.file_name()).unwrap_or_default().to_string_lossy().into_owned()
+    }
+
+    pub fn thumb_path(&self, key: u64) -> PathBuf {
+        self.cache_dir.join("thumbs").join(format!("{:02x}", key >> 56)).join(format!("{key:016x}.jpg"))
+    }
+
+    /// The picture of a file outside of the project, with a note of its properties beside it.
+    pub fn outside_thumb(&self, key: u64) -> PathBuf {
+        self.cache_dir.join("outside").join(format!("{:02x}", key >> 56)).join(format!("{key:016x}.jpg"))
+    }
+
+    pub fn thumb_of(&self, e: &crate::Entry) -> PathBuf {
+        if outside(&e.rel) { self.outside_thumb(e.key) } else { self.thumb_path(e.key) }
+    }
+
+    pub fn abs(&self, rel: &str) -> PathBuf {
+        match rel {
+            "" => self.root.clone(),
+            // `D:` alone would mean the current folder of that drive.
+            r if r.ends_with(':') => PathBuf::from(format!("{r}\\")),
+            // Paths outside of the project replace the root here.
+            r => self.root.join(r.replace('/', "\\")),
+        }
+    }
+
+    /// The other way round: relative to the root, or as `outside` tells.
+    pub fn rel(&self, p: &Path) -> String {
+        let p = p.strip_prefix(&self.root).unwrap_or(p).to_string_lossy();
+        p.trim_start_matches(r"\\?\").replace('\\', "/").trim_end_matches('/').to_string()
+    }
+
+    /// Text shown and copied for an entry: `/Assets/a.png` or the full Windows path.
+    pub fn display_path(&self, rel: &str, full: bool) -> String {
+        if full || outside(rel) { self.abs(rel).to_string_lossy().into_owned() } else { format!("/{rel}") }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedWindow {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub maximized: bool,
+}
+
+/// How the window is arranged, for all projects (`%APPDATA%\\Cliotheca\\layout.json`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub side: f32,
+    pub details: f32,
+    pub details_open: bool,
+    /// Folded sections of the side bar.
+    pub closed: Vec<String>,
+    /// Sections of the side bar in their order; ones that are not named come last.
+    pub order: Vec<String>,
+    pub hidden: Vec<String>,
+    pub shelf_open: bool,
+    pub window: Option<SavedWindow>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None }
+    }
+}
+
+impl Layout {
+    fn file() -> Result<PathBuf> {
+        Ok(data_roots()?.0.join("layout.json"))
+    }
+
+    /// Values from a damaged or hand-edited file are brought back into range.
+    pub fn load() -> Self {
+        let mut l: Self = Self::file().and_then(|f| read_json(&f)).ok().flatten().unwrap_or_default();
+        let d = Self::default();
+        l.side = if l.side.is_finite() { l.side.clamp(160.0, 360.0) } else { d.side };
+        l.details = if l.details.is_finite() { l.details.clamp(240.0, 520.0) } else { d.details };
+        l.window = l.window.filter(|w| [w.x, w.y, w.width, w.height].iter().all(|v| v.is_finite()) && w.width >= 300.0 && w.height >= 200.0);
+        l
+    }
+
+    pub fn save(&self) -> Result<()> {
+        write_json(&Self::file()?, self)
+    }
+}
+
+/// Recently opened roots, newest first (`%APPDATA%\Cliotheca\recent.json`).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Recent {
+    pub roots: Vec<PathBuf>,
+}
+
+impl Recent {
+    fn file() -> Result<PathBuf> {
+        Ok(data_roots()?.0.join("recent.json"))
+    }
+    pub fn load() -> Self {
+        Self::file().and_then(|f| read_json(&f)).ok().flatten().unwrap_or_default()
+    }
+    pub fn push(&mut self, root: &Path) -> Result<()> {
+        self.roots.retain(|r| r != root);
+        self.roots.insert(0, root.to_path_buf());
+        self.roots.truncate(10);
+        write_json(&Self::file()?, self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shared_file_keeps_what_others_wrote() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(SHARED);
+        assert!(save_shared(d.path(), None, Some("1A")).is_err() && save_shared(d.path(), None, Some("Ａ")).is_err() && !f.exists());
+        assert_eq!(save_shared(d.path(), None, Some("TEST_PROJ")).unwrap().variable.as_deref(), Some("TEST_PROJ"));
+        std::fs::write(&f, r#"{"zeta": [1], "name": "Old", "ignore": ["bak"], "alpha": {"b": 1, "a": 2}}"#).unwrap();
+        let s = save_shared(d.path(), Some("New"), Some("P")).unwrap();
+        assert_eq!((s.name.as_deref(), s.ignore.len(), s.variable.as_deref()), (Some("New"), 1, Some("P")));
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.find("zeta").unwrap() < text.find("name").unwrap() && text.find("\"b\"").unwrap() < text.find("\"a\"").unwrap());
+        // Not writable, or not what it should be: left alone.
+        std::fs::write(&f, "{ broken").unwrap();
+        assert!(save_shared(d.path(), None, None).is_err());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "{ broken");
+        std::fs::write(&f, "{}").unwrap();
+        let mut p = std::fs::metadata(&f).unwrap().permissions();
+        p.set_readonly(true);
+        std::fs::set_permissions(&f, p.clone()).unwrap();
+        assert!(save_shared(d.path(), None, Some("P")).unwrap_err().to_string().contains("読み取り専用"));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "{}");
+        #[allow(clippy::permissions_set_readonly_false)]
+        p.set_readonly(false);
+        std::fs::set_permissions(&f, p).unwrap();
+    }
+
+    #[test]
+    fn paths_outside_of_the_project() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::open_in(d.path(), &d.path().join("r"), &d.path().join("l")).unwrap();
+        for (rel, abs) in [("D:/a/b.png", r"D:\a\b.png"), ("G:", r"G:\"), ("//srv/share/x", r"\\srv\share\x")] {
+            assert!(outside(rel));
+            assert_eq!((p.abs(rel), p.rel(Path::new(abs)), p.display_path(rel, false)), (PathBuf::from(abs), rel.to_string(), abs.to_string()));
+        }
+        assert_eq!(p.rel(&p.root.join("a").join("b")), "a/b");
+        assert!(!outside("a/b") && !outside("") && !outside("::1"));
+    }
+
+    #[test]
+    fn settings_from_before_tabs_become_one_tab() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::open_in(d.path(), &d.path().join("r"), &d.path().join("l")).unwrap();
+        std::fs::create_dir_all(&p.pref_dir).unwrap();
+        std::fs::write(p.pref_dir.join("view.json"), r#"{"view":"list","tile_size":999,"full_paths":true,"folder":"a/b","expanded":["a"]}"#).unwrap();
+        let old = p.load_prefs();
+        assert!(old.full_paths && old.expanded == ["a"] && old.tabs.len() == 1);
+        let v = &old.tabs[0].panes[0];
+        assert!(v.view == ViewMode::List && v.tile_size == 180.0 && v.folder == "a/b" && v.deep);
+        p.save_prefs(&old).unwrap();
+        assert_eq!(p.load_prefs(), old);
+    }
+}

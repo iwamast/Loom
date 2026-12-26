@@ -1,0 +1,646 @@
+//! The settings, in a tab of their own. Every change counts and is saved at once.
+use super::dialog::tick_box;
+use super::frame::{band, button, icon_button, text};
+use super::sidebar::Section;
+use super::*;
+use crate::keys::{FIXED, GROUPS, Refused, command, written};
+use crate::settings::{Look, Settings};
+use crate::theme::{self, ACCENTS, CORNERS, DENSITIES, FONTS, SCALES, TINTS};
+use clio_catalog::{Cache, Excluded, Seen};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Page {
+    Project,
+    General,
+    Look,
+    Sections,
+    Keys,
+}
+
+pub(super) const PAGES: [(Page, &str); 5] = [(Page::Project, "プロジェクト"), (Page::General, "一般"), (Page::Look, "テーマ"), (Page::Sections, "表示"), (Page::Keys, "ショートカット")];
+
+/// Lists on these pages that are put in order.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Order {
+    Columns,
+    Sections,
+}
+
+/// A line of such a list that is pressed or being moved.
+pub(super) struct RowDrag {
+    list: Order,
+    id: &'static str,
+    from: Point<Pixels>,
+    /// It has been moved: letting go does not tick it.
+    moved: bool,
+    /// The place it would come before. Nothing while it would stay where it is.
+    to: Option<usize>,
+}
+
+pub(super) struct Setup {
+    pub front: bool,
+    pub page: Page,
+    /// The command that waits for its new key, and what had the keyboard before.
+    record: Option<(&'static str, Option<FocusHandle>)>,
+    /// Command, key, and the command that has the key already; none if it is one of the basics.
+    pub clash: Option<(&'static str, String, Option<&'static str>)>,
+    pub name: Entity<input::TextInput>,
+    pub variable: Entity<input::TextInput>,
+    pub skip: Entity<input::TextInput>,
+    pub excluded: Store<Excluded>,
+    pub caches: Option<Vec<Cache>>,
+    /// The cache that is about to be deleted.
+    pub doomed: Option<String>,
+    scroll: ScrollHandle,
+    row: Option<RowDrag>,
+    /// Where the lines of these lists are.
+    places: Rc<RefCell<Vec<(Order, Bounds<Pixels>)>>>,
+}
+
+impl Setup {
+    pub fn inputs(&self) -> [&Entity<input::TextInput>; 3] {
+        [&self.name, &self.variable, &self.skip]
+    }
+
+    pub fn recording(&self) -> bool {
+        self.record.is_some()
+    }
+
+    pub fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.inputs().iter().any(|i| i.read(cx).focus.is_focused(window))
+    }
+}
+
+/// Reached with the Tab key, pressed with Enter and Space, and marked while the keyboard is there. Needs a border.
+pub(super) fn way(d: Stateful<Div>) -> Stateful<Div> {
+    d.tab_index(0).focus_visible(|x| x.border_color(rgb(th().focus)))
+}
+
+pub(super) fn head(title: &'static str) -> Div {
+    band(title).px(s(12.0)).mt(s(6.0))
+}
+
+pub(super) fn say(t: impl Into<SharedString>) -> Div {
+    div().text_size(s(th().size_small)).text_color(rgb(th().dim)).child(t.into())
+}
+
+/// A line with a box to tick.
+pub(super) fn tick(id: impl Into<ElementId>, name: impl Into<SharedString>, on: bool) -> Stateful<Div> {
+    let t = th();
+    way(div().id(id).min_h(s(32.0)).px(s(8.0)).flex().items_center().gap(s(8.0)).rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer().hover(|x| x.bg(rgb(t.band))).child(tick_box(on)).child(div().flex_1().min_w_0().child(name.into())))
+}
+
+pub(super) fn strong(id: &'static str, label: impl Into<SharedString>) -> Stateful<Div> {
+    let t = th();
+    way(button(id, label).h(s(28.0)).px(s(14.0)).bg(rgb(t.selected)).border_color(rgb(t.accent)).text_color(rgb(t.strong)))
+}
+
+pub(super) fn plain(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    way(button(id, label).h(s(28.0)).px(s(12.0)))
+}
+
+pub(super) fn field(i: &Entity<input::TextInput>, window: &Window, cx: &App) -> Div {
+    let t = th();
+    let on = i.read(cx).focus.is_focused(window);
+    div().flex_1().min_w(s(120.0)).max_w(s(420.0)).h(s(28.0)).px(s(8.0)).rounded(s(t.r_button)).bg(rgb(t.field)).border_1().border_color(rgb(if on { t.focus } else { t.raised_edge })).child(i.clone())
+}
+
+/// One of several things to choose from.
+fn card(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
+    let t = th();
+    way(div().id(id).rounded(s(t.r_band)).border_1().border_color(rgb(if on { t.accent } else { t.raised_edge })).cursor_pointer().when(on, |d| d.bg(rgb(t.selected))).when(!on, |d| d.hover(|x| x.bg(rgb(t.band)))))
+}
+
+fn named(id: impl Into<ElementId>, on: bool, name: impl Into<SharedString>, note: Option<SharedString>) -> Stateful<Div> {
+    let t = th();
+    // As wide as its text at least, with room for the sign whether it is there or not, so that nothing moves.
+    card(id, on).flex_auto().max_w_full().min_w(s(100.0)).px(s(10.0)).py(s(6.0))
+        .child(div().flex().items_center().gap(s(6.0)).text_color(rgb(if on { t.strong } else { t.item })).child(text(name)).child(div().flex_none().when(!on, |d| d.invisible()).child("✓")))
+        .children(note.map(|n| div().text_size(s(t.size_small)).text_color(rgb(if on { t.dim_on } else { t.dim })).child(n)))
+}
+
+fn cards() -> Div {
+    div().flex().flex_wrap().gap(s(8.0))
+}
+
+impl Main {
+    /// A title with its explanation behind the "?" at the right end.
+    pub(super) fn head_help(&self, title: &'static str, id: &'static str, lines: &[&str], cx: &mut Context<Self>) -> Div {
+        head(title).pr(s(4.0)).child(self.help_in(id, title, lines, 320.0, true, cx))
+    }
+
+    pub(super) fn setup_front(&self) -> bool {
+        self.setup.as_ref().is_some_and(|x| x.front)
+    }
+
+    /// There is only one such tab: it comes to the front.
+    pub(super) fn open_setup(&mut self, page: Option<Page>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_quick(cx);
+        self.close_finder(cx);
+        (self.menu, self.context, self.arranging, self.form) = (Menu::None, None, false, None);
+        if self.setup.is_none() {
+            let new = |hint: &'static str, cx: &mut Context<Self>| {
+                let i = cx.new(input::TextInput::new);
+                i.update(cx, |i, _| {
+                    i.placeholder = hint.into();
+                    i.focus = i.focus.clone().tab_index(0).tab_stop(true);
+                });
+                cx.subscribe(&i, |_, _, _: &input::Changed, cx| cx.notify()).detach();
+                i
+            };
+            let (name, variable, skip) = (new("フォルダの名前", cx), new("例: TEST_PROJ", cx), new("例: backup（同じ名前のファイルとフォルダすべて）", cx));
+            self.setup = Some(Setup { front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, excluded: Store::default(), caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default() });
+            self.fill_setup(cx);
+        }
+        let x = self.setup.as_mut().unwrap();
+        x.front = true;
+        window.focus(&self.focus, cx);
+        let page = page.unwrap_or(self.setup.as_ref().unwrap().page);
+        self.turn_page(page, cx);
+    }
+
+    /// What belongs to the open project.
+    pub(super) fn fill_setup(&mut self, cx: &mut Context<Self>) {
+        let Some(x) = &mut self.setup else { return };
+        let Some(o) = &self.open else { return };
+        let (e, note) = Store::load(&o.project.pref_dir);
+        x.excluded = e;
+        (x.caches, x.doomed) = (None, None);
+        let (n, v) = (o.project.shared.name.clone().unwrap_or_default(), o.project.shared.variable.clone().unwrap_or_default());
+        x.name.update(cx, |i, cx| i.set_text(&n, cx));
+        x.variable.update(cx, |i, cx| i.set_text(&v, cx));
+        if note.is_some() {
+            self.error = note;
+        }
+    }
+
+    pub(super) fn turn_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        let Some(x) = &mut self.setup else { return };
+        if x.page != page {
+            x.scroll.set_offset(Point::default());
+        }
+        (x.page, x.record, x.clash, x.doomed) = (page, None, None, None);
+        if page == Page::General {
+            self.weigh_caches(cx);
+        }
+        cx.notify();
+    }
+
+    /// Something among the files was asked for.
+    pub(super) fn leave_setup(&mut self) {
+        if let Some(x) = self.setup.as_mut().filter(|x| x.front) {
+            (x.front, x.record, x.clash) = (false, None, None);
+        }
+    }
+
+    pub(super) fn close_setup(&mut self, cx: &mut Context<Self>) {
+        self.leave_setup();
+        self.setup = None;
+        cx.notify();
+    }
+
+    pub(super) fn setup_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let typing = self.setup.as_ref().is_some_and(|x| x.typing(window, cx));
+        if self.composing(cx) {
+            return;
+        }
+        match e.keystroke.key.as_str() {
+            "tab" if e.keystroke.modifiers.shift => window.focus_prev(cx),
+            "tab" => window.focus_next(cx),
+            "escape" if self.arranging => self.end_arranging(cx),
+            "escape" => {
+                window.focus(&self.focus, cx);
+                if let Some(x) = &mut self.setup {
+                    (x.clash, x.doomed) = (None, None);
+                }
+            }
+            "enter" if self.setup.as_ref().is_some_and(|x| x.skip.read(cx).focus.is_focused(window)) => self.exclude_typed(cx),
+            "enter" if typing => self.save_shared(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn restyle(&mut self, f: impl FnOnce(&mut Look), window: &mut Window, cx: &mut Context<Self>) {
+        f(&mut self.set.look);
+        self.look_changed(window, cx);
+        self.save_set(cx);
+    }
+
+    pub(super) fn look_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        theme::apply(&self.set.look);
+        // Rows have other heights now.
+        self.side_list.remeasure();
+        self.ready_logged = false;
+        window.refresh();
+        cx.notify();
+    }
+
+    /// Texts that name a key and do not change otherwise.
+    pub(super) fn name_keys(&mut self, cx: &mut Context<Self>) {
+        let hint = self.set.keys.hint("タグを追加", "tag");
+        self.tag_input.update(cx, |i, _| i.placeholder = hint.into());
+        self.build_side();
+    }
+
+    // ---- keys ----
+
+    pub(super) fn record(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let before = window.focused(cx);
+        // Away from the button, which would take Enter and Space for itself.
+        window.focus(&self.focus, cx);
+        if let Some(x) = &mut self.setup {
+            (x.record, x.clash) = (Some((id, before)), None);
+        }
+        cx.notify();
+    }
+
+    /// Takes the key for the command that waits for one.
+    pub(super) fn record_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(x) = self.setup.as_mut().filter(|x| x.front && x.record.is_some()) else { return false };
+        cx.stop_propagation();
+        let k = written(&e.keystroke);
+        // Ctrl, Shift or Alt alone: more will come.
+        let Some(k) = k.filter(|_| !e.is_held) else { return true };
+        let Some((id, before)) = x.record.take() else { return true };
+        if k != "Esc" {
+            match self.set.keys.check(id, &k) {
+                Ok(()) => self.set_key(id, &k, cx),
+                Err(Refused::Basic) => self.setup.as_mut().unwrap().clash = Some((id, k, None)),
+                Err(Refused::Used(by)) => self.setup.as_mut().unwrap().clash = Some((id, k, Some(by))),
+            }
+        }
+        if let Some(b) = before {
+            window.focus(&b, cx);
+        }
+        cx.notify();
+        true
+    }
+
+    pub(super) fn set_key(&mut self, id: &str, key: &str, cx: &mut Context<Self>) {
+        self.set.keys.set(id, key);
+        if let Some(x) = &mut self.setup {
+            x.clash = None;
+        }
+        self.name_keys(cx);
+        self.save_set(cx);
+    }
+
+    // ---- drawing ----
+
+    pub(super) fn setup_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let Some(page) = self.setup.as_ref().map(|x| x.page) else { return div() };
+        let list = PAGES.iter().map(|&(p, name)| {
+            way(div().id(name).h(s(32.0)).px(s(10.0)).flex().items_center().rounded(s(5.0)).border_1().border_color(rgba(0)).cursor_pointer().text_color(rgb(if p == page { t.strong } else { t.text })).when(p == page, |d| d.bg(rgb(t.selected))).when(p != page, |d| d.hover(|x| x.bg(rgb(t.hover)))).child(text(name).min_w_0()))
+                .on_click(cx.listener(move |m, _, _, cx| m.turn_page(p, cx)))
+        });
+        let narrow = self.pane_room(window) < 560.0;
+        let list = div().id("setup-pages").flex_none().w(s(if narrow { 150.0 } else { 200.0 })).h_full().overflow_y_scroll().p(s(10.0)).flex().flex_col().gap(s(2.0)).border_r_1().border_color(rgb(t.pane_edge)).children(list);
+        let body = match page {
+            Page::Sections => self.page_sections(cx),
+            Page::Look => self.page_look(cx),
+            Page::Keys => self.page_keys(cx),
+            Page::Project => self.page_project(window, cx),
+            Page::General => self.page_general(window, cx),
+        };
+        let title = PAGES.iter().find(|p| p.0 == page).unwrap().1;
+        let scroll = self.setup.as_ref().unwrap().scroll.clone();
+        div().flex_1().min_h_0().w_full().flex().bg(rgb(t.pane)).border_1().border_color(rgb(t.pane_edge)).rounded(s(t.r_pane)).overflow_hidden().text_size(s(t.size))
+            .child(list)
+            .child(div().id("setup-page").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&scroll)
+                .child(div().w_full().flex().justify_center().px(s(if narrow { 12.0 } else { 24.0 })).child(div().w_full().max_w(s(760.0)).py(s(16.0)).flex().flex_col().gap(s(8.0))
+                    .child(div().text_size(s(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(title))
+                    .child(body.flex().flex_col().gap(s(8.0))))))
+    }
+
+    fn page_sections(&self, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        self.setup.as_ref().unwrap().places.borrow_mut().clear();
+        let all = self.sections();
+        let n = all.len();
+        let rows: Vec<_> = all.into_iter().enumerate().map(|(i, x)| self.order_row(Order::Sections, x.key(), i, n, x.title(), self.is_shown(x), cx)).collect();
+        let list = super::memory::all_columns(&self.set.list);
+        let n = list.len();
+        let columns: Vec<_> = list.into_iter().enumerate().map(|(i, (id, on))| {
+            let fixed = id == super::memory::NAME;
+            self.order_row(Order::Columns, id, i, n, super::memory::column_name(id), on, cx).when(fixed, |d| d.text_color(rgb(t.dim)).tooltip(super::frame::tip("名前はいつも表示します")))
+        }).collect();
+        let now = self.tile_line();
+        let tile: Vec<_> = super::memory::TILE_LINES.iter().map(|&(id, name)| named(("tile-line", hash(id)), id == now, name, None).on_click(cx.listener(move |m, _, _, cx| {
+            m.set.list.tile = id.into();
+            m.save_set(cx);
+            cx.notify();
+        }))).collect();
+        let common = !self.set.remember.has(Seen::Columns);
+        let about = if common { "いまは列が全フォルダ共通の設定なので、ここでの変更はすべてのフォルダに効きます。" } else { "ここで決めるのは、まだ自分の列を持たないフォルダの列です。フォルダごとに変えた列は、そのまま残ります。" };
+        div()
+            .child(self.head_help("一覧の列", "columns-help", &[about, "ドラッグするか、選んで Alt+↑↓ で並べ替えられます。", "フォルダごとに変えるには、リストの見出しをドラッグするか、右クリックします。", "列がペインの幅に入りきらないときは、Shift を押しながらホイールで横に動かせます。", "「初期の並びに戻す」は、チェックも最初の 4 つに戻します。"], cx))
+            .child(div().flex().flex_col().children(columns))
+            .child(div().flex().justify_end().child(plain("columns-reset", "初期の並びに戻す").on_click(cx.listener(|m, _, _, cx| m.reset_list(cx)))))
+            .child(self.head_help("タイルの名前の下に出す項目", "tile-help", &["解像度は、テクスチャにだけ出します。ほかのファイルは種類を出します。"], cx))
+            .child(cards().children(tile))
+            .child(self.head_help("サイドバーに表示する欄", "sections-help", &["ドラッグするか、選んで Alt+↑↓ で並べ替えられます。サイドバーの見出しでも、同じように入れ替えられます。"], cx))
+            .child(div().flex().flex_col().children(rows))
+            .child(self.head_help("フォルダツリー", "tree-help", &[
+                "オンにすると、お気に入り以外のフォルダを、ドラッグか Alt+↑↓ で並べ替えられます。",
+                "変わるのは、このツリーでの並び順だけです（自分用）。同じ親の中でだけ動かせて、実際のフォルダは移動しません。",
+                "オフにすると名前順に戻ります。並び順は残るので、またオンにすれば元どおりです。",
+                "お気に入りは、この設定に関係なくドラッグで並べ替えられます。",
+            ], cx))
+            .child(tick("tree-order", "フォルダツリーのドラッグ＆ドロップでの並べ替え", self.set.tree_order).on_click(cx.listener(|m, _, _, cx| {
+                m.set.tree_order = !m.set.tree_order;
+                m.build_tree();
+                m.save_set(cx);
+            })))
+            .text_color(rgb(t.item))
+    }
+
+    fn page_look(&self, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let look = &self.set.look;
+        let tints = TINTS.iter().enumerate().map(|(i, x)| {
+            let on = look.tint == x.0 || i == 0 && !TINTS.iter().any(|x| x.0 == look.tint);
+            let (win, pane) = theme::swatch(x.0);
+            card(x.0, on).w(s(150.0)).p(s(6.0))
+                .child(div().h(s(36.0)).rounded(s(3.0)).bg(rgb(win)).p(s(6.0)).child(div().h_full().w(relative(0.6)).rounded(s(2.0)).bg(rgb(pane)).border_1().border_color(rgb(t.popup_edge))))
+                .child(div().mt(s(4.0)).flex().justify_between().text_size(s(t.size_list)).text_color(rgb(if on { t.strong } else { t.item })).child(x.1).when(on, |d| d.child("✓")))
+                .on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.tint = x.0.into(), w, cx)))
+        }).collect::<Vec<_>>();
+        let accents = ACCENTS.iter().map(|&(c, name)| {
+            let on = look.accent == c;
+            way(div().id(name).size(s(34.0)).rounded(s(17.0)).border_2().border_color(if on { rgb(t.strong) } else { rgba(0) }).flex().items_center().justify_center().cursor_pointer()
+                .child(div().size(s(24.0)).rounded(s(12.0)).bg(rgb(c)).flex().items_center().justify_center().text_color(rgb(0x0b0b0b)).when(on, |d| d.child("✓"))))
+                .tooltip(super::frame::tip(name))
+                .on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.accent = c, w, cx)))
+        }).collect::<Vec<_>>();
+        let accent = ACCENTS.iter().find(|a| a.0 == look.accent).map_or(String::new(), |a| a.1.to_string());
+        let pick = |id: &'static str, on: bool, name: &'static str, f: fn(&mut Look), cx: &mut Context<Self>| named(id, on, name, None).on_click(cx.listener(move |m, _, w, cx| m.restyle(f, w, cx)));
+        let corners = CORNERS.iter().map(|x| named(("corner", x.2 as usize), look.corners == x.0, x.1, None).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.corners = x.0.into(), w, cx)))).collect::<Vec<_>>();
+        let density = DENSITIES.iter().map(|x| named(("density", x.3 as usize), look.density == x.0, if x.0 == "standard" { "標準（既定）" } else { x.1 }, None).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.density = x.0.into(), w, cx)))).collect::<Vec<_>>();
+        let scales = SCALES.iter().map(|&v| named(("scale", v as usize), look.scale == v, format!("{v}%{}", if v == 100 { "（既定）" } else { "" }), None).min_w(s(80.0)).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.scale = v, w, cx)))).collect::<Vec<_>>();
+        let fonts = FONTS.iter().map(|x| {
+            let (on, face) = (look.font == x.0, theme::installed(x.0));
+            let d = named(x.0, on, x.1, Some(if face.is_some() { "Cliotheca あア亜 Aa 123" } else { "未インストール" }.into())).w(s(232.0)).flex_none();
+            match face {
+                Some(f) => d.font(Font { family: f.into(), ..t.font.clone() }).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.font = x.0.into(), w, cx))),
+                None => d.cursor_default().border_color(rgba(0)).tab_stop(false),
+            }
+        }).collect::<Vec<_>>();
+        div()
+            .child(head("背景の色")).child(cards().children(tints))
+            .child(head("アクセントの色")).child(div().flex().flex_wrap().items_center().gap(s(4.0)).children(accents).child(div().pl(s(8.0)).text_color(rgb(t.dim)).child(accent)))
+            .child(self.head_help("ウィンドウの背景", "ground-help", &["単色は、ふつうの塗りつぶしです。", "グラデーションにすると、サイドバーが背景になじみます。"], cx)).child(cards()
+                .child(pick("solid", !look.gradient, "単色（既定）", |l| l.gradient = false, cx))
+                .child(pick("gradient", look.gradient, "グラデーション", |l| l.gradient = true, cx)))
+            .child(self.head_help("操作中のペイン", "mark-help", &["2 つに分けたとき、キーボードで操作している方のペインにつける印です。", "上辺の線は、ペインの上部に色の線を出します。枠は、ペイン全体を色の枠で囲みます。"], cx)).child(cards()
+                .child(pick("mark-top", !look.frame, "上辺の線（既定）", |l| l.frame = false, cx))
+                .child(pick("mark-frame", look.frame, "枠", |l| l.frame = true, cx)))
+            .child(head("角の丸み")).child(cards().children(corners))
+            .child(self.head_help("フォント", "font-help", &["「未インストール」のフォントは、Windows に入れてからアプリを起動し直すと選べます。"], cx)).child(cards().children(fonts))
+            .child(head("拡大率")).child(cards().children(scales))
+            .child(self.head_help("一覧の密度", "density-help", &["サイドバーとリストの行間です。コンパクトは詰めて多く表示し、ゆったりは広げます。"], cx)).child(cards().children(density))
+            .child(self.head_help("レイアウト", "layout-help", &["ペインのツールバーと下部バーの項目を、並べ替えたり外したりできます。"], cx))
+            .child(div().flex().flex_wrap().items_center().gap(s(8.0))
+                .child(plain("arrange", "レイアウトを編集…").when(self.open.is_none(), |d| d.opacity(0.35)).on_click(cx.listener(|m, _, _, cx| {
+                    if m.open.is_some() {
+                        m.leave_setup();
+                        m.arranging = true;
+                    }
+                    cx.notify();
+                }))))
+            .child(div().pt(s(10.0)).flex().flex_wrap().items_center().gap(s(8.0))
+                .child(plain("look-reset", "初期設定に戻す（レイアウトを除く）").on_click(cx.listener(|m, _, w, cx| m.restyle(|l| *l = Look::default(), w, cx)))))
+    }
+
+    pub(super) fn part_memory(&self, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let kinds = [(Seen::Size, "サムネイルサイズ"), (Seen::View, "表示方式（タイル／リスト）"), (Seen::Columns, "表示項目（リストの列）"), (Seen::Sort, "並び順"), (Seen::Filters, "表示するフィルタ")];
+        let ticks = kinds.iter().enumerate().map(|(i, &(k, name))| tick(("memory", i), name, self.set.remember.has(k)).on_click(cx.listener(move |m, _, _, cx| m.turn_memory(k, cx)))).collect::<Vec<_>>();
+        let dir = self.tabs.cur().p.folder.clone();
+        let now = self.open.as_ref().map(|_| {
+            // The same words on every line would say nothing.
+            let none = kinds.iter().all(|x| self.set.remember.has(x.0) && self.folders.view_from(&dir, x.0).is_none());
+            let first = none.then(|| div().px(s(8.0)).text_color(rgb(t.dim)).child("まだ何も変えていないので、初期状態で表示しています"));
+            let rows = kinds.iter().enumerate().filter(|_| !none).map(|(i, &(k, name))| {
+                let from = self.folders.view_from(&dir, k);
+                let (own, each) = (from == Some(dir.as_str()), self.set.remember.has(k));
+                let from = match from {
+                    _ if !each => "すべてのフォルダで共通".to_string(),
+                    _ if own => "このフォルダの設定".into(),
+                    Some(d) => format!("「{}」の設定を引き継いでいます", self.place_name(d)),
+                    None => "初期状態".into(),
+                };
+                div().min_h(s(30.0)).px(s(8.0)).flex().items_center().gap(s(8.0)).child(div().w(s(190.0)).flex_none().child(name)).child(div().flex_1().min_w_0().text_color(rgb(t.dim)).child(from))
+                    .when(own && each, |d| d.child(plain(("forget", i), if dir.is_empty() { "設定を消す" } else { "親の設定に戻す" }).on_click(cx.listener(move |m, _, _, cx| m.forget_view(k, cx)))))
+            });
+            div().flex().flex_col().gap(s(4.0)).child(div().px(s(8.0)).pt(s(4.0)).flex().gap(s(8.0)).child(div().flex_none().text_color(rgb(t.dim)).child("いま開いているフォルダ")).child(div().flex_1().min_w_0().text_color(rgb(t.strong)).child(self.place_text(&dir)))).children(first).children(rows)
+        });
+        div()
+            .child(self.head_help("フォルダごとに記憶する（チェックを外すと全フォルダ共通）", "memory-help", &[
+                "設定していないフォルダは、いちばん近い親フォルダの設定を使います。リストの列は、リストの見出しの右クリックでも選べます。",
+                "記憶は、フォルダを開いたときに使います。すでに開いているほかのペインやタブの表示は変わりません（同じフォルダを、左右で別の見せ方にできます）。",
+                "いつも初期状態に戻るもの: 選択中のフィルタ、検索の語、選択中のアセット、スクロール位置",
+                "フォルダに関係なく共通のもの: ペイン分割とブラウザタブ、サイドバーと詳細パネルの幅や並び、お気に入り、シェルフ、マイフィルタの定義",
+                "この PC のアプリのデータ（個人用）に保存します。プロジェクトを共有しても、ほかの人の表示には影響しません。",
+            ], cx))
+            .children(ticks)
+            .children(now)
+    }
+
+    fn page_keys(&self, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let x = self.setup.as_ref().unwrap();
+        let key = |k: &str| div().flex_none().h(s(22.0)).px(s(8.0)).flex().items_center().rounded(s(t.r_button)).bg(rgb(t.key)).border_1().border_color(rgb(t.pill_edge)).text_size(s(t.size_list)).text_color(rgb(t.item)).child(k.to_string());
+        let row = |name: &'static str| div().min_h(s(34.0)).px(s(8.0)).flex().items_center().gap(s(6.0)).child(div().flex_1().min_w_0().child(name));
+        let mut out = div()
+            .child(div().flex().child(plain("keys-reset", "すべて初期設定に戻す").on_click(cx.listener(|m, _, _, cx| {
+                m.set.keys.reset();
+                m.set_key("", "", cx);
+            }))).child(self.help("keys-help", "ショートカットの変え方", &["「変更」を押してから、使いたいキーを押してください（Esc でやめる）。", "文字だけのキーは、文字を入力しているあいだは働きません。"], cx)));
+        for (title, list) in GROUPS {
+            out = out.child(head(title));
+            for c in list {
+                let id = c.id;
+                let waits = x.record.as_ref().is_some_and(|r| r.0 == id);
+                let now = self.set.keys.of(id);
+                let shown = if waits { div().flex_none().text_color(rgb(t.warn)).child("キーを押してください… Esc でやめる") } else if now.is_empty() { div().flex_none().text_color(rgb(t.dim)).child("なし") } else { key(now) };
+                out = out.child(row(c.name).child(shown)
+                    .child(way(button(("key", hash(id)), "変更")).on_click(cx.listener(move |m, _, w, cx| m.record(id, w, cx))))
+                    .child(way(button(("no-key", hash(id)), "外す")).when(now.is_empty(), |d| d.opacity(0.35)).on_click(cx.listener(move |m, _, _, cx| m.set_key(id, "", cx))))
+                    .child(way(icon_button(("first-key", hash(id)), "undo", format!("初期設定（{}）に戻す", if c.key.is_empty() { "なし" } else { c.key }), false).border_1().border_color(rgba(0))).when(!self.set.keys.changed(id), |d| d.opacity(0.35)).on_click(cx.listener(move |m, _, _, cx| m.first_key(id, cx)))));
+                let Some((_, k, by)) = x.clash.as_ref().filter(|x| x.0 == id) else { continue };
+                let box_ = div().mx(s(8.0)).p(s(8.0)).flex().flex_wrap().items_center().gap(s(8.0)).rounded(s(t.r_button)).border_1().border_color(rgb(t.warn)).bg(rgb(t.field));
+                let stop = way(button("clash-stop", "やめる")).on_click(cx.listener(|m, _, _, cx| {
+                    m.setup.as_mut().unwrap().clash = None;
+                    cx.notify();
+                }));
+                let k = k.clone();
+                out = out.child(match by.and_then(command) {
+                    Some(o) => box_.child(div().flex_1().min_w(s(200.0)).child(format!("{k} は「{}」で使っています。", o.name)))
+                        .child(way(button("clash-take", format!("こちらに割り当てる（「{}」はキーなしに）", o.name))).max_w(s(420.0)).on_click(cx.listener(move |m, _, _, cx| m.set_key(id, &k, cx)))).child(stop),
+                    None => box_.child(div().flex_1().min_w(s(200.0)).child(format!("{k} は、基本の操作か Windows が使うキーなので割り当てられません。ほかのキーを選んでください。"))).child(stop),
+                });
+            }
+        }
+        out = out.child(head("いつも同じキー（変更できません）"));
+        for (name, keys) in FIXED {
+            out = out.child(row(name).children(keys.split(' ').map(key).collect::<Vec<_>>()));
+        }
+        out.text_color(rgb(t.item))
+    }
+
+    fn first_key(&mut self, id: &'static str, cx: &mut Context<Self>) {
+        let Some(c) = command(id) else { return };
+        match self.set.keys.check(id, c.key) {
+            Err(Refused::Used(by)) if !c.key.is_empty() => {
+                self.setup.as_mut().unwrap().clash = Some((id, c.key.into(), Some(by)));
+                cx.notify();
+            }
+            _ => self.set_key(id, c.key, cx),
+        }
+    }
+
+    // ---- lists that are put in order ----
+
+    /// A line with something to take hold of, a box to tick and a name.
+    #[allow(clippy::too_many_arguments)]
+    fn order_row(&self, list: Order, id: &'static str, i: usize, n: usize, name: &'static str, on: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+        let t = th();
+        let x = self.setup.as_ref().unwrap();
+        let held = x.row.as_ref().filter(|r| r.list == list && self.drag == Some(Drag::SetRow));
+        let to = held.and_then(|r| r.to);
+        let mark = || div().absolute().left_0().right_0().h(px(2.0)).bg(rgb(t.accent));
+        let grip = div().flex_none().w(s(12.0)).flex().flex_col().gap(s(3.0)).children((0..3).map(|_| div().w_full().h(px(1.0)).bg(rgb(t.dim))));
+        let places = x.places.clone();
+        // Known by its name and not by its place, so that the keyboard stays with it.
+        way(div().id((if list == Order::Columns { "column" } else { "section" }, hash(id))).relative().h(s(32.0)).flex_none().px(s(8.0)).flex().items_center().gap(s(8.0)).rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer())
+            .hover(|x| x.bg(rgb(t.band)))
+            .when(held.is_some_and(|r| r.id == id), |d| d.bg(rgb(t.selected)))
+            .child(canvas(move |b, _, _| places.borrow_mut().push((list, b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
+            .child(grip).child(tick_box(on)).child(text(name).flex_1().min_w_0())
+            .when(to == Some(i), |d| d.child(mark().top(px(-2.0))))
+            .when(to == Some(n) && i + 1 == n, |d| d.child(mark().bottom(px(-2.0))))
+            .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| {
+                if let Some(x) = &mut m.setup {
+                    x.row = Some(RowDrag { list, id, from: e.position, moved: false, to: None });
+                }
+            }))
+            .on_click(cx.listener(move |m, e: &ClickEvent, _, cx| {
+                // Not when it was dragged.
+                if matches!(e, ClickEvent::Mouse(_)) && m.setup.as_ref().is_some_and(|x| x.row.as_ref().is_some_and(|r| r.moved)) {
+                    return;
+                }
+                match (list, Section::ALL.into_iter().find(|x| x.key() == id)) {
+                    (Order::Columns, _) => m.change_list(id, 0, cx),
+                    (_, Some(x)) => m.toggle_section(x, cx),
+                    _ => {}
+                }
+            }))
+            .on_key_down(cx.listener(move |m, e: &KeyDownEvent, _, cx| {
+                let by = match e.keystroke.key.as_str() {
+                    "up" => -1,
+                    "down" => 1,
+                    _ => return,
+                };
+                if e.keystroke.modifiers.alt {
+                    cx.stop_propagation();
+                    if let Some(to) = i.checked_add_signed(by).filter(|to| *to < n) {
+                        m.put_row(list, id, if by > 0 { to + 1 } else { to }, cx);
+                    }
+                }
+            }))
+    }
+
+    /// Before the one that is at place `to` now, or last.
+    pub(super) fn put_row(&mut self, list: Order, id: &str, to: usize, cx: &mut Context<Self>) {
+        if list == Order::Columns {
+            return self.order_list(id, to, cx);
+        }
+        let mut v = self.sections();
+        let Some(i) = v.iter().position(|o| o.key() == id) else { return };
+        if clio_catalog::shift(&mut v, i, to).is_some() {
+            self.layout.order = v.iter().map(|x| x.key().to_string()).collect();
+            self.build_side();
+            cx.notify();
+        }
+    }
+
+    /// The mouse moves with such a line pressed. Whether it is about that.
+    pub(super) fn move_row(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        let own = self.drag == Some(Drag::SetRow);
+        if !own && self.drag.is_some() {
+            return false;
+        }
+        let Some(x) = self.setup.as_mut().filter(|x| x.front) else { return false };
+        let places: Vec<_> = x.row.iter().flat_map(|r| x.places.borrow().iter().filter(|p| p.0 == r.list).map(|p| p.1).collect::<Vec<_>>()).collect();
+        let Some(r) = x.row.as_mut().filter(|r| own || !r.moved) else { return false };
+        if !own && (at.y - r.from.y).abs() < px(5.0) {
+            return true;
+        }
+        let to = places.iter().position(|b| at.y < b.center().y).unwrap_or(places.len());
+        let here = places.iter().position(|b| b.contains(&point(b.center().x, r.from.y)));
+        let to = Some(to).filter(|to| here.is_none_or(|h| *to != h && *to != h + 1));
+        if !r.moved || r.to != to {
+            (r.moved, r.to) = (true, to);
+            cx.notify();
+        }
+        self.drag = Some(Drag::SetRow);
+        true
+    }
+
+    pub(super) fn drop_row(&mut self, cx: &mut Context<Self>) {
+        if let Some((list, id, Some(to))) = self.setup.as_mut().and_then(|x| x.row.as_mut()).map(|r| (r.list, r.id, r.to.take())) {
+            self.put_row(list, id, to, cx);
+        }
+        cx.notify();
+    }
+
+    /// Lets go of it without moving it. `forget`: the click that ends the press is over too.
+    pub(super) fn free_row(&mut self, forget: bool) -> bool {
+        let Some(x) = &mut self.setup else { return false };
+        if forget {
+            return x.row.take().is_some();
+        }
+        if let Some(r) = &mut x.row {
+            r.to = None;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(super) fn row_places(&self, list: Order) -> Vec<Bounds<Pixels>> {
+        self.setup.as_ref().unwrap().places.borrow().iter().filter(|p| p.0 == list).map(|p| p.1).collect()
+    }
+
+    /// Reads everything of the user's again, from where it lies now.
+    pub(super) fn reload_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.open.take().map(|o| o.project.root);
+        self.homeless = clio_catalog::data_roots().err().map(|e| format!("{e:#}"));
+        self.error = None;
+        if self.homeless.is_some() {
+            return cx.notify();
+        }
+        let ((set, a), (menu, b)) = (Settings::load(), crate::menu::Menu::load());
+        (self.set, self.menu_set) = (set, menu);
+        let (mine, c) = clio_catalog::config_dir().map_or_else(|e| (Store::default(), Some(format!("{e:#}"))), |d| Store::load(&d));
+        self.mine = mine;
+        self.recent = Recent::load();
+        self.layout = Layout { window: self.layout.window, ..Layout::load() };
+        self.saved_layout = self.layout.clone();
+        self.look_changed(window, cx);
+        self.name_keys(cx);
+        if let Some(r) = root.or_else(|| self.recent.roots.first().cloned()) {
+            self.open_project(r, window, cx);
+        }
+        self.boot = a.or(b).or(c);
+        self.error = self.boot.clone();
+        cx.notify();
+    }
+}
+
+/// A number for an id made of text and more.
+fn hash(id: &str) -> usize {
+    id.bytes().fold(7, |h: usize, b| h.wrapping_mul(131) ^ b as usize)
+}

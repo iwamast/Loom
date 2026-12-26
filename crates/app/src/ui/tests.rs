@@ -1,0 +1,1793 @@
+//! The whole window with keys and mouse, on projects made for the test. No real window, mouse or clipboard is involved.
+use super::dialog::{Dialog, Link};
+use super::sidebar::SideRow;
+use super::*;
+use clio_files::Choice;
+use core::prelude::v1::test;
+use std::fs;
+use std::path::Path;
+use std::time::Instant;
+
+const PREFIX: &str = "clio-ui-test-";
+
+struct Ui<'a> {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    main: Entity<Main>,
+    cx: &'a mut VisualTestContext,
+}
+
+/// Only what the tests themselves threw away leaves the bin.
+impl Drop for Ui<'_> {
+    fn drop(&mut self) {
+        let mine: Vec<u8> = self.dir.path().file_name().unwrap().to_str().unwrap().encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let drive = self.dir.path().ancestors().last().unwrap().join("$Recycle.Bin");
+        for bin in fs::read_dir(drive).into_iter().flatten().flatten() {
+            for e in fs::read_dir(bin.path()).into_iter().flatten().flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with("$I") && fs::read(e.path()).is_ok_and(|b| b.windows(mine.len()).any(|w| w == mine)) {
+                    let r = e.path().with_file_name(n.replacen("$I", "$R", 1));
+                    let _ = if r.is_dir() { fs::remove_dir_all(&r) } else { fs::remove_file(&r) };
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
+    }
+}
+
+fn put(p: &Path, s: &str) {
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    fs::write(p, s).unwrap();
+}
+
+fn ui<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> Ui<'a> {
+    static DATA: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| {
+        let d = tempfile::Builder::new().prefix("clio-ui-data-").tempdir().unwrap();
+        unsafe { std::env::set_var("CLIOTHECA_DATA_DIR", d.path()) };
+        d
+    });
+    cx.executor().allow_parking();
+    let dir = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
+    let root = PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\")).join("Proj");
+    for (i, f) in files.iter().enumerate() {
+        put(&root.join(f), &format!("{i}"));
+    }
+    let at = root.clone();
+    let (main, cx) = cx.add_window_view(move |w, cx| Main::new(Some(at), Layout::default(), Default::default(), w, cx));
+    cx.update(|w, _| w.activate_window());
+    let mut u = Ui { dir, root, main, cx };
+    u.until("loaded", |m| m.loaded && m.indexed);
+    u.main.update(u.cx, |m, cx| {
+        // For every folder that nothing else is said about.
+        m.folders.edit(|f| f.set_view(None, clio_catalog::View { view: Some(ViewMode::List), ..Default::default() })).unwrap();
+        m.tabs.cur_mut().p.view = ViewMode::List;
+        cx.notify();
+    });
+    u.settle();
+    u
+}
+
+impl Ui<'_> {
+    fn settle(&mut self) {
+        self.cx.executor().advance_clock(Duration::from_millis(60));
+        self.cx.run_until_parked();
+    }
+    /// Waits for real threads: the engine and the file operations.
+    fn until(&mut self, what: &str, f: impl Fn(&Main) -> bool) {
+        let t = Instant::now();
+        while !self.main.read_with(self.cx, |m, _| f(m)) {
+            assert!(t.elapsed() < Duration::from_secs(15), "waiting for {what}: {:?} {:?}", self.main.read_with(self.cx, |m, _| m.items()), self.main.read_with(self.cx, |m, _| m.error.clone()));
+            std::thread::sleep(Duration::from_millis(10));
+            self.settle();
+        }
+        self.settle();
+        eprintln!("{what}: {} ms", t.elapsed().as_millis());
+    }
+    fn listed(&mut self, want: &[&str]) {
+        let w: Vec<String> = want.iter().map(|s| s.to_string()).collect();
+        self.until(&format!("{want:?}"), |m| !m.busy() && m.items() == w);
+    }
+    fn keys(&mut self, k: &str) {
+        self.cx.simulate_keystrokes(k);
+        self.settle();
+    }
+    /// Also lets go of the key, which is when a focused button reacts.
+    fn press(&mut self, k: &'static str) {
+        self.keys(k);
+        self.cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse(k).unwrap() });
+        self.settle();
+    }
+    fn select(&mut self, rels: &[&str]) {
+        self.main.update(self.cx, |m, cx| {
+            let v = m.tabs.cur_mut();
+            v.selected = rels.iter().map(|r| r.to_string()).collect();
+            v.anchor = rels.first().map(|r| r.to_string());
+            cx.notify();
+        });
+        self.settle();
+    }
+    fn go(&mut self, rel: &str) {
+        self.main.update(self.cx, |m, cx| m.go(rel.into(), cx));
+        self.settle();
+    }
+    /// Middle of a row of pane `p`, in list view.
+    fn row(&mut self, p: usize, rel: &str) -> Point<Pixels> {
+        self.main.read_with(self.cx, |m, _| {
+            let i = m.tabs.pane(p).items.iter().position(|r| r == rel).unwrap();
+            m.pane_at[p].get().origin + point(px(60.0), px(32.0 + 13.0 + i as f32 * 26.0))
+        })
+    }
+    fn drag(&mut self, from: Point<Pixels>, to: Point<Pixels>, mods: Modifiers) {
+        self.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        for p in [from + point(px(3.0), px(6.0)), to - point(px(1.0), px(0.0)), to] {
+            self.cx.simulate_mouse_move(p, MouseButton::Left, mods);
+            self.settle();
+        }
+    }
+    fn drop(&mut self, at: Point<Pixels>) {
+        self.cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
+        self.settle();
+    }
+    fn right_click(&mut self, at: Point<Pixels>) -> Vec<String> {
+        self.cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        self.cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        self.settle();
+        self.main.read_with(self.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).collect())
+    }
+    fn answer(&mut self, c: Choice) {
+        self.until("question", |m| matches!(m.dialogs.front(), Some(Dialog::Clash { .. })));
+        self.main.update_in(self.cx, |m, w, cx| m.answer(c, w, cx));
+        self.settle();
+    }
+    fn tags(&mut self, rel: &str) -> Vec<String> {
+        self.main.read_with(self.cx, |m, _| m.marks.tags(rel).map(str::to_string).collect())
+    }
+    fn tag(&mut self, rel: &str, tag: &str) {
+        self.main.update(self.cx, |m, _| {
+            let e = m.entries[rel].clone();
+            m.marks.add_tag(&[e], tag).unwrap();
+        });
+    }
+}
+
+impl Main {
+    fn items(&self) -> Vec<String> {
+        self.tabs.cur().items.clone()
+    }
+}
+
+#[gpui::test]
+fn renaming_in_place(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.b.png", "c.txt"]);
+    u.tag("a.b.png", "x");
+    u.select(&["a.b.png"]);
+    u.keys("f2");
+    // Only the part before the extension is selected.
+    u.cx.simulate_input("岩");
+    u.keys("enter");
+    u.listed(&["c.txt", "岩.png"]);
+    assert_eq!(u.tags("岩.png"), ["x"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.selection()), ["岩.png"]);
+    // A name that cannot be used keeps the box open; Escape leaves all as it was.
+    u.keys("f2");
+    u.cx.simulate_input("a?");
+    u.keys("enter");
+    assert!(u.main.read_with(u.cx, |m, _| m.files.renaming.is_some() && m.error.is_some()));
+    u.keys("escape");
+    assert!(u.main.read_with(u.cx, |m, _| m.files.renaming.is_none() && !m.busy()));
+    u.keys("ctrl-z");
+    u.listed(&["a.b.png", "c.txt"]);
+    assert_eq!(u.tags("a.b.png"), ["x"]);
+    u.keys("ctrl-y");
+    u.listed(&["c.txt", "岩.png"]);
+}
+
+#[gpui::test]
+fn copy_cut_paste_and_questions(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.txt", "b.txt", "D/a.txt"]);
+    u.tag("a.txt", "x");
+    u.select(&["a.txt"]);
+    u.keys("ctrl-c");
+    u.go("D");
+    u.keys("ctrl-v");
+    u.answer(Choice::KeepBoth);
+    u.listed(&["D/a (2).txt", "D/a.txt"]);
+    assert!(u.tags("D/a (2).txt").is_empty()); // copies start without tags
+    u.keys("ctrl-z");
+    u.listed(&["D/a.txt"]);
+    // Cut, and replace what is there; everything comes back with its tags.
+    u.go("");
+    u.tag("D/a.txt", "old");
+    u.select(&["a.txt", "b.txt"]);
+    u.keys("ctrl-x");
+    assert!(u.main.read_with(u.cx, |m, _| m.is_cut("a.txt")));
+    u.go("D");
+    u.keys("ctrl-v");
+    u.answer(Choice::Replace);
+    u.listed(&["D/a.txt", "D/b.txt"]);
+    assert_eq!(fs::read_to_string(u.root.join("D/a.txt")).unwrap(), "0");
+    assert!(!files::can_paste() && !u.root.join("a.txt").exists());
+    u.keys("ctrl-z");
+    u.listed(&["D/a.txt"]);
+    assert_eq!(fs::read_to_string(u.root.join("D/a.txt")).unwrap(), "2");
+    assert_eq!((u.tags("a.txt"), u.tags("D/a.txt")), (vec!["x".into()], vec!["old".into()]));
+    // Cancelling the question leaves everything alone.
+    u.go("");
+    u.select(&["a.txt"]);
+    u.keys("ctrl-c");
+    u.go("D");
+    u.keys("ctrl-v");
+    u.until("question", |m| !m.dialogs.is_empty());
+    u.keys("escape");
+    u.listed(&["D/a.txt"]);
+}
+
+#[gpui::test]
+fn new_folder_delete_and_undo(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.txt", "b.txt"]);
+    u.tag("a.txt", "x");
+    u.keys("ctrl-shift-n");
+    u.until("box", |m| m.files.renaming.is_some());
+    u.cx.simulate_input("素材");
+    u.keys("enter");
+    u.listed(&["素材", "a.txt", "b.txt"]);
+    u.select(&["a.txt", "b.txt"]);
+    u.keys("delete");
+    u.listed(&["素材"]);
+    u.keys("ctrl-z");
+    u.listed(&["素材", "a.txt", "b.txt"]);
+    assert_eq!(u.tags("a.txt"), ["x"]);
+    // The folder gets its first name back, then goes away.
+    u.keys("ctrl-z");
+    u.listed(&["新しいフォルダー", "a.txt", "b.txt"]);
+    u.keys("ctrl-z");
+    u.listed(&["a.txt", "b.txt"]);
+    u.keys("ctrl-z");
+    assert!(u.main.read_with(u.cx, |m, _| m.note.as_ref().unwrap().contains("ありません")));
+}
+
+#[gpui::test]
+fn dragging(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/x.txt", "E/y.txt", "a.txt", "b.txt"]);
+    let (a, d) = (u.row(0, "a.txt"), u.row(0, "D"));
+    u.drag(a, d, Modifiers::default());
+    let aim = |m: &Main| m.aim().map(|a| (a.to, a.copy, a.no.is_some()));
+    assert_eq!(u.main.read_with(u.cx, |m, _| aim(m)), Some(("D".into(), false, false)));
+    u.drop(d);
+    u.listed(&["D", "E", "b.txt"]);
+    assert!(u.root.join("D/a.txt").exists());
+    // Ctrl copies.
+    let (b, e) = (u.row(0, "b.txt"), u.row(0, "E"));
+    u.drag(b, e, Modifiers::control());
+    assert_eq!(u.main.read_with(u.cx, |m, _| aim(m)), Some(("E".into(), true, false)));
+    u.drop(e);
+    u.until("copied", |m| !m.busy());
+    assert!(u.root.join("E/b.txt").exists() && u.root.join("b.txt").exists());
+    // A folder does not go into itself, and Escape lets go of everything.
+    let blank = u.main.read_with(u.cx, |m, _| m.pane_at[0].get().center() + point(px(0.0), px(120.0)));
+    let from = u.row(0, "D");
+    u.drag(from, blank, Modifiers::default());
+    assert_eq!(u.main.read_with(u.cx, |m, _| aim(m)), Some(("".into(), false, true)));
+    u.keys("escape");
+    assert!(u.main.read_with(u.cx, |m, _| m.carry.is_none()));
+    u.drop(blank);
+    // Outside the window nothing happens here.
+    let from = u.row(0, "b.txt");
+    u.drag(from, point(px(-50.0), px(200.0)), Modifiers::default());
+    assert!(u.main.read_with(u.cx, |m, _| m.carry.is_none() && !m.busy()));
+    u.drop(point(px(-50.0), px(200.0)));
+    // From one pane to the other.
+    u.main.update(u.cx, |m, cx| {
+        m.split(false, cx);
+        m.go("D".into(), cx);
+    });
+    u.settle();
+    let (from, to) = (u.row(0, "b.txt"), u.main.read_with(u.cx, |m, _| m.pane_at[1].get().center()));
+    u.drag(from, to, Modifiers::default());
+    assert_eq!(u.main.read_with(u.cx, |m, _| aim(m)), Some(("D".into(), false, false)));
+    u.drop(to);
+    u.until("moved", |m| !m.busy() && m.tabs.pane(1).items.iter().any(|i| i == "D/b.txt") && m.tabs.pane(0).items.len() == 2);
+}
+
+#[gpui::test]
+fn files_from_other_programs(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/x.txt"]);
+    let away = u.dir.path().join("away/石.txt");
+    put(&away, "s");
+    let at = u.row(0, "D");
+    let paths = ExternalPaths([away.clone()].into_iter().collect());
+    u.cx.simulate_event(FileDropEvent::Entered { position: at, paths: paths.clone() });
+    u.settle();
+    u.cx.simulate_event(FileDropEvent::Pending { position: at });
+    u.settle();
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.aim().map(|a| a.to)), Some("D".into()));
+    u.cx.simulate_event(FileDropEvent::Exited);
+    u.settle();
+    assert!(u.main.read_with(u.cx, |m, _| m.carry.is_none()));
+    u.cx.simulate_event(FileDropEvent::Entered { position: at, paths });
+    u.settle();
+    u.cx.simulate_event(FileDropEvent::Pending { position: at });
+    u.settle();
+    u.cx.simulate_event(FileDropEvent::Submit { position: at });
+    u.until("moved in", |m| !m.busy() && m.entries.contains_key("D/石.txt"));
+    assert!(!away.exists());
+    u.keys("ctrl-z");
+    u.until("moved back", |m| !m.busy() && !m.entries.contains_key("D/石.txt"));
+    assert!(away.exists());
+}
+
+#[gpui::test]
+fn context_menus(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/x.txt", "a.txt", "b.zip"]);
+    let has = |v: &[String], i: &str| v.iter().any(|x| x == i);
+    let at = u.row(0, "a.txt");
+    let v = u.right_click(at);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.selection()), ["a.txt"]);
+    assert!(has(&v, "rename") && has(&v, "tool:bru") && !has(&v, "unpack") && !has(&v, "open-tab") && v.last().unwrap() == "edit", "{v:?}");
+    u.keys("escape");
+    let at = u.row(0, "b.zip");
+    assert!(has(&u.right_click(at), "unpack-here"));
+    let at = u.row(0, "D");
+    let v = u.right_click(at);
+    assert!(has(&v, "open-tab") && has(&v, "paste") && !has(&v, "unpack"));
+    // The empty area, with the keyboard.
+    u.keys("escape escape shift-f10");
+    let v: Vec<String> = u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).collect());
+    assert_eq!(v.first().unwrap(), "new-folder");
+    u.keys("enter");
+    u.until("box", |m| m.files.renaming.is_some());
+    u.keys("escape");
+    u.listed(&["D", "新しいフォルダー", "a.txt", "b.zip"]);
+    // Zip and unpack from the menu.
+    u.select(&["D"]);
+    u.keys("menu");
+    let n = u.main.read_with(u.cx, |m, _| m.context_ids().iter().filter(|r| r.0 != "-" && r.1).position(|r| r.0 == "zip").unwrap());
+    u.keys(&"down ".repeat(n).trim_end().to_string());
+    u.keys("enter");
+    u.listed(&["D", "新しいフォルダー", "a.txt", "b.zip", "D.zip"]);
+    // The project's own folder cannot be renamed or deleted, and an emptied menu can still be edited.
+    u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Tree, vec![String::new()], Point::default(), w, cx));
+    let v = u.main.read_with(u.cx, |m, _| m.context_ids());
+    assert!(!v.iter().any(|r| r.0 == "delete" || r.0 == "rename" || r.0 == "cut") && v.iter().any(|r| r.0 == "new-folder" || r.0 == "open"));
+    u.keys("escape");
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.menu_set.items.clear();
+        m.open_context(context::On::Items, vec!["a.txt".into()], Point::default(), w, cx);
+    });
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.context_ids()), [("edit".to_string(), true)]);
+    u.keys("down enter");
+    assert!(u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Menu { blank: false }))));
+}
+
+#[gpui::test]
+fn closing_while_busy_asks(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.txt", "D/a.txt"]);
+    u.select(&["a.txt"]);
+    u.keys("ctrl-c");
+    u.main.update(u.cx, |m, cx| m.paste("D", cx));
+    u.until("question", |m| !m.dialogs.is_empty());
+    let ok = u.main.update_in(u.cx, |m, w, cx| m.may_close(w, cx));
+    assert!(!ok && u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Quit))));
+    u.keys("escape");
+    u.answer(Choice::Skip);
+    u.until("done", |m| !m.busy());
+    assert!(u.main.update_in(u.cx, |m, w, cx| m.may_close(w, cx)));
+    assert_eq!(fs::read_to_string(u.root.join("D/a.txt")).unwrap(), "1");
+}
+
+impl Ui<'_> {
+    fn text(&mut self) -> String {
+        self.main.read_with(self.cx, |m, cx| m.search.read(cx).text().to_string())
+    }
+    fn is_open(&mut self) -> bool {
+        self.main.read_with(self.cx, |m, _| m.finder.open)
+    }
+    fn side(&mut self, row: SideRow) -> Point<Pixels> {
+        self.main.read_with(self.cx, |m, _| m.side_list.bounds_for_item(m.side.iter().position(|r| *r == row).unwrap()).unwrap().center())
+    }
+    fn click(&mut self, at: Point<Pixels>, count: usize) {
+        for n in 1..=count {
+            self.cx.simulate_event(MouseDownEvent { position: at, button: MouseButton::Left, click_count: n, modifiers: Modifiers::default(), first_mouse: false });
+            self.cx.simulate_event(MouseUpEvent { position: at, button: MouseButton::Left, click_count: n, modifiers: Modifiers::default() });
+        }
+        self.settle();
+    }
+    fn favorites(&mut self) -> Vec<String> {
+        self.main.read_with(self.cx, |m, _| m.marks.favorites().iter().map(|f| f.label().to_string()).collect())
+    }
+}
+
+#[gpui::test]
+fn searching_in_three_places(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/E/rock_1.png", "D/rock_2.fbx", "D/tree.hda", "rock_3.txt"]);
+    assert!(!u.is_open());
+    u.go("D");
+    u.keys("ctrl-f");
+    assert!(u.is_open());
+    u.cx.simulate_input("rock");
+    u.listed(&["D/rock_2.fbx"]);
+    u.keys("ctrl-shift-f");
+    u.listed(&["D/E/rock_1.png", "D/rock_2.fbx"]);
+    u.keys("ctrl-k");
+    assert_eq!(u.text(), "rock");
+    u.listed(&["D/E/rock_1.png", "D/rock_2.fbx", "rock_3.txt"]);
+    // The text was selected: typing replaces it. Escape empties it first, then leaves.
+    u.cx.simulate_input("tree");
+    u.listed(&["D/tree.hda"]);
+    u.keys("escape");
+    assert!(u.text().is_empty() && u.is_open());
+    u.keys("escape");
+    assert!(!u.is_open());
+    // From other boxes and from an open menu.
+    u.select(&["D/rock_2.fbx"]);
+    u.keys("t ctrl-k");
+    assert!(u.is_open());
+    u.keys("escape shift-f10 ctrl-f");
+    assert!(u.is_open() && u.main.read_with(u.cx, |m, _| m.context.is_none() && m.tabs.cur().p.scope() == Scope::Folder));
+    // The other pane has its own place and text.
+    u.cx.simulate_input("rock");
+    u.keys("enter");
+    assert!(!u.is_open());
+    u.main.update(u.cx, |m, cx| m.split(false, cx));
+    u.settle();
+    u.keys("ctrl-k");
+    assert_eq!(u.text(), "");
+    u.main.update(u.cx, |m, cx| m.activate(0, cx));
+    u.settle();
+    assert_eq!((u.text().as_str(), u.main.read_with(u.cx, |m, _| m.tabs.cur().p.scope())), ("rock", Scope::Folder));
+}
+
+#[gpui::test]
+fn search_panel_with_keyboard_and_mouse(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/a.png", "D/b.fbx", "D/c.hda", "x.png"]);
+    u.keys("ctrl-shift-f tab");
+    let on_text = |u: &mut Ui| u.main.update_in(u.cx, |m, w, cx| m.search.read(cx).focus.is_focused(w));
+    assert!(u.is_open() && !on_text(&mut u));
+    // Down to the filters, open the first one, and choose meshes and then textures as well.
+    u.keys("down down enter");
+    u.listed(&["D/b.fbx"]);
+    u.keys("down space");
+    u.listed(&["D/a.png", "D/b.fbx", "x.png"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [1, 2, 1, 0, 0]);
+    // Back up on the button, Delete takes the filter off.
+    u.keys("up up delete");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().filter.count()), 0);
+    // Up again to the places; the whole way around leads back to the text.
+    u.keys("up left enter");
+    assert!(on_text(&mut u) && u.main.read_with(u.cx, |m, _| m.tabs.cur().p.scope()) == Scope::Folder);
+    u.keys("shift-tab");
+    assert!(!on_text(&mut u));
+    u.keys("tab");
+    assert!(on_text(&mut u));
+    // A click in the panel leaves the keyboard with the text.
+    u.cx.simulate_input("a.");
+    let b = u.main.read_with(u.cx, |m, _| m.search_at.get());
+    let below = point(b.center().x, b.bottom() + px(45.0 + 18.0));
+    u.click(below, 1);
+    assert!(on_text(&mut u) && u.is_open());
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().p.scope()), Scope::Below);
+    u.listed(&["D/a.png"]);
+    // One next to it closes it and keeps the text.
+    let away = u.main.read_with(u.cx, |m, _| m.pane_at[0].get().bottom_right() - point(px(20.0), px(20.0)));
+    u.click(away, 1);
+    assert!(!u.is_open() && !on_text(&mut u));
+    assert_eq!(u.text(), "a.");
+    u.click(b.center(), 1);
+    assert!(u.is_open() && on_text(&mut u));
+}
+
+#[gpui::test]
+fn favourites_with_mouse_and_keys(cx: &mut TestAppContext) {
+    let fav = |r: &str| SideRow::Favorite(r.into());
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt", "C/c.txt", "file.txt"]);
+    u.main.update(u.cx, |m, cx| m.toggle_favorite_of(&["A".into(), "B".into(), "C".into(), "file.txt".into()], cx));
+    u.select(&["file.txt"]);
+    let here = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.tabs.cur().p.folder.clone());
+    // One click selects, two open.
+    let at = u.side(fav("A"));
+    u.click(at, 1);
+    assert_eq!((here(&mut u).as_str(), u.main.read_with(u.cx, |m, _| m.side_at.clone())), ("", Some(fav("A"))));
+    // Alt+arrows sort them, and do not leave the folder.
+    u.keys("alt-down alt-down alt-up");
+    assert_eq!(u.favorites(), ["B", "A", "C", "file.txt"]);
+    u.keys("f2");
+    u.cx.simulate_input("入口");
+    u.keys("enter");
+    assert_eq!(u.favorites(), ["B", "入口", "C", "file.txt"]);
+    // Delete takes it out of the list and leaves files alone, also the one selected in the pane.
+    u.keys("delete delete");
+    assert_eq!(u.favorites(), ["B", "file.txt"]);
+    assert!(u.root.join("A/a.txt").exists() && u.root.join("C/c.txt").exists() && u.root.join("file.txt").exists());
+    u.keys("delete delete delete");
+    assert!(u.favorites().is_empty() && u.main.read_with(u.cx, |m, _| !m.busy()) && u.root.join("file.txt").exists());
+    // Dragged: before the first one, then behind the last.
+    u.main.update(u.cx, |m, cx| m.toggle_favorite_of(&["A".into(), "B".into(), "C".into()], cx));
+    u.settle();
+    let (a, b, c) = (u.side(fav("A")), u.side(fav("B")), u.side(fav("C")));
+    u.drag(c, a - point(px(0.0), px(6.0)), Modifiers::default());
+    u.drop(a - point(px(0.0), px(6.0)));
+    assert_eq!(u.favorites(), ["C", "A", "B"]);
+    u.drag(b, c + point(px(0.0), px(60.0)), Modifiers::default());
+    u.drop(c + point(px(0.0), px(60.0)));
+    assert_eq!(u.favorites(), ["C", "B", "A"]);
+    let at = u.side(fav("B"));
+    u.click(at, 2);
+    assert_eq!(here(&mut u), "B");
+    // Enter does the same.
+    u.click(at, 1);
+    u.keys("up enter");
+    assert_eq!(here(&mut u), "C");
+    // One whose folder is gone stays, asks, and can be pointed elsewhere.
+    fs::rename(u.root.join("B"), u.dir.path().join("B")).unwrap();
+    u.until("gone", |m| !m.entries.contains_key("B"));
+    assert_eq!(u.favorites(), ["C", "B", "A"]);
+    let at = u.side(fav("B"));
+    u.click(at, 2);
+    assert!(u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Lost { path, .. }) if path == "B")));
+    u.keys("escape");
+    let (inside, outside) = (u.root.join("file.txt"), u.dir.path().join("B"));
+    u.main.update(u.cx, |m, cx| m.repoint(Link::Favorite, "B", &outside, cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.error.is_some()));
+    u.main.update(u.cx, |m, cx| m.repoint(Link::Favorite, "B", &inside, cx));
+    u.settle();
+    assert_eq!(u.favorites(), ["C", "file.txt", "A"]);
+}
+
+#[gpui::test]
+fn renaming_tags(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.txt", "b.txt", "c.txt"]);
+    for (f, t) in [("a.txt", "rock"), ("b.txt", "rock"), ("b.txt", "岩"), ("c.txt", "岩")] {
+        u.tag(f, t);
+    }
+    u.main.update(u.cx, |m, cx| m.marked(Ok(true), cx));
+    u.settle();
+    let at = u.side(SideRow::Tag("rock".into()));
+    u.click(at, 1);
+    u.listed(&["a.txt", "b.txt"]);
+    // The filter keeps up with the name.
+    u.keys("f2");
+    u.cx.simulate_input("stone");
+    u.keys("enter");
+    u.listed(&["a.txt", "b.txt"]);
+    assert_eq!(u.tags("a.txt"), ["stone"]);
+    u.keys("f2");
+    u.cx.simulate_input("x");
+    u.keys("escape");
+    assert_eq!(u.tags("a.txt"), ["stone"]);
+    // Merged from the menu.
+    let at = u.side(SideRow::Tag("stone".into()));
+    assert_eq!(u.right_click(at), ["tag-filter", "tag-name"]);
+    u.keys("up enter");
+    u.cx.simulate_input("岩");
+    u.keys("enter");
+    u.listed(&["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.marks.all_tags().len()), 1);
+    // In between a file operation: everything is undone in order.
+    u.select(&["c.txt"]);
+    u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
+    u.keys("delete");
+    u.listed(&["a.txt", "b.txt"]);
+    u.keys("ctrl-z");
+    u.listed(&["a.txt", "b.txt", "c.txt"]);
+    u.keys("ctrl-z");
+    assert_eq!((u.tags("a.txt"), u.tags("b.txt"), u.tags("c.txt")), (vec!["stone".into()], vec!["stone".into(), "岩".into()], vec!["岩".into()]));
+    u.keys("ctrl-z");
+    assert_eq!(u.tags("a.txt"), ["rock"]);
+    u.keys("ctrl-y ctrl-y");
+    assert_eq!((u.tags("a.txt"), u.tags("b.txt")), (vec!["岩".to_string()], vec!["岩".to_string()]));
+}
+
+#[gpui::test]
+fn paths_sorting_and_chips(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/x.png", "a.png", "b.fbx"]);
+    u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Path, vec![], point(px(400.0), px(120.0)), w, cx));
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.context_ids().len()), 3);
+    u.keys("down enter");
+    assert!(u.main.read_with(u.cx, |m, _| m.prefs.full_paths && m.context.is_none()));
+    // The heading of the list sorts by it, and the other way round when clicked again.
+    let head = u.main.read_with(u.cx, |m, _| m.pane_at[0].get().origin) + point(px(40.0), px(17.0));
+    u.click(head, 1);
+    u.listed(&["D", "b.fbx", "a.png"]);
+    u.click(head, 1);
+    u.listed(&["D", "a.png", "b.fbx"]);
+    // Counted where the filters look.
+    u.main.update(u.cx, |m, cx| {
+        m.tabs.cur_mut().p.set_scope(Scope::Folder);
+        m.tabs.cur_mut().filters_open = true;
+        m.refilter(cx);
+    });
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [1, 1, 0, 0, 0]);
+    put(&u.root.join("new.hda"), "h");
+    u.until("counted", |m| m.tabs.cur().kinds == [1, 1, 1, 0, 0]);
+    u.main.update(u.cx, |m, _| m.tabs.cur_mut().p.set_scope(Scope::Project));
+    u.go("D");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().kinds), [1, 2, 1, 0, 0]);
+}
+
+impl Ui<'_> {
+    fn on_shelf(&mut self) -> Vec<Vec<String>> {
+        self.main.read_with(self.cx, |m, _| m.shelves.tabs.iter().map(|t| t.items.iter().map(|i| i.label().to_string()).collect()).collect())
+    }
+    /// Middle of an item of the shelf.
+    fn shelved(&mut self, i: usize) -> Point<Pixels> {
+        // Head and tabs, then 66 wide with a gap of 4.
+        let left = self.main.read_with(self.cx, |m, _| m.shelf_left());
+        point(left + px(8.0 + 33.0 + 70.0 * i as f32), px(40.0 + 4.0 + 27.0 + 27.0))
+    }
+    fn note(&mut self) -> String {
+        self.main.read_with(self.cx, |m, _| m.note.clone().unwrap_or_default())
+    }
+    fn folder(&mut self) -> String {
+        self.main.read_with(self.cx, |m, _| m.tabs.cur().p.folder.clone())
+    }
+    fn menu(&mut self) -> Vec<(String, bool)> {
+        self.main.read_with(self.cx, |m, _| m.context_ids())
+    }
+    /// Chooses from the open menu with the keyboard.
+    fn pick(&mut self, id: &str) {
+        let v = self.menu();
+        let n = v.iter().filter(|r| r.0 != "-" && r.1).position(|r| r.0 == id).unwrap_or_else(|| panic!("no {id} in {v:?}"));
+        self.keys(&"down ".repeat(n + 1));
+        self.keys("enter");
+    }
+    fn menu_on(&mut self, on: context::On, rels: &[&str]) {
+        let v = rels.iter().map(|r| r.to_string()).collect();
+        self.main.update_in(self.cx, |m, w, cx| m.open_context(on, v, point(px(300.0), px(200.0)), w, cx));
+        self.settle();
+    }
+    fn dialog_is(&mut self, f: impl Fn(&Dialog) -> bool) -> bool {
+        self.main.read_with(self.cx, |m, _| m.dialogs.front().is_some_and(f))
+    }
+}
+
+fn plain() -> Modifiers {
+    Modifiers::default()
+}
+
+#[gpui::test]
+fn the_shelf(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt", "c.txt", "d.txt"]);
+    assert!(u.on_shelf().is_empty());
+    // From the menu, then dragged to its front.
+    u.menu_on(context::On::Items, &["A", "c.txt"]);
+    u.pick("shelf");
+    assert_eq!(u.on_shelf(), [["A", "c.txt"]]);
+    let (from, to) = (u.row(0, "d.txt"), u.shelved(0) - point(px(20.0), px(0.0)));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(u.on_shelf(), [["d.txt", "A", "c.txt"]]);
+    assert!(u.root.join("d.txt").exists() && u.main.read_with(u.cx, |m, _| !m.busy()));
+    // Sorted with the mouse and with keys; one click only selects.
+    let (from, to) = (u.shelved(0), u.shelved(2) + point(px(25.0), px(0.0)));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(u.on_shelf(), [["A", "c.txt", "d.txt"]]);
+    let at = u.shelved(0);
+    u.click(at, 1);
+    assert_eq!(u.folder(), "");
+    u.keys("alt-right right alt-left");
+    assert_eq!(u.on_shelf(), [["c.txt", "d.txt", "A"]]);
+    // A name of its own, which leaves the file alone.
+    u.keys("f2");
+    u.cx.simulate_input("メモ");
+    u.keys("enter");
+    assert_eq!(u.on_shelf(), [["c.txt", "メモ", "A"]]);
+    // Taken off, and put back where it was. The keyboard goes on from the shelf.
+    u.keys("delete");
+    assert_eq!(u.on_shelf(), [["c.txt", "A"]]);
+    assert!(u.root.join("d.txt").exists());
+    u.keys("ctrl-z");
+    assert_eq!(u.on_shelf(), [["c.txt", "メモ", "A"]]);
+    u.keys("ctrl-y ctrl-z");
+    assert_eq!(u.on_shelf(), [["c.txt", "メモ", "A"]]);
+    // It keeps up with files that are renamed and moved here.
+    u.select(&["A"]);
+    u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
+    u.keys("f2");
+    u.cx.simulate_input("Z");
+    u.keys("enter");
+    u.listed(&["B", "Z", "c.txt", "d.txt"]);
+    assert_eq!(u.on_shelf(), [["c.txt", "メモ", "Z"]]);
+    let at = u.shelved(2);
+    u.click(at, 2);
+    assert_eq!(u.folder(), "Z");
+    // A file is shown where it lies.
+    let at = u.shelved(0);
+    u.click(at, 2);
+    assert_eq!((u.folder().as_str(), u.main.read_with(u.cx, |m, _| m.selection())), ("", vec!["c.txt".to_string()]));
+    // Not onto folders: these are only short cuts.
+    let (from, to) = (u.shelved(0), u.row(0, "B"));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert!(u.note().contains("ショートカット") && u.root.join("c.txt").exists());
+    // Files onto a folder of the shelf do move.
+    let (from, to) = (u.row(0, "d.txt"), u.shelved(2));
+    u.drag(from, to, plain());
+    u.drop(to);
+    u.until("moved", |m| !m.busy() && m.entries.contains_key("Z/d.txt"));
+    assert_eq!(u.on_shelf(), [["c.txt", "メモ", "Z"]]);
+}
+
+#[gpui::test]
+fn tabs_of_the_shelf(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt"]);
+    u.menu_on(context::On::Items, &["A", "B"]);
+    u.pick("shelf");
+    u.menu_on(context::On::ShelfAdd, &[]);
+    u.pick("shelf-new");
+    u.cx.simulate_input("岩場");
+    u.keys("enter");
+    let names = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.shelves.tabs.iter().map(|t| t.name.clone()).collect::<Vec<_>>());
+    let n = names(&mut u);
+    assert_eq!((n.len(), n[1].as_str()), (2, "岩場"));
+    // An item from one tab to the other.
+    let ids = u.main.read_with(u.cx, |m, _| m.shelves.tabs.iter().map(|t| t.id).collect::<Vec<_>>());
+    let tab = |u: &mut Ui, i: usize| u.main.read_with(u.cx, |m, _| m.shelf_tab_at(i));
+    let at = tab(&mut u, 0);
+    u.click(at, 1);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.shelf_tab()), Some(ids[0]));
+    let (from, to) = (u.shelved(0), tab(&mut u, 1));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(u.on_shelf(), [["B"], ["A"]]);
+    // Tabs with the mouse and with keys.
+    let (from, to) = (tab(&mut u, 0), tab(&mut u, 1) + point(px(15.0), px(0.0)));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(u.on_shelf(), [["A"], ["B"]]);
+    u.keys("alt-left");
+    assert_eq!(u.on_shelf(), [["B"], ["A"]]);
+    // One with something on it asks first, and comes back with all of it.
+    u.keys("delete");
+    assert!(u.dialog_is(|d| matches!(d, Dialog::DropShelf { .. })));
+    u.keys("enter");
+    assert_eq!(u.on_shelf(), [["A"]]);
+    u.keys("ctrl-z");
+    assert_eq!(u.on_shelf(), [["B"], ["A"]]);
+    // Folded away it needs less room, and the keyboard finds it from the files and back.
+    let h = u.main.read_with(u.cx, |m, _| m.shelf_h());
+    u.click(point(px(30.0), px(58.0)), 1);
+    assert!(u.main.read_with(u.cx, |m, _| m.shelf_h()) < h);
+    u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
+    u.keys("shift-tab");
+    assert!(u.main.update_in(u.cx, |m, w, _| m.shelf.focus.is_focused(w)));
+    u.keys("shift-tab");
+    assert!(u.main.update_in(u.cx, |m, w, _| m.side_focus.is_focused(w)));
+    u.keys("tab tab");
+    assert!(u.main.update_in(u.cx, |m, w, _| m.focus.is_focused(w)));
+    // What is gone stays, and asks.
+    u.main.update(u.cx, |m, _| m.layout.shelf_open = true);
+    fs::rename(u.root.join("B"), u.dir.path().join("B")).unwrap();
+    u.until("gone", |m| !m.entries.contains_key("B"));
+    let at = u.main.read_with(u.cx, |m, _| m.shelves.tabs[0].id);
+    u.main.update_in(u.cx, |m, w, cx| m.open_shelved(at, "B".into(), w, cx));
+    assert!(u.dialog_is(|d| matches!(d, Dialog::Lost { link: Link::Shelf(_), .. })));
+}
+
+#[gpui::test]
+fn collections(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt", "c.txt", "d.txt"]);
+    u.menu_on(context::On::Items, &["c.txt", "A/a.txt", "A"]);
+    u.pick("collect");
+    u.pick("coll-with");
+    u.cx.simulate_input("石集め");
+    u.keys("enter");
+    let (id, name) = u.main.read_with(u.cx, |m, _| (m.colls.list[0].id, m.colls.list[0].name.clone()));
+    assert_eq!(name, "石集め");
+    let row = SideRow::Coll(id.to_string());
+    let at = u.side(row.clone());
+    u.click(at, 1);
+    u.listed(&["A/a.txt", "c.txt"]);
+    // Dragged into it, from a folder.
+    u.go("");
+    let (from, to) = (u.row(0, "d.txt"), u.side(row.clone()));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert!(u.root.join("d.txt").exists() && u.note().contains("1 件を追加"));
+    u.click(to, 1);
+    u.listed(&["A/a.txt", "c.txt", "d.txt"]);
+    // Delete takes out of the list only.
+    u.select(&["c.txt", "d.txt"]);
+    u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
+    let v = u.menu_of_selection();
+    assert_eq!(v[0].0, "uncollect");
+    u.keys("escape delete");
+    u.listed(&["A/a.txt"]);
+    assert!(u.root.join("c.txt").exists() && u.root.join("d.txt").exists());
+    u.keys("ctrl-z");
+    u.listed(&["A/a.txt", "c.txt", "d.txt"]);
+    u.keys("ctrl-y");
+    u.listed(&["A/a.txt"]);
+    u.keys("ctrl-z");
+    // The bin takes the file, and undoing that brings it back into the list too.
+    u.menu_on(context::On::Items, &["d.txt"]);
+    u.pick("delete");
+    u.until("binned", |m| !m.busy() && !m.entries.contains_key("d.txt"));
+    u.listed(&["A/a.txt", "c.txt"]);
+    u.keys("ctrl-z");
+    u.listed(&["A/a.txt", "c.txt", "d.txt"]);
+    // Nothing can be pasted or made here.
+    u.keys("ctrl-shift-n");
+    assert!(u.note().contains("コレクション") && u.main.read_with(u.cx, |m, _| !m.busy()));
+    // Renamed inside of it.
+    u.select(&["c.txt"]);
+    u.keys("f2");
+    u.cx.simulate_input("x");
+    u.keys("enter");
+    u.listed(&["A/a.txt", "d.txt", "x.txt"]);
+    u.until("counted", |m| m.counts.get(&id.to_string()) == Some(&(3, 0)));
+    // Moved by another program, it is found again; deleted, it is said to be missing.
+    fs::rename(u.root.join("x.txt"), u.root.join("B/x.txt")).unwrap();
+    u.listed(&["A/a.txt", "d.txt", "B/x.txt"]);
+    fs::rename(u.root.join("d.txt"), u.dir.path().join("d.txt")).unwrap();
+    u.until("missing", |m| m.counts.get(&id.to_string()) == Some(&(2, 1)));
+    // Ones that fill themselves cannot be changed by hand.
+    u.go("");
+    let (from, to) = (u.row(0, "A"), u.side(SideRow::Coll("untagged".into())));
+    let from = from + point(px(0.0), px(0.0));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert!(u.note().contains("だけです") && u.main.read_with(u.cx, |m, _| !m.busy()));
+    u.click(to, 1);
+    u.listed(&["A/a.txt", "B/b.txt", "B/x.txt"]);
+    u.select(&["A/a.txt"]);
+    u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
+    u.keys("delete");
+    assert!(u.note().contains("自動のコレクション") && u.root.join("A/a.txt").exists());
+    u.tag("A/a.txt", "x");
+    u.main.update(u.cx, |m, cx| m.marked(Ok(true), cx));
+    u.listed(&["B/b.txt", "B/x.txt"]);
+    u.main.update(u.cx, |m, cx| m.open_place("::recent".into(), cx));
+    u.listed(&["A/a.txt", "B/b.txt", "B/x.txt"]);
+    // Deleting the open one leads back to the project; it comes back with all of its files.
+    u.main.update(u.cx, |m, cx| m.open_place(format!("::{id}"), cx));
+    u.main.update(u.cx, |m, cx| m.delete_coll(&id.to_string(), cx));
+    u.settle();
+    assert_eq!(u.folder(), "");
+    u.keys("ctrl-z");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.colls.list[0].items.len()), 3);
+}
+
+impl Ui<'_> {
+    fn menu_of_selection(&mut self) -> Vec<(String, bool)> {
+        self.keys("menu");
+        self.menu()
+    }
+}
+
+#[gpui::test]
+fn collections_from_a_search(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/rock_1.png", "A/B/rock_2.fbx", "rock_3.txt"]);
+    u.go("A");
+    u.keys("ctrl-shift-f");
+    u.cx.simulate_input("rock");
+    u.keys("enter");
+    u.listed(&["A/rock_1.png", "A/B/rock_2.fbx"]);
+    u.main.update_in(u.cx, |m, w, cx| m.save_rule(w, cx));
+    u.settle();
+    u.keys("enter");
+    let id = u.main.read_with(u.cx, |m, _| m.colls.list[0].id);
+    u.main.update(u.cx, |m, cx| m.open_place(format!("::{id}"), cx));
+    u.listed(&["A/rock_1.png", "A/B/rock_2.fbx"]);
+    assert!(u.main.read_with(u.cx, |m, _| m.is_auto(&id.to_string())));
+    // It keeps up with new files, and with its folder being renamed.
+    put(&u.root.join("A/rock_0.txt"), "x");
+    u.listed(&["A/rock_0.txt", "A/rock_1.png", "A/B/rock_2.fbx"]);
+    u.go("");
+    u.select(&["A"]);
+    u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
+    u.keys("f2");
+    u.cx.simulate_input("Z");
+    u.keys("enter");
+    u.listed(&["Z", "rock_3.txt"]);
+    u.main.update(u.cx, |m, cx| m.open_place(format!("::{id}"), cx));
+    u.listed(&["Z/rock_0.txt", "Z/rock_1.png", "Z/B/rock_2.fbx"]);
+}
+
+#[gpui::test]
+fn folders_outside(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["in.txt"]);
+    let away = u.root.parent().unwrap().join("Lib");
+    for f in ["Rocks/r1.txt", "Rocks/Deep/r2.txt", "top.txt"] {
+        put(&away.join(f), f);
+    }
+    let rel = |f: &str| format!("{}{}", away.to_string_lossy().replace('\\', "/"), if f.is_empty() { String::new() } else { format!("/{f}") });
+    // By dropping it on the section, as from the Explorer.
+    let head = u.side(SideRow::Head(sidebar::Section::Outside));
+    let paths = ExternalPaths([away.clone()].into_iter().collect());
+    u.cx.simulate_event(FileDropEvent::Entered { position: head, paths });
+    u.settle();
+    u.cx.simulate_event(FileDropEvent::Pending { position: head });
+    u.settle();
+    u.cx.simulate_event(FileDropEvent::Submit { position: head });
+    u.until("added", |m| m.external.dirs.len() == 1);
+    assert!(away.join("top.txt").exists() && u.main.read_with(u.cx, |m, _| !m.busy()));
+    let at = u.side(SideRow::Outside(rel("")));
+    u.click(at, 1);
+    u.listed(&[&rel("Rocks"), &rel("top.txt")]);
+    // Only what is open has been read, and none of it is in the project.
+    assert!(u.main.read_with(u.cx, |m, _| m.outside.entries().len() == 2 && m.entries.len() == 1));
+    // Not above the registered folder.
+    u.keys("alt-up");
+    assert_eq!(u.folder(), rel(""));
+    // No tags, favourites, shelf or collections.
+    u.select(&[&rel("top.txt")]);
+    u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
+    u.keys("t");
+    assert!(u.note().contains("タグ"));
+    let v = u.menu_of_selection();
+    assert!(v.iter().any(|r| r.0 == "rename") && !v.iter().any(|r| ["shelf", "collect", "favorite", "color"].contains(&r.0.as_str())), "{v:?}");
+    u.keys("escape");
+    // Changes made elsewhere are seen; files can be renamed here, and undone.
+    put(&away.join("new.txt"), "n");
+    u.listed(&[&rel("Rocks"), &rel("new.txt"), &rel("top.txt")]);
+    u.select(&[&rel("top.txt")]);
+    u.keys("f2");
+    u.cx.simulate_input("z");
+    u.keys("enter");
+    u.listed(&[&rel("Rocks"), &rel("new.txt"), &rel("z.txt")]);
+    u.keys("ctrl-z");
+    u.listed(&[&rel("Rocks"), &rel("new.txt"), &rel("top.txt")]);
+    // Searched below, only while asked for; the search of the library does not look in here.
+    u.keys("ctrl-shift-f");
+    u.cx.simulate_input("r");
+    u.until("walked", |m| m.items().len() == 3);
+    u.main.update(u.cx, |m, cx| m.search.update(cx, |x, cx| x.set_text("txt", cx)));
+    u.listed(&[&rel("new.txt"), &rel("Rocks/r1.txt"), &rel("Rocks/Deep/r2.txt"), &rel("top.txt")]);
+    u.keys("ctrl-k");
+    u.listed(&["in.txt"]);
+    u.keys("escape escape");
+    // Into the project from the other pane.
+    u.main.update(u.cx, |m, cx| {
+        m.split(false, cx);
+        m.go(String::new(), cx);
+        m.activate(0, cx);
+    });
+    u.settle();
+    u.main.update(u.cx, |m, cx| m.open_place(rel("Rocks"), cx));
+    u.listed(&[&rel("Rocks/Deep"), &rel("Rocks/r1.txt")]);
+    let (from, to) = (u.row(0, &rel("Rocks/r1.txt")), u.main.read_with(u.cx, |m, _| m.pane_at[1].get().center()));
+    u.drag(from, to, Modifiers::control());
+    u.drop(to);
+    u.until("copied", |m| !m.busy() && m.entries.contains_key("r1.txt"));
+    assert!(away.join("Rocks/r1.txt").exists());
+    // Taking the registration away leaves the folder as it is.
+    u.main.update(u.cx, |m, cx| m.drop_root(&rel(""), cx));
+    u.settle();
+    assert_eq!(u.folder(), "");
+    assert!(away.join("top.txt").exists() && u.main.read_with(u.cx, |m, _| m.external.dirs.is_empty() && m.outside.is_idle()));
+}
+
+#[gpui::test]
+fn sections_of_the_side_bar(cx: &mut TestAppContext) {
+    use sidebar::Section::*;
+    let mut u = ui(cx, &["A/a.txt"]);
+    let heads = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.side.iter().filter_map(|r| if let SideRow::Head(x) = r { Some(*x) } else { None }).collect::<Vec<_>>());
+    assert_eq!(heads(&mut u), [Favorites, Folders, Outside, Collections, Tags]);
+    // Dragged above the first one, and moved with keys.
+    let (from, to) = (u.side(SideRow::Head(Tags)), u.side(SideRow::Head(Favorites)) - point(px(0.0), px(8.0)));
+    u.drag(from, to, plain());
+    u.drop(to);
+    assert_eq!(heads(&mut u), [Tags, Favorites, Folders, Outside, Collections]);
+    u.keys("alt-down alt-down alt-up");
+    assert_eq!(heads(&mut u), [Favorites, Tags, Folders, Outside, Collections]);
+    // Dragging does not fold; a click does.
+    assert!(u.main.read_with(u.cx, |m, _| m.layout.closed.is_empty()));
+    let at = u.side(SideRow::Head(Folders));
+    u.click(at, 1);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.layout.closed.clone()), ["folders"]);
+    // The menu stays open while sections are switched.
+    u.menu_on(context::On::Side, &[]);
+    u.keys("down down enter up enter down down enter down enter down enter");
+    assert!(heads(&mut u).is_empty() && !u.menu().is_empty());
+    u.keys("enter escape");
+    assert_eq!(heads(&mut u), [Collections]);
+    // Something new in a hidden section brings it back.
+    u.main.update_in(u.cx, |m, _, cx| m.toggle_section(Collections, cx));
+    u.main.update_in(u.cx, |m, w, cx| m.new_coll(&[], w, cx));
+    u.settle();
+    assert_eq!(heads(&mut u), [Collections]);
+}
+
+#[gpui::test]
+fn own_filters_and_what_folders_offer(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/B/rock.png", "A/rock.fbx", "tree.png", "rock.png"]);
+    u.main.update_in(u.cx, |m, w, cx| m.open_form(0, w, cx));
+    u.settle();
+    // Nothing is saved without a name.
+    u.keys("enter");
+    assert!(u.main.read_with(u.cx, |m, _| m.form.is_some()));
+    u.cx.simulate_input("岩の絵");
+    // Colour, all or any, field, value.
+    u.keys("tab tab tab tab");
+    u.cx.simulate_input("rock");
+    // The rest of the line, then a second condition: kind is a picture.
+    u.keys("tab tab tab space right tab tab space");
+    let conds = u.main.read_with(u.cx, |m, cx| m.form_conds(cx));
+    assert_eq!(conds, "名前:rock 種類:texture");
+    u.keys("tab tab tab tab tab tab tab tab enter");
+    assert!(u.main.read_with(u.cx, |m, _| m.form.is_none()));
+    let id = u.main.read_with(u.cx, |m, _| m.mine.list.iter().find(|f| f.name == "岩の絵").unwrap().id);
+    // It is on at once.
+    u.listed(&["A/B/rock.png", "rock.png"]);
+    u.main.update(u.cx, |m, cx| m.set_scope_for_test(Scope::Folder, cx));
+    u.listed(&["rock.png"]);
+    u.main.update(u.cx, |m, cx| m.toggle_my(id, cx));
+    // Other folders below follow what a folder offers, until they get a setting of their own.
+    let my = format!("my:{id}");
+    let sees = |u: &mut Ui, d: &str| u.main.read_with(u.cx, |m, _| (m.offers_kind(d, 0), m.offers_my(d, id)));
+    u.go("A");
+    u.menu_on(context::On::Offers, &[]);
+    u.pick("offer:mesh");
+    assert!(!u.menu().is_empty());
+    u.keys("escape");
+    assert_eq!((sees(&mut u, ""), sees(&mut u, "A"), sees(&mut u, "A/B")), ((true, true), (false, true), (false, true)));
+    u.go("A/B");
+    u.main.update(u.cx, |m, cx| m.offer("A/B", &my, cx));
+    assert_eq!((sees(&mut u, "A"), sees(&mut u, "A/B")), ((false, true), (false, false)));
+    u.main.update(u.cx, |m, cx| m.set_offers("A/B", None, cx));
+    assert_eq!(sees(&mut u, "A/B"), (false, true));
+    // Copied, and deleted with a way back.
+    u.main.update(u.cx, |m, cx| m.copy_filter(id, cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.mine.list.iter().any(|f| f.name == "岩の絵 のコピー")));
+    u.main.update(u.cx, |m, cx| m.delete_filter(id, cx));
+    assert!(u.main.read_with(u.cx, |m, _| !m.mine.list.iter().any(|f| f.id == id)));
+    u.main.update(u.cx, |m, cx| m.undo(false, cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.mine.list.iter().any(|f| f.id == id)));
+}
+
+#[gpui::test]
+fn colours_of_folders(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/B/a.txt", "c.txt"]);
+    let color = |u: &mut Ui, d: &str| u.main.read_with(u.cx, |m, _| m.folders.color(d));
+    let v = {
+        let at = u.row(0, "A");
+        u.right_click(at)
+    };
+    assert!(v.iter().any(|x| x == "color"));
+    u.pick("color");
+    u.pick("paint:18336");
+    assert_eq!((color(&mut u, "A"), color(&mut u, "A/B")), (Some(0x0047a0), None));
+    u.select(&["A"]);
+    u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
+    u.keys("f2");
+    u.cx.simulate_input("Z");
+    u.keys("enter");
+    u.listed(&["Z", "c.txt"]);
+    assert_eq!((color(&mut u, "A"), color(&mut u, "Z")), (None, Some(0x0047a0)));
+    u.menu_on(context::On::Color, &["Z"]);
+    u.pick("paint:");
+    assert_eq!(color(&mut u, "Z"), None);
+}
+
+// ---- settings ----
+
+#[gpui::test]
+fn settings_are_one_tab(cx: &mut TestAppContext) {
+    use super::setup::{PAGES, Page};
+    let mut u = ui(cx, &["A/a.png", "B/b.png"]);
+    u.keys("ctrl-,");
+    let front = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.setup_front());
+    assert!(front(&mut u) && u.main.read_with(u.cx, |m, _| m.dialogs.is_empty()));
+    // Every page is drawn, with keys that reach it, in a small and a large window and at every scale.
+    for (w, h) in [(860.0, 480.0), (1440.0, 900.0)] {
+        u.cx.simulate_resize(size(px(w), px(h)));
+        for scale in [80, 150, 100] {
+            u.main.update_in(u.cx, |m, w, cx| m.restyle(|l| l.scale = scale, w, cx));
+            for (p, _) in PAGES {
+                u.main.update(u.cx, |m, cx| m.turn_page(p, cx));
+                u.settle();
+                u.keys("tab tab shift-tab");
+            }
+        }
+    }
+    // Going to a folder leaves it, and it comes back as it was.
+    u.main.update(u.cx, |m, cx| m.turn_page(Page::Keys, cx));
+    u.go("A");
+    assert!(!front(&mut u) && u.main.read_with(u.cx, |m, _| m.setup.is_some()));
+    u.keys("ctrl-,");
+    assert!(front(&mut u) && u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().page == Page::Keys));
+    // Files that cannot be seen are not touched.
+    u.main.update(u.cx, |m, _| m.tabs.cur_mut().selected = ["A/a.png".to_string()].into());
+    u.keys("delete f2 space ctrl-a");
+    assert!(u.main.read_with(u.cx, |m, _| !m.busy() && m.files.renaming.is_none() && !m.quick.is_open()));
+    u.keys("ctrl-w");
+    assert!(u.main.read_with(u.cx, |m, _| m.setup.is_none() && m.tabs.list.len() == 1));
+    u.listed(&["A/a.png"]);
+    // The keyboard is with the files again.
+    u.keys("ctrl-, tab tab ctrl-w ctrl-a");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.selection()), ["A/a.png"]);
+}
+
+#[gpui::test]
+fn settings_by_keyboard(cx: &mut TestAppContext) {
+    use super::setup::Page;
+    let mut u = ui(cx, &["a.png"]);
+    u.keys("ctrl-,");
+    // The first stop is the list of pages: down to the third one.
+    u.keys("tab tab tab");
+    u.press("enter");
+    assert!(u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().page == Page::Look), "{:?}", u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().page));
+    // Behind the five pages comes the first tint; the one after it is taken.
+    u.keys("tab tab tab tab");
+    u.press("space");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.set.look.tint.clone()), "bluegray");
+}
+
+#[gpui::test]
+fn changing_a_key(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.png", "b.png"]);
+    let ask = |u: &mut Ui, id: &'static str| u.main.update_in(u.cx, |m, w, cx| m.record(id, w, cx));
+    u.keys("ctrl-,");
+    u.main.update(u.cx, |m, cx| m.turn_page(super::setup::Page::Keys, cx));
+    u.settle();
+    // Esc gives up; a basic key is refused; one in use asks.
+    ask(&mut u, "quick");
+    u.keys("escape");
+    let of = |u: &mut Ui, id: &str| u.main.read_with(u.cx, |m, _| m.set.keys.of(id).to_string());
+    assert_eq!(of(&mut u, "quick"), "Space");
+    ask(&mut u, "quick");
+    u.keys("ctrl-c");
+    assert!(u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().clash.as_ref().unwrap().2.is_none()));
+    ask(&mut u, "quick");
+    u.keys("f2");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().clash.clone()), Some(("quick", "F2".into(), Some("rename"))));
+    assert_eq!(of(&mut u, "quick"), "Space");
+    u.main.update(u.cx, |m, cx| m.set_key("quick", "F2", cx));
+    assert_eq!((of(&mut u, "quick"), of(&mut u, "rename")), ("F2".into(), "".into()));
+    ask(&mut u, "rename");
+    u.keys("ctrl-shift-r");
+    // The keys do what they say now.
+    u.keys("ctrl-w");
+    u.select(&["a.png"]);
+    u.keys("ctrl-shift-r");
+    assert!(u.main.read_with(u.cx, |m, _| m.files.renaming.is_some()));
+    u.keys("escape ctrl-a");
+    u.main.update(u.cx, |m, cx| {
+        m.set.keys.reset();
+        cx.notify();
+    });
+    // A letter is text while something is typed, a command otherwise.
+    u.main.update(u.cx, |m, _| m.set.keys.set("tiles", "G"));
+    u.keys("ctrl-f");
+    u.cx.simulate_input("g");
+    u.keys("g");
+    assert!(u.main.read_with(u.cx, |m, _| m.tabs.cur().p.view == ViewMode::List && m.tabs.cur().filter.text.starts_with('g')));
+    u.keys("escape escape g");
+    assert!(u.main.read_with(u.cx, |m, _| m.tabs.cur().p.view == ViewMode::Tile));
+}
+
+#[gpui::test]
+fn folders_remember_how_they_are_shown(cx: &mut TestAppContext) {
+    use clio_catalog::{Seen, SortKey};
+    let mut u = ui(cx, &["A/x/a.png", "A/b.png", "B/c.png"]);
+    let now = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.tabs.cur().p.view, m.tabs.cur().p.sort));
+    u.go("A");
+    u.keys("ctrl-1");
+    u.main.update(u.cx, |m, cx| m.sort_by(SortKey::Size, cx));
+    // Below it is the same, beside it is not.
+    u.go("A/x");
+    assert_eq!(now(&mut u), (ViewMode::Tile, SortKey::Size));
+    u.keys("ctrl-2");
+    u.go("B");
+    assert_eq!(now(&mut u), (ViewMode::List, SortKey::Name));
+    u.go("A");
+    assert_eq!(now(&mut u), (ViewMode::Tile, SortKey::Size));
+    u.go("A/x");
+    assert_eq!(now(&mut u), (ViewMode::List, SortKey::Size));
+    // The other pane shows the same folder in its own way until it is opened again.
+    u.keys("ctrl-shift-h ctrl-1");
+    assert_eq!(u.main.read_with(u.cx, |m, _| [m.tabs.pane(0).p.view, m.tabs.pane(1).p.view]), [ViewMode::List, ViewMode::Tile]);
+    // It goes along when a folder is renamed.
+    u.keys("ctrl-shift-w");
+    fs::rename(u.root.join("A"), u.root.join("Z")).unwrap();
+    u.until("renamed", |m| m.entries.contains_key("Z/b.png") && !m.entries.contains_key("A"));
+    u.go("B");
+    u.go("Z");
+    assert_eq!(now(&mut u), (ViewMode::Tile, SortKey::Size));
+    // The same for all: what is seen now holds everywhere, and switching back brings the old ones back.
+    u.main.update(u.cx, |m, cx| m.turn_memory(Seen::View, cx));
+    u.go("B");
+    assert_eq!(now(&mut u), (ViewMode::Tile, SortKey::Name));
+    u.main.update(u.cx, |m, cx| m.turn_memory(Seen::View, cx));
+    u.go("Z/x");
+    assert_eq!(now(&mut u).0, ViewMode::Tile);
+    u.main.update(u.cx, |m, cx| m.forget_view(Seen::View, cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.folders.view_from("Z/x", Seen::View) == Some("Z")));
+}
+
+#[gpui::test]
+fn choosing_columns(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.png", "b.png", "D/c.png"]);
+    let now = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.columns_in(&m.tabs.cur().p).join(" "));
+    assert_eq!(now(&mut u), "name time size kind");
+    let head = u.main.read_with(u.cx, |m, _| m.pane_at[0].get().origin + point(px(60.0), px(16.0)));
+    let ids = u.right_click(head);
+    assert!(ids.contains(&"column:tags".to_string()) && ids.contains(&"columns-order".to_string()), "{ids:?}");
+    // The menu stays for more than one.
+    let at = |u: &mut Ui, id: &str| u.main.read_with(u.cx, |m, _| m.context_ids().iter().position(|r| r.0 == id).unwrap());
+    for id in ["column:size", "column:time", "column:tags"] {
+        let i = at(&mut u, id);
+        u.main.update_in(u.cx, |m, w, cx| m.choose(i, w, cx));
+        u.settle();
+    }
+    assert!(u.main.read_with(u.cx, |m, _| m.context.is_some()));
+    assert_eq!(now(&mut u), "name kind tags");
+    // The one that was clicked goes to the right, and the one that the keyboard is at to the left.
+    let i = at(&mut u, "column-right");
+    u.main.update_in(u.cx, |m, w, cx| m.choose(i, w, cx));
+    assert_eq!(now(&mut u), "kind name tags");
+    // The keyboard goes down to it.
+    for _ in 0..12 {
+        if now(&mut u) == "kind name tags" {
+            u.keys("down right");
+        }
+    }
+    assert_eq!(now(&mut u), "name kind tags");
+    u.keys("escape");
+}
+
+#[gpui::test]
+fn moving_columns(cx: &mut TestAppContext) {
+    use clio_catalog::SortKey;
+    let mut u = ui(cx, &["a.png", "b.png", "D/c.png"]);
+    let now = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.columns_in(&m.tabs.cur().p).join(" "));
+    let head = |u: &mut Ui, id: &str| u.main.read_with(u.cx, |m, _| m.head_places(0).into_iter().find(|h| h.0 == id).unwrap().1);
+    let sort = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.tabs.cur().p.sort, m.tabs.cur().p.descending));
+    let drag = |u: &mut Ui, from: Point<Pixels>, to: Point<Pixels>| {
+        u.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        for p in [from + point(px(6.0), px(0.0)), to] {
+            u.cx.simulate_mouse_move(p, MouseButton::Left, Modifiers::default());
+            u.settle();
+        }
+    };
+    // Before the name; nothing is sorted by that.
+    let (from, to) = (head(&mut u, "kind").center(), head(&mut u, "name").origin + point(px(4.0), px(8.0)));
+    drag(&mut u, from, to);
+    assert_eq!(now(&mut u), "name time size kind");
+    u.drop(to);
+    assert_eq!((now(&mut u), sort(&mut u)), ("kind name time size".into(), (SortKey::Name, false)));
+    // Over the near end of a wide neighbour is enough.
+    let (from, to) = (head(&mut u, "name").left() + px(20.0), head(&mut u, "time"));
+    drag(&mut u, point(from, to.center().y), to.center());
+    u.drop(to.center());
+    assert_eq!(now(&mut u), "kind time name size");
+    let (b, from) = (head(&mut u, "name"), head(&mut u, "size").center());
+    drag(&mut u, from, point(b.right() - px(50.0), b.center().y));
+    u.drop(b.center());
+    assert_eq!(now(&mut u), "kind time size name");
+    u.main.update(u.cx, |m, cx| {
+        m.place_column("name", Some("time"), cx);
+        m.place_column("size", None, cx);
+    });
+    u.settle();
+    // To the end, let go below the heads.
+    let (from, to) = (head(&mut u, "time").center(), head(&mut u, "size").center() + point(px(30.0), px(80.0)));
+    drag(&mut u, from, to);
+    u.drop(to);
+    assert_eq!((now(&mut u), sort(&mut u)), ("kind name size time".into(), (SortKey::Name, false)));
+    // Back to where it came from, and given up with Esc: nothing.
+    let at = head(&mut u, "size").center();
+    drag(&mut u, at, at);
+    u.drop(at);
+    let to = head(&mut u, "kind").origin + point(px(4.0), px(8.0));
+    drag(&mut u, at, to);
+    u.keys("escape");
+    u.drop(at);
+    assert_eq!((now(&mut u), sort(&mut u)), ("kind name size time".into(), (SortKey::Name, false)));
+    // A trembling hand still sorts.
+    u.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+    u.cx.simulate_mouse_move(at + point(px(3.0), px(0.0)), MouseButton::Left, Modifiers::default());
+    u.drop(at + point(px(3.0), px(0.0)));
+    assert_eq!((now(&mut u), sort(&mut u)), ("kind name size time".into(), (SortKey::Size, true)));
+    // The folder keeps it, and those below follow.
+    u.go("D");
+    assert_eq!(now(&mut u), "kind name size time");
+    u.main.update(u.cx, |m, cx| m.turn_column("dims", cx));
+    u.go("");
+    assert_eq!(now(&mut u), "kind name size time");
+    u.go("D");
+    assert_eq!(now(&mut u), "kind name size time dims");
+    u.main.update(u.cx, |m, cx| m.first_order(cx));
+    assert_eq!(now(&mut u), "name time size kind dims");
+    // Too many for the pane: all are there, as wide as they should be, and heads and rows move sideways together.
+    for id in ["tags", "tris", "path", "added"] {
+        u.main.update(u.cx, |m, cx| m.turn_column(id, cx));
+    }
+    u.cx.simulate_resize(size(px(860.0), px(480.0)));
+    u.settle();
+    let (name, last) = (head(&mut u, "name"), head(&mut u, "added"));
+    assert!(name.size.width >= px(120.0) && last.size.width == px(112.0) && last.right() > px(860.0), "{name:?} {last:?}");
+    let at = u.row(0, "D/c.png");
+    u.cx.simulate_event(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(-120.0), px(0.0))), ..Default::default() });
+    u.settle();
+    assert_eq!(head(&mut u, "name").left(), name.left() - px(120.0));
+    u.cx.simulate_event(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))), ..Default::default() });
+    u.settle();
+    assert_eq!(head(&mut u, "name").left(), name.left() - px(120.0));
+    for id in ["tags", "tris", "path", "added"] {
+        u.main.update(u.cx, |m, cx| m.turn_column(id, cx));
+    }
+    // The files are drawn in every order, with the folder beside the name too.
+    u.cx.simulate_resize(size(px(1440.0), px(900.0)));
+    u.keys("ctrl-k");
+    u.cx.simulate_input("png");
+    u.settle();
+    let (name, next) = (head(&mut u, "name"), head(&mut u, "time"));
+    assert!(next.left() - name.right() > px(100.0));
+}
+
+#[gpui::test]
+fn paths_with_a_variable(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["Tex/岩 a.png", "Tex/b.png"]);
+    let file = u.root.join("cliotheca.project.json");
+    let clip = |u: &mut Ui| u.cx.read_from_clipboard().and_then(|c| c.text());
+    u.go("Tex");
+    u.select(&["Tex/b.png", "Tex/岩 a.png"]);
+    u.keys("ctrl-shift-e");
+    // Nothing is written before the user has said so.
+    assert!(u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Variable { .. }))) && !file.exists());
+    u.cx.simulate_input("1x");
+    u.keys("enter");
+    assert!(!file.exists() && u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Variable { error: Some(_), .. }))));
+    u.keys("backspace backspace");
+    u.cx.simulate_input("$TEST_PROJ");
+    u.keys("enter");
+    assert_eq!(u.main.read_with(u.cx, |m, cx| match m.dialogs.front() { Some(Dialog::Variable { error, input, .. }) => Some((error.clone(), input.read(cx).text().to_string())), _ => None }), None);
+    assert_eq!(clip(&mut u).as_deref(), Some("$TEST_PROJ/Tex/b.png\n$TEST_PROJ/Tex/岩 a.png"));
+    assert!(fs::read_to_string(&file).unwrap().contains("\"variable\": \"TEST_PROJ\""));
+    u.keys("escape");
+    u.main.update(u.cx, |m, _| m.tabs.cur_mut().selected.clear());
+    u.keys("ctrl-shift-e");
+    assert_eq!(clip(&mut u).as_deref(), Some("$TEST_PROJ/Tex"));
+    // The page keeps what others have written there.
+    fs::write(&file, "{\"ignore\":[\"x\"],\"later\":1,\"variable\":\"TEST_PROJ\"}").unwrap();
+    u.keys("ctrl-,");
+    u.main.update(u.cx, |m, cx| {
+        m.turn_page(super::setup::Page::Project, cx);
+        let i = m.setup.as_ref().unwrap().name.clone();
+        i.update(cx, |i, cx| i.set_text("遺跡", cx));
+        m.save_shared(cx);
+    });
+    u.settle();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(["later", "\"x\"", "遺跡", "TEST_PROJ"].iter().all(|x| text.contains(x)), "{text}");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.open.as_ref().unwrap().project.name.clone()), "遺跡");
+    // Not outside of the project.
+    u.main.update_in(u.cx, |m, w, cx| m.copy_var(&["C:/x/y.png".into()], w, cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.dialogs.is_empty() && m.note.as_ref().unwrap().contains("外のファイル")));
+}
+
+#[gpui::test]
+fn bars_on_the_shelf(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.png", "B/b.png", "C/c.png"]);
+    u.main.update(u.cx, |m, cx| m.add_to_shelf(&["A".into(), "B".into()], None, usize::MAX, cx));
+    u.settle();
+    let shelf = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.shelves.tabs[0].items.iter().map(|i| i.label().to_string()).collect::<Vec<_>>().join(" "));
+    let (left, y) = u.main.read_with(u.cx, |m, _| (m.shelf_left(), m.shelf_tab_at(0).y + px(40.0)));
+    let at = |x: f32| point(left + px(x), y);
+    // On B: before it. On the empty part: at the end.
+    let ids = u.right_click(at(8.0 + 70.0 + 30.0));
+    assert!(ids.contains(&"bar-here".into()) && ids.contains(&"gap-here".into()), "{ids:?}");
+    let i = ids.iter().position(|i| i == "bar-here").unwrap();
+    u.main.update_in(u.cx, |m, w, cx| m.choose(i, w, cx));
+    u.settle();
+    assert_eq!(shelf(&mut u), "A 区切り棒 B");
+    let ids = u.right_click(at(500.0));
+    let i = ids.iter().position(|i| i == "gap-here").unwrap();
+    u.main.update_in(u.cx, |m, w, cx| m.choose(i, w, cx));
+    u.settle();
+    assert_eq!(shelf(&mut u), "A 区切り棒 B すき間");
+    // It has the keyboard now. It cannot be opened or renamed.
+    u.keys("enter f2");
+    assert!(u.main.read_with(u.cx, |m, _| m.naming.is_none() && m.dialogs.is_empty() && m.tabs.cur().p.folder.is_empty()));
+    u.keys("alt-left");
+    assert_eq!(shelf(&mut u), "A 区切り棒 すき間 B");
+    u.keys("delete");
+    assert_eq!(shelf(&mut u), "A 区切り棒 B");
+    u.keys("ctrl-z");
+    assert_eq!(shelf(&mut u), "A 区切り棒 すき間 B");
+    // The line is 11 wide, behind A: dragged before A.
+    let bar = at(8.0 + 66.0 + 4.0 + 5.0);
+    let ids = u.right_click(bar);
+    assert_eq!(ids[..3], ["bar-turn", "bar-left", "bar-right"]);
+    u.keys("escape");
+    u.drag(bar, at(12.0), Modifiers::default());
+    u.drop(at(12.0));
+    assert_eq!(shelf(&mut u), "区切り棒 A すき間 B");
+    // To another tab, and out of the window without harm.
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.new_shelf(w, cx);
+        m.naming = None;
+        let id = m.shelves.tabs[0].id;
+        m.show_shelf(id);
+        cx.notify();
+    });
+    u.settle();
+    let to = u.main.read_with(u.cx, |m, _| m.shelf_tab_at(1));
+    u.drag(at(8.0 + 5.0), to, Modifiers::default());
+    u.drop(to);
+    assert_eq!((shelf(&mut u), u.main.read_with(u.cx, |m, _| m.shelves.tabs[1].items.len())), ("A すき間 B".into(), 1));
+    // It turns into the other kind, and lives through a rename of its neighbours.
+    let gap = at(8.0 + 66.0 + 4.0 + 9.0);
+    let ids = u.right_click(gap);
+    assert_eq!(ids[0], "bar-turn");
+    u.keys("down enter");
+    assert_eq!(shelf(&mut u), "A 区切り棒 B");
+    fs::rename(u.root.join("A"), u.root.join("Q")).unwrap();
+    u.until("renamed", |m| m.entries.contains_key("Q") && !m.entries.contains_key("A"));
+    assert_eq!(shelf(&mut u), "Q 区切り棒 B");
+}
+
+#[gpui::test]
+fn tools_in_another_order(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.png"]);
+    u.main.update(u.cx, |m, cx| {
+        m.arranging = true;
+        cx.notify();
+    });
+    u.settle();
+    // The files get what is left, in one pane and in two.
+    let end = |u: &mut Ui, i: usize| u.main.read_with(u.cx, |m, _| m.pane_at[i].get().bottom());
+    let low = u.cx.update(|w, _| w.viewport_size().height);
+    assert!(end(&mut u, 0) < low - px(50.0), "{:?} {low:?}", end(&mut u, 0));
+    u.keys("ctrl-shift-j");
+    u.settle();
+    assert!(end(&mut u, 1) < low - px(50.0) && end(&mut u, 0) < end(&mut u, 1), "{:?} {low:?}", end(&mut u, 1));
+    u.keys("ctrl-shift-w");
+    let top = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.set.bars.top.join(" "));
+    let first = top(&mut u);
+    // By keyboard: the first stop is the "?", then the button that puts everything back, then "done", then the way to the right of the first part.
+    u.keys("tab tab tab tab tab");
+    u.press("enter");
+    assert_ne!(top(&mut u), first);
+    assert!(top(&mut u).starts_with("forward back up path"), "{}", top(&mut u));
+    // By mouse: over another part they change places, and stay so until the mouse has left it.
+    u.main.update(u.cx, |m, cx| {
+        (m.drag, m.part) = (Some(Drag::Part), Some(("back".into(), None)));
+        m.part_over("forward", cx);
+        m.part_over("forward", cx);
+        m.part_over("view", cx);
+    });
+    assert_eq!(top(&mut u), first);
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.mouse_up(w, cx);
+        ["sort", "filter", "view", "back"].iter().for_each(|x| m.set.bars.take(x));
+        cx.notify();
+    });
+    u.settle();
+    // What has no button still has its key.
+    u.keys("escape ctrl-shift-l ctrl-1");
+    assert!(u.main.read_with(u.cx, |m, _| !m.arranging && m.tabs.cur().filters_open && m.tabs.cur().p.view == ViewMode::Tile));
+    u.keys("ctrl-shift-o");
+    assert!(u.main.read_with(u.cx, |m, _| m.context.is_some()));
+}
+
+#[gpui::test]
+fn folders_in_an_order_of_their_own(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/1/a.png", "A/2/a.png", "B/b.png", "C/c.png"]);
+    let tree = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.tree.iter().map(|r| r.rel.clone()).filter(|r| !r.is_empty()).collect::<Vec<_>>().join(" "));
+    u.main.update(u.cx, |m, cx| {
+        m.fold_folder("A", cx);
+        m.fold_folder("A", cx);
+    });
+    let before = tree(&mut u);
+    let start = u.main.read_with(u.cx, |m, _| m.side_list.bounds_for_item(m.side.iter().position(|r| *r == SideRow::Folder("C".into())).unwrap()).unwrap().center());
+    let up = start - point(px(0.0), px(40.0));
+    // Off: dragging does nothing.
+    u.drag(start, up, Modifiers::default());
+    u.drop(up);
+    assert_eq!(tree(&mut u), before);
+    u.main.update(u.cx, |m, _| m.set.tree_order = true);
+    u.drag(start, up, Modifiers::default());
+    u.drop(up);
+    assert_eq!(tree(&mut u), "A C B");
+    assert!(u.root.join("C/c.png").is_file() && u.root.join("B").is_dir());
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.enter_side(w, cx);
+        m.side_at = Some(SideRow::Folder("C".into()));
+    });
+    u.keys("alt-up");
+    assert_eq!(tree(&mut u), "C A B");
+    // Only beside each other: inside A it is a different row.
+    u.main.update(u.cx, |m, cx| m.fold_folder("A", cx));
+    assert_eq!(tree(&mut u), "C A A/1 A/2 B");
+    u.main.update(u.cx, |m, _| m.side_at = Some(SideRow::Folder("A/2".into())));
+    u.keys("alt-up alt-up");
+    assert_eq!(tree(&mut u), "C A A/2 A/1 B");
+    u.main.update(u.cx, |m, _| {
+        m.set.tree_order = false;
+        m.build_tree();
+    });
+    assert_eq!(tree(&mut u), "A A/1 A/2 B C");
+}
+
+#[gpui::test]
+fn leaving_out_folders(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.png", "old/b.png", "C/old/c.png"]);
+    u.keys("ctrl-,");
+    u.tag("old/b.png", "x");
+    u.main.update(u.cx, |m, cx| m.exclude(vec!["/old".into()], cx));
+    u.until("left out", |m| m.indexed && !m.entries.contains_key("old/b.png"));
+    assert!(u.main.read_with(u.cx, |m, _| m.entries.contains_key("C/old/c.png")));
+    u.main.update(u.cx, |m, cx| m.include("/old", cx));
+    u.until("back", |m| m.indexed && m.entries.contains_key("old/b.png"));
+    assert_eq!(u.tags("old/b.png"), ["x"]);
+    u.main.read_with(u.cx, |m, _| m.open.as_ref().unwrap().engine.rebuild());
+    u.until("rebuilt", |m| m.indexed && m.entries.contains_key("old/b.png"));
+}
+
+/// Changes where the data of the whole process lies, so it runs alone: `cargo test moving_the_data -- --ignored`.
+#[gpui::test]
+#[ignore]
+fn moving_the_data(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.png"]);
+    u.tag("a.png", "x");
+    u.main.update(u.cx, |m, cx| {
+        m.set.look.tint = "navy".into();
+        m.save_set(cx);
+    });
+    let first = clio_catalog::places().unwrap().1;
+    let new = u.dir.path().join("moved");
+    fs::create_dir(&new).unwrap();
+    u.main.update_in(u.cx, |m, w, cx| m.offer_home(&new, w, cx));
+    assert!(u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Home { used: false, .. }))));
+    u.main.update_in(u.cx, |m, w, cx| m.move_home(true, w, cx));
+    u.until("moved", |m| !m.moving && m.loaded && matches!(m.dialogs.front(), Some(Dialog::Moved { .. })));
+    let now = clio_catalog::places().unwrap().1;
+    assert!(now.starts_with(&new) && now.join("settings.json").is_file() && first.join("settings.json").is_file());
+    assert_eq!(u.tags("a.png"), ["x"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.set.look.tint.clone()), "navy");
+    // The drive is gone.
+    let away = u.dir.path().join("unplugged");
+    fs::rename(&new, &away).unwrap();
+    u.keys("escape");
+    u.main.update_in(u.cx, |m, w, cx| m.reload_settings(w, cx));
+    u.keys("ctrl-,");
+    assert!(u.main.read_with(u.cx, |m, _| m.homeless.is_some() && m.open.is_none() && m.setup.is_none()));
+    u.main.update(u.cx, |m, cx| {
+        m.set.look.tint = "rose".into();
+        m.save_set(cx);
+        m.save_prefs();
+    });
+    assert!(!new.exists() && fs::read_to_string(first.join("settings.json")).unwrap().contains("navy"));
+    // It is found somewhere else.
+    u.main.update_in(u.cx, |m, w, cx| m.offer_home(&away, w, cx));
+    assert!(u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Home { used: true, .. }))), "{:?}", u.main.read_with(u.cx, |m, _| m.error.clone()));
+    u.main.update_in(u.cx, |m, w, cx| m.move_home(false, w, cx));
+    u.until("found", |m| !m.moving && m.loaded && m.homeless.is_none());
+    assert_eq!((u.tags("a.png"), u.main.read_with(u.cx, |m, _| m.set.look.tint.clone())), (vec!["x".to_string()], "navy".into()));
+    u.keys("escape");
+    fs::rename(&away, u.dir.path().join("gone")).unwrap();
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.reload_settings(w, cx);
+        m.go_home(w, cx);
+    });
+    u.until("first place", |m| m.loaded && m.homeless.is_none());
+    assert_eq!(u.tags("a.png"), ["x"]);
+}
+
+#[gpui::test]
+fn explanations(cx: &mut TestAppContext) {
+    use super::setup::{PAGES, Page};
+    let mut u = ui(cx, &["a.png"]);
+    let open = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.help_state().0);
+    let at = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.help_state().2);
+    // By keyboard: behind the five pages comes the first one. Enter opens and closes it, Esc closes only that.
+    u.keys("ctrl-,");
+    u.main.update(u.cx, |m, cx| m.turn_page(Page::Sections, cx));
+    u.settle();
+    u.keys("tab tab tab tab tab tab");
+    u.press("enter");
+    assert_eq!(open(&mut u), Some("columns-help"));
+    u.press("enter");
+    assert_eq!(open(&mut u), None);
+    u.press("enter");
+    u.keys("escape");
+    assert!(open(&mut u).is_none() && u.main.read_with(u.cx, |m, _| m.setup_front()));
+    // F1 goes through them, one at a time.
+    u.keys("f1");
+    let [sign, text] = at(&mut u);
+    assert!(text.top() >= sign.bottom() && text.top() <= sign.bottom() + px(8.0) && text.right() <= sign.right() + px(1.0) && sign.size.width >= px(22.0), "{sign:?} {text:?}");
+    u.keys("f1");
+    assert_eq!(open(&mut u), Some("tile-help"));
+    // A press on the sign closes it, another opens it, one elsewhere closes it.
+    let on = at(&mut u)[0].center();
+    u.click(on, 1);
+    assert_eq!(open(&mut u), None);
+    u.click(on, 1);
+    assert_eq!(open(&mut u), Some("tile-help"));
+    let inside = at(&mut u)[1].center();
+    u.click(inside, 1);
+    assert_eq!(open(&mut u), Some("tile-help"));
+    u.click(point(px(5.0), px(5.0)), 1);
+    assert_eq!(open(&mut u), None);
+    // Resting on it opens it, leaving closes it.
+    u.cx.simulate_mouse_move(on, None, Modifiers::default());
+    u.settle();
+    assert_eq!(open(&mut u), None);
+    u.cx.executor().advance_clock(Duration::from_millis(420));
+    u.settle();
+    assert_eq!(open(&mut u), Some("tile-help"));
+    u.cx.simulate_mouse_move(point(px(5.0), px(5.0)), None, Modifiers::default());
+    u.cx.executor().advance_clock(Duration::from_millis(420));
+    u.settle();
+    assert_eq!(open(&mut u), None);
+    // Every one of them stays in the window, in the smallest one and enlarged too.
+    for (w, h, scale) in [(1440.0, 900.0, 100), (860.0, 480.0, 100), (1440.0, 900.0, 150), (1440.0, 900.0, 80)] {
+        u.cx.simulate_resize(size(px(w), px(h)));
+        u.main.update_in(u.cx, |m, w, cx| m.restyle(|l| l.scale = scale, w, cx));
+        for (p, _) in PAGES {
+            u.main.update(u.cx, |m, cx| m.turn_page(p, cx));
+            u.settle();
+            let all = u.main.read_with(u.cx, |m, _| m.help_state().1);
+            assert!(!all.is_empty(), "{p:?}");
+            for id in all {
+                u.main.update(u.cx, |m, cx| m.toggle_help(id, cx));
+                u.settle();
+                let [sign, text] = at(&mut u);
+                // Those further down have to be scrolled to first.
+                if sign.bottom() < px(h) && sign.top() > px(0.0) {
+                    assert!(text.left() >= px(0.0) && text.right() <= px(w) && text.top() >= px(0.0) && text.bottom() <= px(h), "{id} {w} {scale}: {text:?}");
+                }
+            }
+        }
+    }
+    u.main.update_in(u.cx, |m, w, cx| m.restyle(|l| l.scale = 100, w, cx));
+    // Another page: its text is gone.
+    u.main.update(u.cx, |m, cx| {
+        m.turn_page(Page::Look, cx);
+        m.toggle_help("ground-help", cx);
+    });
+    u.settle();
+    u.main.update(u.cx, |m, cx| m.turn_page(Page::General, cx));
+    u.settle();
+    u.main.update(u.cx, |_, cx| cx.notify());
+    u.settle();
+    assert_eq!(open(&mut u), None);
+    // In the search panel: last of all places; Esc closes the text before the panel, and a click in the text neither.
+    u.keys("ctrl-f shift-tab");
+    assert!(u.main.read_with(u.cx, |m, _| m.finder.open));
+    u.keys("enter");
+    assert_eq!(open(&mut u), Some("finder-help"));
+    let inside = at(&mut u)[1].center();
+    u.click(inside, 1);
+    assert!(open(&mut u).is_some() && u.main.read_with(u.cx, |m, _| m.finder.open));
+    u.keys("escape");
+    assert!(open(&mut u).is_none() && u.main.read_with(u.cx, |m, _| m.finder.open));
+    u.keys("escape");
+    assert!(u.main.read_with(u.cx, |m, _| !m.finder.open));
+    // In a question: F1, and Esc leaves the question where it is.
+    u.select(&["a.png"]);
+    u.keys("ctrl-shift-e f1");
+    assert_eq!(open(&mut u), Some("variable-help"));
+    u.keys("escape");
+    assert!(open(&mut u).is_none() && u.main.read_with(u.cx, |m, _| !m.dialogs.is_empty()));
+    u.keys("escape");
+    assert!(u.main.read_with(u.cx, |m, _| m.dialogs.is_empty()));
+}
+
+#[gpui::test]
+fn quick_look_always_answers(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/x.png", "a.png", "b.png", "c.png"]);
+    let shown = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.quick.is_open());
+    // From wherever the keyboard was before the click on the file.
+    for before in ["tab", "shift-tab", "ctrl-f", "escape"] {
+        u.keys(before);
+        let at = u.row(0, "b.png");
+        u.click(at, 1);
+        u.keys("space");
+        assert!(shown(&mut u), "after {before}");
+        u.keys("space");
+        assert!(!shown(&mut u), "after {before}");
+    }
+    // One of two is deleted elsewhere: the other one is still selected.
+    u.select(&["a.png", "b.png"]);
+    fs::remove_file(u.root.join("a.png")).unwrap();
+    u.listed(&["D", "b.png", "c.png"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.selection()), ["b.png"]);
+    u.keys("space");
+    assert!(shown(&mut u));
+    u.keys("escape");
+    u.select(&["D"]);
+    // Nothing that could be shown: it says so.
+    u.keys("space");
+    assert!(!shown(&mut u) && u.main.read_with(u.cx, |m, _| m.note.is_some()));
+}
+
+#[gpui::test]
+fn columns_in_the_settings(cx: &mut TestAppContext) {
+    use clio_catalog::Seen;
+    let mut u = ui(cx, &["A/a.png", "B/b.fbx"]);
+    let now = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.columns_in(&m.tabs.cur().p).join(" "));
+    // B has columns of its own; everything else follows the settings, also what is open.
+    u.go("B");
+    u.main.update(u.cx, |m, cx| m.turn_column("size", cx));
+    u.go("A");
+    u.main.update(u.cx, |m, cx| {
+        m.change_list("path", 0, cx);
+        m.change_list("size", -1, cx);
+        // It cannot be taken out, nor past the end.
+        m.change_list("name", 0, cx);
+        m.change_list("name", -1, cx);
+    });
+    assert_eq!(now(&mut u), "name size time kind path");
+    u.go("B");
+    assert_eq!(now(&mut u), "name time kind");
+    // Dragged by the mouse, given up with Esc, moved with the keyboard; the tick stays as it is.
+    {
+        use super::setup::{Order, Page};
+        u.keys("ctrl-,");
+        u.main.update(u.cx, |m, cx| m.turn_page(Page::Sections, cx));
+        u.settle();
+        let list = |u: &mut Ui| u.main.read_with(u.cx, |m, _| super::memory::all_columns(&m.set.list));
+        let before = list(&mut u);
+        let row = |u: &mut Ui, i: usize| u.main.read_with(u.cx, |m, _| m.row_places(Order::Columns)[i]);
+        assert_eq!(row(&mut u, 1).top() - row(&mut u, 0).top(), px(32.0));
+        for (to, esc) in [(row(&mut u, 0).origin, true), (row(&mut u, 0).origin, false)] {
+            let from = row(&mut u, 2).center();
+            u.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+            for p in [from - point(px(0.0), px(6.0)), to + point(px(20.0), px(3.0))] {
+                u.cx.simulate_mouse_move(p, MouseButton::Left, Modifiers::default());
+                u.settle();
+            }
+            if esc {
+                u.keys("escape");
+            }
+            u.drop(to + point(px(20.0), px(3.0)));
+            let mut v = before.clone();
+            if !esc {
+                let x = v.remove(2);
+                v.insert(0, x);
+            }
+            assert_eq!(list(&mut u), v);
+        }
+        // Let go where it was: nothing at all. The press gave it the keyboard.
+        let at = row(&mut u, 0).center();
+        u.cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
+        u.cx.simulate_mouse_move(at + point(px(0.0), px(8.0)), MouseButton::Left, Modifiers::default());
+        u.drop(at);
+        u.keys("alt-down alt-down");
+        assert_eq!(list(&mut u), before);
+        u.press("space");
+        assert_ne!(list(&mut u), before);
+        u.press("space");
+        // The same for the parts of the side bar.
+        let parts = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.sections());
+        let old = parts(&mut u);
+        u.main.update(u.cx, |m, cx| m.put_row(Order::Sections, old[0].key(), 2, cx));
+        assert_eq!(parts(&mut u)[..2], [old[1], old[0]]);
+        u.keys("ctrl-w");
+        u.main.update(u.cx, |m, cx| m.order_list("size", 1, cx));
+        u.go("B");
+    }
+    // The same for all: what is seen now, and the settings then change it everywhere, as the heads do.
+    u.main.update(u.cx, |m, cx| m.turn_memory(Seen::Columns, cx));
+    u.go("A");
+    assert_eq!(now(&mut u), "name time kind");
+    u.main.update(u.cx, |m, cx| m.change_list("dims", 0, cx));
+    assert_eq!(now(&mut u), "name time kind dims");
+    u.main.update(u.cx, |m, cx| m.place_column("dims", Some("name"), cx));
+    u.go("B");
+    assert_eq!(now(&mut u), "dims name time kind");
+    assert_eq!(u.main.read_with(u.cx, |m, _| super::memory::all_columns(&m.set.list).into_iter().filter(|c| c.1).map(|c| c.0).collect::<Vec<_>>()), ["dims", "name", "time", "kind"]);
+    // On their own again: B still has what it had.
+    u.main.update(u.cx, |m, cx| {
+        m.turn_memory(Seen::Columns, cx);
+        m.reset_list(cx);
+    });
+    assert_eq!(now(&mut u), "name time kind");
+    u.go("A");
+    assert_eq!(now(&mut u), "name time size kind");
+    // Tiles are drawn with each of the lines.
+    u.keys("ctrl-1");
+    for (id, _) in super::memory::TILE_LINES {
+        u.main.update(u.cx, |m, cx| {
+            m.set.list.tile = id.into();
+            cx.notify();
+        });
+        u.settle();
+        assert_eq!(u.main.read_with(u.cx, |m, _| m.tile_line()), id);
+    }
+}

@@ -1,0 +1,143 @@
+//! Decoded thumbnails for the screen, bounded by size and freed from the GPU when evicted.
+use gpui::{RenderImage, Window};
+use smallvec::smallvec;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+
+const LIMIT: usize = 56 << 20;
+const THREADS: usize = 4;
+
+/// Thumbnail key and whether the full 256 px version is needed (128 px otherwise).
+pub type Id = (u64, bool);
+
+pub struct Want {
+    pub id: Id,
+    pub path: PathBuf,
+    pub rel: String,
+}
+
+pub struct Loaded {
+    pub id: Id,
+    pub rel: String,
+    pub image: Option<Arc<RenderImage>>,
+}
+
+#[derive(Default)]
+struct Queue {
+    want: Mutex<Vec<Want>>,
+    cv: Condvar,
+}
+
+struct Slot {
+    image: Arc<RenderImage>,
+    bytes: usize,
+    used: u64,
+}
+
+pub struct Images {
+    slots: HashMap<Id, Slot>,
+    bytes: usize,
+    loading: HashSet<Id>,
+    queue: Arc<Queue>,
+    tick: u64,
+}
+
+fn load(w: &Want) -> Option<(Arc<RenderImage>, usize)> {
+    let mut img = image::open(&w.path).ok()?;
+    if !w.id.1 && img.width().max(img.height()) > 128 {
+        img = img.thumbnail(128, 128);
+    }
+    let mut b = img.into_rgba8();
+    b.pixels_mut().for_each(|p| p.0.swap(0, 2)); // GPUI expects BGRA
+    let n = b.len();
+    Some((Arc::new(RenderImage::new(smallvec![image::Frame::new(b)])), n))
+}
+
+impl Images {
+    pub fn new(done: impl Fn(Loaded) + Send + Clone + 'static) -> Self {
+        let queue = Arc::new(Queue::default());
+        for _ in 0..THREADS {
+            let (q, done) = (queue.clone(), done.clone());
+            std::thread::spawn(move || {
+                loop {
+                    let w = {
+                        let mut v = q.want.lock().unwrap();
+                        loop {
+                            match v.pop() {
+                                Some(w) => break w,
+                                None => v = q.cv.wait(v).unwrap(),
+                            }
+                        }
+                    };
+                    let image = load(&w).map(|i| i.0);
+                    done(Loaded { id: w.id, rel: w.rel, image });
+                }
+            });
+        }
+        Self { slots: HashMap::new(), bytes: 0, loading: HashSet::new(), queue, tick: 0 }
+    }
+
+    pub fn get(&mut self, id: Id) -> Option<Arc<RenderImage>> {
+        let tick = self.tick;
+        // The other size is a fine stand-in while the right one loads.
+        let id = if self.slots.contains_key(&id) { id } else { (id.0, !id.1) };
+        self.slots.get_mut(&id).map(|s| {
+            s.used = tick;
+            s.image.clone()
+        })
+    }
+
+    pub fn has(&self, id: Id) -> bool {
+        self.slots.contains_key(&id)
+    }
+
+    pub fn insert(&mut self, l: &Loaded) {
+        self.loading.remove(&l.id);
+        if let Some(image) = &l.image {
+            let bytes = image.as_bytes(0).map_or(0, <[u8]>::len);
+            let slot = Slot { image: image.clone(), bytes, used: self.tick };
+            self.bytes += bytes;
+            if let Some(old) = self.slots.insert(l.id, slot) {
+                self.bytes -= old.bytes;
+            }
+        }
+    }
+
+    /// Replaces the load queue (most wanted first) and drops images over the limit.
+    pub fn frame(&mut self, want: Vec<Want>, window: &mut Window) {
+        let mut q = self.queue.want.lock().unwrap();
+        for w in q.drain(..) {
+            self.loading.remove(&w.id);
+        }
+        for w in want.into_iter().rev() {
+            if !self.slots.contains_key(&w.id) && self.loading.insert(w.id) {
+                q.push(w);
+            }
+        }
+        drop(q);
+        self.queue.cv.notify_all();
+        if self.bytes > LIMIT {
+            let mut old: Vec<_> = self.slots.iter().filter(|(_, s)| s.used < self.tick).map(|(i, s)| (s.used, *i)).collect();
+            old.sort_unstable();
+            for (_, id) in old {
+                if self.bytes <= LIMIT * 9 / 10 {
+                    break;
+                }
+                let s = self.slots.remove(&id).unwrap();
+                self.bytes -= s.bytes;
+                let _ = window.drop_image(s.image);
+            }
+        }
+        self.tick += 1;
+    }
+
+    pub fn clear(&mut self, window: &mut Window) {
+        self.queue.want.lock().unwrap().clear();
+        self.loading.clear();
+        self.bytes = 0;
+        for (_, s) in self.slots.drain() {
+            let _ = window.drop_image(s.image);
+        }
+    }
+}

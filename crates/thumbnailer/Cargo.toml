@@ -1,0 +1,16 @@
+[package]
+name = "clio-thumbnailer"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+clio-media = { path = "../media" }
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.30"
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+pollster = "0.4"
+wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12", "wgsl"] }

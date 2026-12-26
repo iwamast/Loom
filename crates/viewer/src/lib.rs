@@ -1,0 +1,125 @@
+//! Protocol and client for the `clio-viewer` process (JSON lines over stdin/stdout).
+//! It draws into a child window of the main window. Being a separate process, it can take
+//! gigabytes for an 8K texture, or crash on a damaged file, without affecting the main window,
+//! and all of its memory is returned when it exits.
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+
+/// How a mesh is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Look {
+    #[default]
+    Lit,
+    /// Lit, with the edges of the polygons on top.
+    Wire,
+    /// Laid out flat by its first UV set.
+    Uv,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Opts {
+    /// 0: colour, 1-4: a single channel (R, G, B, A) as grey.
+    pub channel: u8,
+    /// Brightness in stops.
+    pub ev: f32,
+    /// Repetitions per axis.
+    pub tiles: u8,
+    pub look: Look,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Self { channel: 0, ev: 0.0, tiles: 1, look: Look::Lit }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Cmd {
+    /// `keep` leaves the camera alone (the same file was saved again).
+    Open { seq: u64, path: PathBuf, keep: bool },
+    Opts(Opts),
+    /// Fits the content into the window.
+    Fit,
+    /// One image pixel per screen pixel.
+    ActualSize,
+    /// Forgets the content and frees its memory.
+    Close,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Info {
+    pub width: u32,
+    pub height: u32,
+    pub channels: u8,
+    pub bits: u8,
+    pub float: bool,
+    pub triangles: u64,
+    pub vertices: u64,
+    pub parts: u32,
+    pub materials: u32,
+    pub uv_sets: u32,
+    pub size: Option<[f32; 3]>,
+    pub meters: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Event {
+    /// The (hidden) child window exists.
+    Ready { hwnd: isize },
+    /// Drawn and ready to be shown.
+    Loaded { seq: u64, info: Info },
+    Failed { seq: u64, error: String, busy: bool },
+    /// Screen pixels per image pixel.
+    Zoom(f32),
+    #[serde(skip)]
+    Exited,
+}
+
+pub struct Client {
+    child: Child,
+    stdin: Option<ChildStdin>,
+}
+
+impl Client {
+    pub fn spawn(exe: &Path, parent: isize, on_event: impl Fn(Event) + Send + 'static) -> Result<Self> {
+        let mut cmd = Command::new(exe);
+        cmd.arg(parent.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = cmd.spawn().with_context(|| exe.display().to_string())?;
+        let stdin = child.stdin.take();
+        let out = BufReader::new(child.stdout.take().context("no stdout")?);
+        std::thread::spawn(move || {
+            for line in out.lines() {
+                let Ok(line) = line else { break };
+                if let Ok(e) = serde_json::from_str(&line) {
+                    on_event(e);
+                }
+            }
+            on_event(Event::Exited);
+        });
+        Ok(Self { child, stdin })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub fn send(&mut self, c: &Cmd) -> Result<()> {
+        let s = self.stdin.as_mut().context("closed")?;
+        let mut line = serde_json::to_vec(c)?;
+        line.push(b'\n');
+        s.write_all(&line)?;
+        Ok(())
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.stdin.take();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}

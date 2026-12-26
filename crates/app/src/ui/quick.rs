@@ -1,0 +1,463 @@
+//! Quick look: a large view of the selected file, drawn by the `clio-viewer` process into a
+//! child window. GPUI cannot draw on top of that window, so all controls sit around it.
+use super::details::kind_name;
+use super::frame::{button, icon_button, text};
+use super::*;
+use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts};
+use windows::Win32::Foundation::HWND;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// The process stays warm for a while, since starting the GPU takes about half a second.
+const IDLE: Duration = Duration::from_secs(60);
+/// The previous picture stays up this long before the stand-in thumbnail replaces it.
+const PATIENCE: Duration = Duration::from_millis(120);
+/// Column of facts on the right.
+const FACTS_W: f32 = 250.0;
+const TOOLS_H: f32 = 40.0;
+const NO_PREVIEW: &str = "プレビューできません";
+
+enum Load {
+    Waiting,
+    Done(Info),
+    /// Why, or nothing when files of that type cannot be looked at.
+    Failed(String),
+    /// Looking at it would download it: that is for the user to say.
+    Online,
+}
+
+struct Item {
+    rel: String,
+    key: u64,
+    /// Request number; replies to older ones are ignored.
+    seq: u64,
+    load: Load,
+}
+
+#[derive(Default)]
+pub struct QuickLook {
+    item: Option<Item>,
+    opts: Opts,
+    zoom: f32,
+    viewer: Option<Client>,
+    _events: Option<Task<()>>,
+    hwnd: isize,
+    /// Where the child window was last put, in physical pixels.
+    placed: Rc<Cell<[i32; 4]>>,
+    seq: u64,
+    generation: u64,
+    opened_at: Option<std::time::Instant>,
+}
+
+impl QuickLook {
+    pub fn is_open(&self) -> bool {
+        self.item.is_some()
+    }
+
+    fn show(&self, on: bool) {
+        if self.hwnd != 0 {
+            // Asynchronous: never wait for the other process.
+            let _ = unsafe { ShowWindowAsync(HWND(self.hwnd as *mut _), if on { SW_SHOWNA } else { SW_HIDE }) };
+        }
+    }
+
+    fn send(&mut self, c: &Cmd) {
+        if let Some(v) = &mut self.viewer {
+            if let Err(e) = v.send(c) {
+                log(|| format!("viewer: {e:#}")); // an Exited event follows
+            }
+        }
+    }
+}
+
+impl Main {
+    fn start_viewer(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
+        if self.quick.viewer.is_some() {
+            return Ok(());
+        }
+        let exe = std::env::current_exe()?.with_file_name("clio-viewer.exe");
+        let (tx, mut rx) = unbounded();
+        let v = Client::spawn(&exe, self.hwnd, move |e| drop(tx.unbounded_send(e)))?;
+        log(|| format!("viewer started pid={}", v.id()));
+        self.quick.viewer = Some(v);
+        let opts = self.quick.opts;
+        self.quick.send(&Cmd::Opts(opts));
+        self.quick._events = Some(cx.spawn(async move |this, cx| {
+            while let Some(e) = rx.next().await {
+                let r = this.update(cx, |m, cx| {
+                    m.viewer_event(e);
+                    cx.notify();
+                });
+                if r.is_err() {
+                    break;
+                }
+            }
+        }));
+        Ok(())
+    }
+
+    fn viewer_event(&mut self, e: ViewerEvent) {
+        let q = &mut self.quick;
+        match e {
+            ViewerEvent::Ready { hwnd } => {
+                q.hwnd = hwnd;
+                q.placed.set([0; 4]);
+            }
+            ViewerEvent::Loaded { seq, info } => {
+                if let Some(i) = q.item.as_mut().filter(|i| i.seq == seq) {
+                    let t = q.opened_at.take().map_or(0, |t| t.elapsed().as_millis());
+                    log(|| format!("quick look {} in {t} ms", i.rel));
+                    i.load = Load::Done(info);
+                    q.show(true);
+                }
+            }
+            ViewerEvent::Failed { seq, error, busy } => {
+                if let Some(i) = q.item.as_mut().filter(|i| i.seq == seq) {
+                    log(|| format!("quick look {} failed: {error}", i.rel));
+                    // When the other program finishes writing, the change itself opens the file again.
+                    i.load = Load::Failed(if busy { "ほかのアプリが書き込み中です".into() } else { error });
+                    q.show(false);
+                }
+            }
+            ViewerEvent::Zoom(z) => q.zoom = z,
+            ViewerEvent::Exited => {
+                log(|| "viewer exited".into());
+                (q.viewer, q.hwnd) = (None, 0);
+                if let Some(i) = &mut q.item {
+                    i.load = Load::Failed("表示用プロセスが終了しました。もう一度開いてください".into());
+                }
+            }
+        }
+    }
+
+    /// Shows the current item. `keep` leaves the camera as it is.
+    pub(super) fn open_quick(&mut self, keep: bool, cx: &mut Context<Self>) {
+        let v = self.tabs.cur();
+        // The one that was picked last may be gone while others are still selected.
+        let file = v.anchor.iter().chain(&v.selected).filter_map(|r| self.entry(r)).find(|e| e.kind != Kind::Dir).cloned();
+        let Some(e) = file else {
+            log(|| format!("nothing to look at: {:?} of {}", self.tabs.cur().anchor, self.tabs.cur().selected.len()));
+            self.note = Some("クイックルックで見るファイルを選んでください".into());
+            return cx.notify();
+        };
+        self.tabs.cur_mut().anchor = Some(e.rel.clone());
+        let Some(path) = self.open.as_ref().map(|o| o.project.abs(&e.rel)) else { return };
+        self.menu = Menu::None;
+        self.quick.seq += 1;
+        self.quick.generation += 1;
+        let seq = self.quick.seq;
+        self.quick.opened_at = Some(std::time::Instant::now());
+        let mut load = Load::Waiting;
+        if !matches!(e.kind, Kind::Image | Kind::Mesh) {
+            load = Load::Failed(String::new());
+            self.quick.show(false);
+            self.quick.send(&Cmd::Close);
+        } else if e.online {
+            load = Load::Online;
+            self.quick.show(false);
+            self.quick.send(&Cmd::Close);
+        } else if let Err(e) = self.start_viewer(cx) {
+            load = Load::Failed(format!("表示用プロセスを起動できません: {e:#}"));
+        } else {
+            self.quick.send(&Cmd::Open { seq, path, keep });
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PATIENCE).await;
+                let _ = this.update(cx, |m, _| {
+                    if m.quick.item.as_ref().is_some_and(|i| i.seq == seq && matches!(i.load, Load::Waiting)) {
+                        m.quick.show(false);
+                    }
+                });
+            })
+            .detach();
+        }
+        self.quick.item = Some(Item { rel: e.rel, key: e.key, seq, load });
+        cx.notify();
+    }
+
+    pub(super) fn close_quick(&mut self, cx: &mut Context<Self>) {
+        if self.quick.item.take().is_none() {
+            return;
+        }
+        self.quick.show(false);
+        self.quick.send(&Cmd::Close);
+        self.quick.generation += 1;
+        let g = self.quick.generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(IDLE).await;
+            let _ = this.update(cx, |m, _| {
+                if m.quick.generation == g {
+                    log(|| "viewer stopped (idle)".into());
+                    // Dropping the task first: this exit is not a failure.
+                    (m.quick._events, m.quick.viewer, m.quick.hwnd) = (None, None, 0);
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Follows changes on disk: reloads the file when it was saved, closes when it is gone.
+    pub(super) fn sync_quick(&mut self, cx: &mut Context<Self>) {
+        let Some(i) = &self.quick.item else { return };
+        match self.entry(&i.rel) {
+            None => self.close_quick(cx),
+            Some(e) if e.key != i.key => {
+                self.tabs.cur_mut().anchor = Some(i.rel.clone());
+                self.open_quick(true, cx);
+            }
+            _ => {}
+        }
+    }
+
+    fn set_opts(&mut self, f: impl FnOnce(&mut Opts), cx: &mut Context<Self>) {
+        f(&mut self.quick.opts);
+        self.quick.opts.ev = self.quick.opts.ev.clamp(-10.0, 10.0);
+        let o = self.quick.opts;
+        self.quick.send(&Cmd::Opts(o));
+        cx.notify();
+    }
+
+    fn quick_step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
+        let before = self.tabs.cur().anchor.clone();
+        self.step(by, true, window, cx);
+        if self.tabs.cur().anchor != before {
+            self.open_quick(false, cx);
+        }
+    }
+
+    pub(super) fn quick_key(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+        if e.keystroke.modifiers.control {
+            if e.keystroke.key == "c" {
+                self.copy_paths(&self.selection(), cx);
+            }
+            return;
+        }
+        let channel = |n: u8| move |o: &mut Opts| o.channel = if o.channel == n { 0 } else { n };
+        match e.keystroke.key.as_str() {
+            "space" | "escape" if !e.is_held => self.close_quick(cx),
+            "left" | "up" => self.quick_step(-1, window, cx),
+            "right" | "down" => self.quick_step(1, window, cx),
+            "r" => self.set_opts(channel(1), cx),
+            "g" => self.set_opts(channel(2), cx),
+            "b" => self.set_opts(channel(3), cx),
+            "a" => self.set_opts(channel(4), cx),
+            "t" => self.set_opts(|o| o.tiles = o.tiles % 3 + 1, cx),
+            "l" => self.set_opts(|o| o.look = Look::Lit, cx),
+            "w" => self.set_opts(|o| o.look = if o.look == Look::Wire { Look::Lit } else { Look::Wire }, cx),
+            "u" => self.set_opts(|o| o.look = if o.look == Look::Uv { Look::Lit } else { Look::Uv }, cx),
+            "[" => self.set_opts(|o| o.ev -= 0.5, cx),
+            "]" => self.set_opts(|o| o.ev += 0.5, cx),
+            "f" => self.quick.send(&Cmd::Fit),
+            "1" => self.quick.send(&Cmd::ActualSize),
+            _ => {}
+        }
+    }
+
+    pub(super) fn quick_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some((rel, message, info)) = self.quick.item.as_ref().map(|i| match &i.load {
+            Load::Waiting => (i.rel.clone(), Some(("読み込み中…".to_string(), false)), None),
+            Load::Done(info) => (i.rel.clone(), None, Some(info.clone())),
+            Load::Failed(_) => (i.rel.clone(), Some((NO_PREVIEW.to_string(), true)), None),
+            Load::Online => (i.rel.clone(), Some(("オンラインのみのファイルかもしれません。表示するとダウンロードします".to_string(), false)), None),
+        }) else {
+            return div().into_any_element();
+        };
+        let online = matches!(self.quick.item.as_ref().map(|i| &i.load), Some(Load::Online));
+        let Some(entry) = self.entry(&rel).cloned() else { return div().into_any_element() };
+        let failed = matches!(&message, Some((_, true)));
+        let why = match self.quick.item.as_ref().map(|i| &i.load) {
+            Some(Load::Failed(w)) if !w.is_empty() => Some(w.clone()),
+            _ => None,
+        };
+        // Stand-in until the viewer has drawn the real thing on top.
+        let t = th();
+        let (all_w, all_h) = (f32::from(window.viewport_size().width) / t.scale, f32::from(window.viewport_size().height) / t.scale);
+        let (w, h) = ((all_w * 0.8).max(800.0).min(all_w - 32.0), ((all_h - 40.0) * 0.86).max(470.0).min(all_h - 40.0 - 24.0));
+        let side = f32::from(s((w - FACTS_W).min(h - TOOLS_H) - 24.0)).max(64.0);
+        let picture = (!failed || entry.thumb == ThumbState::Ready).then(|| self.picture(&entry, side, window.scale_factor()));
+        let (hwnd, placed) = (self.quick.hwnd, self.quick.placed.clone());
+        let place = canvas(
+            move |b, window, _| {
+                let s = window.scale_factor();
+                let at = [b.left(), b.top(), b.size.width, b.size.height].map(|v| (f32::from(v) * s).round() as i32);
+                if hwnd != 0 && placed.get() != at {
+                    placed.set(at);
+                    let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                    let _ = unsafe { SetWindowPos(HWND(hwnd as *mut _), None, at[0], at[1], at[2], at[3], flags) };
+                }
+            },
+            |_, _, _, _| {},
+        );
+        let view = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .overflow_hidden()
+            .bg(rgb(t.quick))
+            .children(picture.map(|p| {
+                let p = div().size(px(side)).flex_none().child(p);
+                div().absolute().size_full().flex().items_center().justify_center().child(p)
+            }))
+            .children(message.map(|(m, bad)| {
+                let label = div().max_w(relative(0.9)).px(s(12.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(th().band)).text_color(rgb(if bad { th().text } else { th().dim })).child(div().text_center().child(m))
+                    .children(why.map(|w| div().text_center().text_size(s(th().size_small)).text_color(rgb(th().dim)).child(w)));
+                div().absolute().size_full().flex().items_end().justify_center().pb(s(24.0)).flex_col().items_center().justify_end().gap(s(8.0)).child(label).when(online, |d| {
+                    let rel = rel.clone();
+                    d.child(button("fetch", "ダウンロードして表示").on_click(cx.listener(move |m, _, _, cx| {
+                        m.outside.fetch(&rel);
+                        m.open_quick(false, cx);
+                    })))
+                })
+            }))
+            .child(place.absolute().size_full());
+        // Inset, so that the square viewer window leaves the panel's round corners alone.
+        let stage = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(t.quick)).rounded_l(s(9.0))
+            .child(div().flex_1().min_h_0().p(s(4.0)).flex().flex_col().child(view))
+            .child(self.quick_tools(&entry, info.as_ref(), cx));
+        let panel = div()
+            .w(s(w))
+            .h(s(h))
+            .flex()
+            .bg(rgb(t.preview))
+            .border_1()
+            .border_color(rgb(t.popup_edge))
+            .rounded(s(10.0))
+            .shadow_lg()
+            .occlude()
+            .text_size(s(t.size_list))
+            .child(stage)
+            .child(self.quick_facts(&entry, info, cx));
+        deferred(
+            div()
+                .id("quick")
+                .absolute()
+                .size_full()
+                .top_0()
+                .left_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x00000099))
+                .occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(|m, _, _, cx| m.close_quick(cx)))
+                .child(panel.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())),
+        )
+        .into_any_element()
+    }
+
+    /// Below the picture: nothing can be drawn on top of it.
+    fn quick_tools(&self, e: &Entry, info: Option<&Info>, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let o = self.quick.opts;
+        let on = |b: Stateful<Div>, active: bool| b.when(active, |b| b.bg(rgb(t.selected)).border_color(rgb(t.accent)));
+        let mut bar = div().h(s(TOOLS_H)).flex_none().flex().items_center().gap(s(4.0)).px(s(10.0)).bg(rgb(t.side)).rounded_bl(s(9.0)).border_t_1().border_color(rgb(t.edge));
+        let gap = || div().w(s(8.0)).flex_none();
+        let mut help = "";
+        if e.kind == Kind::Image {
+            for (n, label) in ["RGB", "R", "G", "B", "A"].into_iter().enumerate() {
+                let b = button(("channel", n), label).on_click(cx.listener(move |m, _, _, cx| m.set_opts(|o| o.channel = n as u8, cx)));
+                bar = bar.child(on(b, o.channel == n as u8));
+            }
+            let ev = format!("明るさ {:+.1}", o.ev);
+            bar = bar
+                .child(gap())
+                .child(button("darker", "−").on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.ev -= 0.5, cx))))
+                .child(on(button("ev", ev), o.ev != 0.0).on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.ev = 0.0, cx))))
+                .child(button("brighter", "＋").on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.ev += 0.5, cx))))
+                .child(gap())
+                .child(on(button("tiles", format!("タイル {0}×{0}", o.tiles)), o.tiles > 1).on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.tiles = o.tiles % 3 + 1, cx))))
+                .child(button("fit", "全体").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))))
+                .child(button("actual", "100%").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::ActualSize))));
+        } else if e.kind == Kind::Mesh {
+            for (n, (look, label)) in [(Look::Lit, "Lit"), (Look::Wire, "Wire"), (Look::Uv, "UV")].into_iter().enumerate() {
+                bar = bar.child(on(button(("look", n), label), o.look == look).px(s(10.0)).on_click(cx.listener(move |m, _, _, cx| m.set_opts(|o| o.look = look, cx))));
+            }
+            bar = bar.child(gap()).child(button("fit", "視点を戻す").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))));
+            help = match (o.look, info) {
+                (Look::Uv, Some(i)) if i.uv_sets == 0 => "このモデルには UV がありません",
+                (Look::Uv, _) => "青: 表向き　橙: 反転した面",
+                _ => "",
+            };
+        }
+        bar.child(text(help).flex_1().min_w_0().text_right().text_size(s(t.size_small)).text_color(rgb(t.faint)))
+    }
+
+    fn quick_facts(&self, e: &Entry, info: Option<Info>, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let place = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(e.rel.rsplit_once('/').map_or("", |(d, _)| d), self.prefs.full_paths));
+        let mut rows = vec![("種類", if e.kind == Kind::Other { kind_name(e) } else { format!("{}（{}）", kind_name(e), e.ext().to_uppercase()) }), ("場所", place)];
+        // What the thumbnail worker knows already stands in until the viewer has read the file.
+        let i = info.unwrap_or_else(|| Info {
+            width: e.meta.width.unwrap_or(0), height: e.meta.height.unwrap_or(0), bits: e.meta.bits.unwrap_or(0) as _, channels: e.meta.channels.unwrap_or(0) as _, float: e.meta.float,
+            triangles: e.meta.triangles.unwrap_or(0), vertices: e.meta.vertices.unwrap_or(0), parts: e.meta.parts.unwrap_or(0), materials: u32::MAX, ..Default::default()
+        });
+        if e.kind == Kind::Image && i.width > 0 {
+            rows.push(("解像度", format!("{} × {}", i.width, i.height)));
+            rows.push(("ビット深度", format!("{} bit{} × {} ch", i.bits, if i.float { " float" } else { "" }, i.channels)));
+            rows.push(("表示倍率", format!("{:.0}%", self.quick.zoom * 100.0)));
+        }
+        if e.kind == Kind::Mesh && i.triangles > 0 {
+            rows.push(("頂点", listing::thousands(i.vertices)));
+            rows.push(("三角形", listing::thousands(i.triangles)));
+            let known = i.materials != u32::MAX;
+            rows.push(("マテリアル", if known { i.materials.to_string() } else { "…".into() }));
+            rows.push(("UV", match i.uv_sets {
+                _ if !known => "…".into(),
+                0 => "なし".into(),
+                n => format!("{n} セット"),
+            }));
+            rows.push(("メッシュ数", i.parts.to_string()));
+            if let Some(s) = i.size {
+                rows.push(("寸法", dimensions(s, i.meters)));
+            }
+        }
+        rows.push(("サイズ", listing::file_size(e.size)));
+        rows.push(("更新日時", local_time(e.mtime)));
+        let rows = rows.into_iter().map(|(k, v)| {
+            div().flex().gap(s(8.0)).child(div().w(s(70.0)).flex_none().text_color(rgb(t.faint)).child(k))
+                .child(div().flex_1().min_w_0().pt(s(1.0)).font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(v))
+        });
+        let help: &[&str] = match e.kind {
+            Kind::Image => &["ドラッグ　移動", "ホイール　拡大・縮小", "R G B A　チャンネル", "T　タイル表示", "[ ]　明るさ", "F　全体　　1　等倍"],
+            Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　W　Wire　　U　UV", "F　視点を戻す"],
+            _ => &[],
+        };
+        let help: Vec<_> = help.iter().chain(&["← →　前後のアセット", "Space / Esc　閉じる"]).copied().collect();
+        // The picture is another window that nothing can be drawn over: the text stays in this column.
+        let help = self.help_in("quick-help", "クイックルックの操作", &help, FACTS_W - 24.0, true, cx);
+        div().w(s(FACTS_W)).flex_none().h_full().flex().flex_col().border_l_1().border_color(rgb(t.edge))
+            .child(
+                div().flex_none().flex().items_start().gap(s(4.0)).pl(s(14.0)).pr(s(6.0)).pt(s(8.0)).pb(s(6.0))
+                    .child(div().flex_1().min_w_0().pt(s(3.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(e.name().to_string()))
+                    .child(help)
+                    .child(icon_button("close-quick", "close", "閉じる（Space / Esc）", false).on_click(cx.listener(|m, _, _, cx| m.close_quick(cx)))),
+            )
+            .child(div().id("quick-facts").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(s(6.0)).px(s(14.0)).py(s(6.0)).children(rows))
+    }
+}
+
+/// Width (X), height (Y) and depth (Z).
+fn dimensions(s: [f32; 3], meters: bool) -> String {
+    let largest = s.iter().copied().fold(0.0, f32::max);
+    let (f, unit) = match meters {
+        true if largest < 1.0 => (100.0, " cm"),
+        true => (1.0, " m"),
+        false => (1.0, "（単位の情報なし）"),
+    };
+    let n = |v: f32| {
+        let v = v * f;
+        if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.2}") }
+    };
+    format!("幅 {} × 高さ {} × 奥行 {}{unit}", n(s[0]), n(s[1]), n(s[2]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dimensions;
+
+    #[test]
+    fn sizes_are_readable() {
+        assert_eq!(dimensions([12.5, 3.0, 0.25], true), "幅 12.50 × 高さ 3.00 × 奥行 0.25 m");
+        assert_eq!(dimensions([0.5, 0.25, 0.1], true), "幅 50.00 × 高さ 25.00 × 奥行 10.00 cm");
+        assert_eq!(dimensions([250.4, 1.0, 1.0], false), "幅 250 × 高さ 1.00 × 奥行 1.00（単位の情報なし）");
+    }
+}
