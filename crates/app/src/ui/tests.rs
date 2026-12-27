@@ -1635,8 +1635,71 @@ fn colours_of_folders(cx: &mut TestAppContext) {
     };
     assert!(v.iter().any(|x| x == "color"));
     u.pick("color");
-    u.pick("paint:18336");
-    assert_eq!((color(&mut u, "A"), color(&mut u, "A/B")), (Some(0x0047a0), None));
+    let typed = |u: &mut Ui, i: usize, t: &str| {
+        u.main.update_in(u.cx, |m, w, cx| {
+            let i = m.picker.as_ref().unwrap().inputs[i].clone();
+            i.update(cx, |i, cx| i.select_all(cx));
+            w.focus(&i.read(cx).focus.clone(), cx);
+        });
+        u.settle();
+        u.cx.simulate_input(t);
+        u.settle();
+    };
+    let used = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.set.used.clone());
+    // Seen at once, but only kept when it is chosen.
+    typed(&mut u, 0, "#2f7d6b");
+    assert_eq!((u.main.read_with(u.cx, |m, _| m.tint("A")), color(&mut u, "A")), (0x2f7d6b, None));
+    u.keys("escape");
+    assert!(u.main.read_with(u.cx, |m, _| m.picker.is_none() && m.tint("A") == th().folder[0]) && used(&mut u).is_empty());
+    let open = |u: &mut Ui, v: &[&str]| {
+        u.menu_on(context::On::Items, v);
+        u.pick("color");
+    };
+    open(&mut u, &["A"]);
+    typed(&mut u, 0, "#0047a0");
+    u.keys("enter");
+    // One of those that are always there is not remembered.
+    assert_eq!((color(&mut u, "A"), color(&mut u, "A/B"), used(&mut u).len()), (Some(0x0047a0), None, 0));
+    open(&mut u, &["A"]);
+    typed(&mut u, 3, "161");
+    u.keys("enter");
+    assert_eq!((color(&mut u, "A"), used(&mut u)), (Some(0x0047a1), vec![0x0047a1]));
+    // Keys in the area and the strip; Tab stays in the panel.
+    open(&mut u, &["A"]);
+    u.keys("down");
+    assert!(u.main.read_with(u.cx, |m, _| m.picker.as_ref().unwrap().rgb & 0xff) < 0xa1);
+    for _ in 0..40 {
+        u.keys("tab");
+        assert!(u.main.update_in(u.cx, |m, w, cx| w.focused(cx).is_some_and(|f| f != m.focus)));
+    }
+    u.main.update(u.cx, |m, cx| m.turn_picker(picker::Page::Signs, cx));
+    u.settle();
+    u.main.update(u.cx, |m, cx| m.turn_picker(picker::Page::Windows, cx));
+    u.settle();
+    // An icon is seen at once. The panel stays, also after a click beside it, and a click there does nothing else.
+    let icon = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.icon_of_folder("A"), m.folders.icon("A").map(str::to_string)));
+    let sign = Some("glyph:E80F".to_string());
+    u.main.update(u.cx, |m, cx| m.choose_icon(Some("glyph:E80F".into()), cx));
+    u.settle();
+    let beside = point(px(1200.0), px(600.0));
+    u.cx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::default());
+    u.cx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::default());
+    u.settle();
+    assert!(u.main.read_with(u.cx, |m, _| m.picker.is_some() && m.tabs.cur().selected.len() == 1));
+    assert_eq!(icon(&mut u), (sign.clone(), None));
+    u.keys("escape");
+    assert_eq!(icon(&mut u), (None, None));
+    open(&mut u, &["A"]);
+    u.main.update(u.cx, |m, cx| m.choose_icon(Some("glyph:E80F".into()), cx));
+    u.settle();
+    u.main.update_in(u.cx, |m, w, cx| m.save_picker(w, cx));
+    u.settle();
+    // The colour was not touched.
+    assert_eq!(icon(&mut u), (sign.clone(), sign));
+    assert_eq!(color(&mut u, "A"), Some(0x0047a1));
+    open(&mut u, &["A"]);
+    typed(&mut u, 0, "#0047a0");
+    u.keys("enter");
     u.select(&["A"]);
     u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
     u.keys("f2");
@@ -1644,9 +1707,27 @@ fn colours_of_folders(cx: &mut TestAppContext) {
     u.keys("enter");
     u.listed(&["Z", "c.txt"]);
     assert_eq!((color(&mut u, "A"), color(&mut u, "Z")), (None, Some(0x0047a0)));
-    u.menu_on(context::On::Color, &["Z"]);
-    u.pick("paint:");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.folders.icon("Z").map(str::to_string)), Some("glyph:E80F".into()));
+    open(&mut u, &["Z"]);
+    u.main.update_in(u.cx, |m, w, cx| m.choose_color(th().folder[0], w, cx));
+    u.settle();
+    assert!(u.main.read_with(u.cx, |m, _| m.picker.is_some()) && color(&mut u, "Z").is_some());
+    u.main.update_in(u.cx, |m, w, cx| m.save_picker(w, cx));
+    u.settle();
     assert_eq!(color(&mut u, "Z"), None);
+    // The accent: the whole app shows it, and gets the old one back.
+    let accent = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (th().accent, m.set.look.accent));
+    let before = accent(&mut u).1;
+    for (key, want) in [("escape", (before, before)), ("enter", (0xc2563f, 0xc2563f))] {
+        u.main.update_in(u.cx, |m, w, cx| m.open_picker(picker::For::Accent, point(px(300.0), px(200.0)), w, cx));
+        u.settle();
+        typed(&mut u, 0, "#c2563f");
+        assert_eq!(accent(&mut u), (0xc2563f, before));
+        u.keys(key);
+        assert_eq!(accent(&mut u), want);
+    }
+    assert_eq!(used(&mut u), [0xc2563f, 0x0047a1]);
+    u.main.update_in(u.cx, |m, w, cx| m.restyle(|l| l.accent = before, w, cx));
 }
 
 // ---- settings ----
@@ -2157,7 +2238,7 @@ fn tools_in_another_order(cx: &mut TestAppContext) {
     assert_eq!(top(&mut u), first);
     u.main.update_in(u.cx, |m, w, cx| {
         m.mouse_up(w, cx);
-        ["sort", "filter", "view", "back"].iter().for_each(|x| m.set.bars.take(x));
+        ["filter", "view", "back"].iter().for_each(|x| m.set.bars.take(x));
         cx.notify();
     });
     u.settle();
@@ -3052,4 +3133,75 @@ fn looks_of_the_model_window(cx: &mut TestAppContext) {
     let s = stage(&mut u);
     assert_eq!((s.look, s.view, s.grid, s.numbers), (Look::Uv, View::Side, true, false));
     assert_eq!((s.ground, s.font), (crate::theme::th().quick, crate::theme::th().font.family.to_string()));
+}
+
+#[gpui::test]
+fn the_name_gives_way_to_the_details(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.png"]);
+    let wide = |u: &mut Ui, id: &str| u.main.read_with(u.cx, |m, _| f32::from(m.head_places(0).into_iter().find(|h| h.0 == id).unwrap().1.size.width));
+    let details = |u: &mut Ui, open: bool| {
+        u.main.update(u.cx, |m, cx| {
+            m.layout.details_open = open;
+            cx.notify();
+        });
+        u.settle();
+    };
+    let drag = |u: &mut Ui, id: &str, by: f32| {
+        let b = u.main.read_with(u.cx, |m, _| m.head_places(0).into_iter().find(|h| h.0 == id).unwrap().1);
+        let from = point(b.right() + px(8.0), b.center().y);
+        u.cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+        for x in [2.0, by] {
+            u.cx.simulate_mouse_move(from + point(px(x), px(0.0)), MouseButton::Left, Modifiers::default());
+            u.settle();
+        }
+        u.drop(from + point(px(by), px(0.0)));
+    };
+    details(&mut u, false);
+    // The name gets a width of its own that just fits.
+    drag(&mut u, "name", -10.0);
+    let (name, time) = (wide(&mut u, "name"), wide(&mut u, "time"));
+    details(&mut u, true);
+    let less = wide(&mut u, "name");
+    assert!(less < name - 50.0, "{less} {name}");
+    assert_eq!(wide(&mut u, "time"), time);
+    let ends = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.head_places(0).last().unwrap().1.right(), m.pane_at[0].get().right()));
+    let (end, pane) = ends(&mut u);
+    assert!(end <= pane, "{end:?} {pane:?}");
+    // It comes back with the room.
+    details(&mut u, false);
+    assert_eq!(wide(&mut u, "name"), name);
+    // Another border is moved while it gives way: the name stays where it is seen.
+    details(&mut u, true);
+    drag(&mut u, "time", 60.0);
+    assert_eq!((wide(&mut u, "name"), wide(&mut u, "time")), (less.round(), time + 60.0));
+    // What was made wider than the pane stays so.
+    let (end, pane) = ends(&mut u);
+    assert!(end > pane, "{end:?} {pane:?}");
+}
+
+#[gpui::test]
+fn no_gap_behind_the_tabs(cx: &mut TestAppContext) {
+    let long = "A folder with quite a long name that no tab has room for";
+    let mut u = ui(cx, &[&format!("{long}/a.png"), "B/b.png"]);
+    u.go(long);
+    u.main.update(u.cx, |m, cx| m.split(false, cx));
+    u.settle();
+    u.main.update(u.cx, |m, cx| m.open_tab(long.into(), cx));
+    u.settle();
+    u.main.read_with(u.cx, |m, _| {
+        let (row, last) = (m.tab_scroll.bounds(), m.tab_scroll.bounds_for_item(1).unwrap());
+        assert!((row.right() - last.right()).abs() < px(1.0), "{row:?} {last:?}");
+        assert_eq!(last.size.width, px(200.0));
+    });
+}
+
+#[gpui::test]
+fn long_names_of_tiles_go_on_below(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.png", "T_Bld_PlasterWall_Damaged_01_BaseColor.png", "D/b.png"]);
+    let lines = |u: &mut Ui| u.main.update_in(u.cx, |m, w, _| m.name_lines(0, 130.0, w));
+    assert!(lines(&mut u) > 1);
+    u.keys("ctrl-1");
+    u.settle();
+    u.go("D");
+    assert_eq!(lines(&mut u), 1);
 }

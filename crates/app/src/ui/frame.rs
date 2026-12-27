@@ -6,7 +6,7 @@ use super::*;
 pub(super) const SIDE: Range<f32> = 160.0..360.0;
 pub(super) const DETAILS: Range<f32> = 240.0..520.0;
 const STRIP: f32 = 30.0;
-const TITLE_H: f32 = 40.0;
+pub(super) const TITLE_H: f32 = 40.0;
 const STATUS_H: f32 = 22.0;
 /// The button for the project has its label in windows at least this wide.
 const LABEL_FROM: f32 = 1100.0;
@@ -351,8 +351,10 @@ impl Main {
             format!("{}　·　プロジェクト全体 {} アセット", self.place_text(&self.tabs.cur().p.folder), listing::thousands(self.assets as u64))
         });
         let right = self.open.as_ref().map(|_| {
-            let index = if self.indexed { "読み込み済み ✓" } else { "読み込み中…" };
-            format!("{index}　·　サムネイル生成 {} 件待ち", listing::thousands(self.pending as u64))
+            // Nothing to say once all is done.
+            let index = (!self.indexed).then(|| "読み込み中…".to_string());
+            let pictures = (self.pending > 0).then(|| format!("サムネイル生成 残り {} 件", listing::thousands(self.pending as u64)));
+            index.into_iter().chain(pictures).collect::<Vec<_>>().join("　·　")
         });
         let (message, color) = match (&self.error, &self.note) {
             (Some(e), _) => (e.clone(), t.warn),
@@ -388,6 +390,7 @@ impl Render for Main {
         if let Some(t) = self.typed.take() {
             window.on_next_frame(move |_, _| log(|| format!("result shown after {:.0} ms", t.elapsed().as_secs_f64() * 1e3)));
         }
+        self.dots = window.scale_factor();
         let begun = std::time::Instant::now();
         let timed = [Drag::Width, Drag::ShelfEdge, Drag::Column, Drag::Tab, Drag::SideRow].iter().any(|d| self.drag == Some(*d));
         QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || matches!(self.drag, Some(Drag::Column | Drag::Tab | Drag::Shelf)) || self.help.is_open());
@@ -435,6 +438,7 @@ impl Render for Main {
             .chain(self.progress(window, cx).map(IntoElement::into_any_element))
             .chain(self.dialog(window, cx).map(IntoElement::into_any_element))
             .chain(self.context_menu(window, cx))
+            .chain(self.picker_panel(window, cx))
             // For measurements: from the start of drawing until everything is painted.
             .chain(timed.then(|| canvas(|_, _, _| {}, move |_, _, _, _| log(|| format!("drawn in {:.2} ms", begun.elapsed().as_secs_f64() * 1e3))).absolute().size_0().into_any_element()))
             .collect();

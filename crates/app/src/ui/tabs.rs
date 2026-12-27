@@ -246,15 +246,15 @@ impl Main {
         self.change_tabs(|m| m.tabs.tab_mut().close_pane(), cx);
     }
 
-    fn tab_face(&self, id: usize) -> (String, Option<(&'static str, u32)>) {
+    fn tab_face(&self, id: usize) -> (String, Option<String>) {
         self.tabs.list.iter().find(|t| t.id == id).map_or(Default::default(), |t| {
             let names: Vec<_> = t.panes.iter().map(|v| self.place_name(&v.p.folder)).collect();
-            (names.join("　|　"), Some(("folder", self.tint(&t.panes[0].p.folder))))
+            (names.join("　|　"), Some(t.panes[0].p.folder.clone()))
         })
     }
 
-    fn pane_face(&self, v: &work::View) -> (String, Option<(&'static str, u32)>) {
-        (self.place_name(&v.p.folder), Some(("folder", self.tint(&v.p.folder))))
+    fn pane_face(&self, v: &work::View) -> (String, Option<String>) {
+        (self.place_name(&v.p.folder), Some(v.p.folder.clone()))
     }
 
     fn hold_tab(&mut self, id: usize, from: Point<Pixels>) {
@@ -363,7 +363,7 @@ impl Main {
         let name = below.then(|| {
             let (name, pic) = if h.pane { self.pane_face(self.tabs.cur()) } else { self.tab_face(h.id) };
             let tag = div().flex().items_center().gap(s(5.0)).px(s(8.0)).py(s(4.0)).max_w(s(300.0)).rounded(s(t.r_button)).bg(rgb(t.tab)).border_1().border_color(rgb(if h.side.is_some() || into.is_some() { t.accent } else { t.raised_edge })).shadow_md()
-                .text_size(s(t.size_list)).text_color(rgb(t.strong)).children(pic.map(|p| icon(p.0, 14.0, p.1))).child(div().min_w_0().truncate().child(name));
+                .text_size(s(t.size_list)).text_color(rgb(t.strong)).children(pic.map(|p| self.folder_sign(&p, 14.0))).child(div().min_w_0().truncate().child(name));
             deferred(anchored().position(h.from + point(s(12.0), s(12.0))).snap_to_window_with_margin(px(4.0)).child(tag)).with_priority(3).into_any_element()
         });
         area.into_iter().chain(name).collect()
@@ -386,8 +386,8 @@ impl Main {
                 let name = self.place_name(&v.p.folder);
                 let above = above.next().filter(|a| !a.is_empty());
                 let sign = match places::coll_of(&v.p.folder) {
-                    Some(c) => icon(if self.is_auto(c) { "auto" } else { "boxes" }, 13.0, if on { t.dim_on } else { t.dim }),
-                    None => icon("folder", 14.0, self.tint(&v.p.folder)),
+                    Some(c) => icon(if self.is_auto(c) { "auto" } else { "boxes" }, 13.0, if on { t.dim_on } else { t.dim }).into_any_element(),
+                    None => self.folder_sign(&v.p.folder, 14.0),
                 };
                 let here = on && j == tab.at && tab.panes.len() > 1;
                 div().flex().items_center().gap(s(5.0)).px(s(6.0)).py(s(2.0)).rounded(s(t.r_button)).flex_1().min_w_0()
@@ -454,16 +454,20 @@ impl Main {
         });
         let open = self.open.is_some();
         let tabs = if open { tabs } else { vec![] };
+        // Said outright: from long names the row would reckon a width that its tabs do not take, and leave a gap.
+        let wide = tabs.len() as f32 * (TAB_W + 2.0) - 2.0;
         div().flex_none().w_full().h(s(TABS_H)).pt(s(4.0)).px(s(6.0)).flex().gap(s(2.0))
-            .child(div().id("tabs").min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs))
+            .child(div().id("tabs").flex_basis(s(wide.max(0.0))).flex_grow_0().flex_shrink(1.0).min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs))
             .children(setup)
             .children(open.then_some(add))
     }
 }
 
+const TAB_W: f32 = 200.0;
+
 /// All tabs are as wide as each other, and get narrower when there are many.
 fn tab_size(d: Stateful<Div>) -> Stateful<Div> {
-    d.h(s(30.0)).flex_basis(s(200.0)).flex_grow_0().flex_shrink(1.0).min_w(s(110.0))
+    d.h(s(30.0)).flex_basis(s(TAB_W)).flex_grow_0().flex_shrink(1.0).min_w(s(110.0))
 }
 
 #[cfg(test)]

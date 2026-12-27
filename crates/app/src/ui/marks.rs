@@ -237,7 +237,7 @@ impl Main {
         };
         if outside(&path) && clio_catalog::is_program(&path) {
             let hwnd = self.hwnd;
-            let job = cx.background_executor().spawn(async move { win::pick_files(hwnd, "新しい場所を選ぶ", true) });
+            let job = cx.background_executor().spawn(async move { win::pick_files(hwnd, "新しい場所を選ぶ", Some(win::PROGRAMS)) });
             return cx.spawn_in(window, async move |this, cx| {
                 if let Some(p) = job.await.into_iter().next() {
                     let _ = this.update(cx, |m, cx| m.repoint(link, &path, &p, cx));
@@ -330,7 +330,7 @@ impl Main {
         if self.tabs.cur().selected.iter().any(|r| outside(r)) {
             let star = self.star(&self.tabs.cur().selected.iter().filter(|r| self.can_link(r)).cloned().collect::<Vec<_>>(), cx);
             return div().flex_none().child(band("タグ").mx(s(6.0)).pl(s(12.0)).pr(s(4.0)).child(star)).child(
-                div().px(s(12.0)).pt(s(8.0)).quiet(th().dim).text_size(s(th().size_small)).child("外部フォルダのファイルには、タグとコレクションは使えません（プロジェクトに入れると使えます）"),
+                div().px(s(12.0)).pt(s(8.0)).quiet(th().dim).text_size(s(th().size_small)).child("外部フォルダのファイルには付けられません"),
             );
         }
         let sel: Vec<String> = self.tabs.cur().selected.iter().filter(|r| self.entries.contains_key(*r)).cloned().collect();

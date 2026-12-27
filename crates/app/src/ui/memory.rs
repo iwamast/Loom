@@ -17,7 +17,7 @@ pub(super) const COLUMNS: [(&str, &str, f32); 9] = [
 const USUAL: usize = 4;
 
 /// What can be below the name of a tile. The first one is, until the user chooses.
-pub(super) const TILE_LINES: [(&str, &str); 5] = [("kind", "種類（既定）"), ("dims", "解像度"), ("time", "更新日時"), ("size", "サイズ"), ("none", "なし")];
+pub(super) const TILE_LINES: [(&str, &str); 5] = [("kind", "種類"), ("dims", "解像度"), ("time", "更新日時"), ("size", "サイズ"), ("none", "なし")];
 
 pub(super) fn column_name(id: &str) -> &'static str {
     COLUMNS.iter().find(|c| c.0 == id).map_or("", |c| c.1)

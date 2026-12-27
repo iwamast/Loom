@@ -2,7 +2,7 @@
 use super::slides::Way;
 use super::tabs::Middle;
 use super::context::On;
-use super::places::{coll_of, shades};
+use super::places::coll_of;
 use super::frame::{button, text, tip};
 use super::frame::Drag;
 use super::memory::{NAME, column_name};
@@ -14,6 +14,9 @@ const PAD: f32 = 8.0;
 const GAP: f32 = 6.0;
 /// Below the picture: strip, name and one more line.
 const LABEL_H: f32 = 43.0;
+/// Each further line of a long name, and how many there can be in all.
+const NAME_H: f32 = 17.0;
+const NAME_LINES: usize = 3;
 /// One more line for the folder a search result is in.
 const PLACE_H: f32 = 14.0;
 /// Width of the folder beside a name in the list.
@@ -75,14 +78,31 @@ pub(super) struct HeadDrag {
     pub(super) to: Option<Option<&'static str>>,
 }
 
+/// Width of a list with columns of these widths.
+pub(super) fn need(cells: impl Iterator<Item = f32>) -> f32 {
+    24.0 + cells.map(|w| w + BETWEEN).sum::<f32>() - BETWEEN
+}
+
 /// The picture of a folder, `w` pixels wide.
-fn folder(w: f32, colors: [u32; 4]) -> Div {
+pub(super) fn folder(w: f32, colors: [u32; 4]) -> Div {
     let [a, b, c, d] = colors;
     let r = px(w * 0.05);
     div().w(px(w)).h(px(w * 0.74)).relative()
         .child(div().absolute().top_0().left(px(w * 0.02)).w(px(w * 0.42)).h(px(w * 0.2)).rounded_t(r).bg(shade(c, d)))
         .child(div().absolute().top(px(w * 0.09)).left(px(w * 0.02)).w(px(w * 0.96)).h(px(w * 0.2)).rounded_t(r).bg(shade(c, d)))
         .child(div().absolute().top(px(w * 0.18)).left(px(w * 0.02)).w(px(w * 0.96)).h(px(w * 0.54)).rounded(r).bg(shade(a, b)))
+}
+
+/// An icon in the middle, on whole pixels of the screen, where it is as sharp as Windows made it. `n`: how many it has.
+pub(super) fn sharp(image: std::sync::Arc<RenderImage>, n: u32) -> impl IntoElement {
+    let draw = move |b: Bounds<Pixels>, _: (), w: &mut Window, _: &mut App| {
+        let k = w.scale_factor();
+        let at = |v: Pixels, len: Pixels| px(((f32::from(v) + f32::from(len) / 2.0) * k - n as f32 / 2.0).floor() / k);
+        let side = px(n as f32 / k);
+        let b = Bounds::new(point(at(b.left(), b.size.width), at(b.top(), b.size.height)), size_of(side));
+        let _ = w.paint_image(b, b, Corners::default(), image, 0, false);
+    };
+    canvas(|_, _, _| (), draw).size_full()
 }
 
 impl Main {
@@ -102,8 +122,9 @@ impl Main {
     }
 
     /// `size` in pixels before the display's own scaling.
-    fn folder_picture(&self, e: &Entry, size: f32) -> Div {
-        folder((size * 0.78).min(220.0), self.folders.color(&e.rel).map_or(th().folder, shades))
+    fn folder_picture(&self, e: &Entry, size: f32, scale: f32) -> Div {
+        let icon = self.icon_of_folder(&e.rel);
+        self.folder_art(self.tried(&e.rel).or(self.folders.color(&e.rel)), icon.as_deref(), (size * 0.78).min(220.0), scale)
     }
 
     pub(super) fn picture(&mut self, e: &Entry, size: f32, scale: f32) -> AnyElement {
@@ -116,7 +137,7 @@ impl Main {
         let small = size < 40.0;
         let center = div().size_full().flex().items_center().justify_center();
         if e.kind == Kind::Dir {
-            return if small { center.child(icon("folder", 15.0, self.tint(&e.rel))) } else { center.child(self.folder_picture(e, size)) }.into_any_element();
+            return if small { center.child(self.folder_sign(&e.rel, if size < f32::from(s(24.0)) { 15.0 } else { 22.0 })) } else { center.child(self.folder_picture(e, size, scale)) }.into_any_element();
         }
         let (label, color) = match e.thumb {
             ThumbState::Failed => ("!".to_string(), t.warn),
@@ -137,15 +158,7 @@ impl Main {
         let Some(Some(image)) = self.shell.get(shellicon::of(path, key, there), n) else {
             return center.child(icon("file", 14.0, th().dim)).into_any_element();
         };
-        // On whole pixels of the screen, where it is as sharp as Windows made it.
-        let draw = move |b: Bounds<Pixels>, _: (), w: &mut Window, _: &mut App| {
-            let k = w.scale_factor();
-            let at = |v: Pixels, len: Pixels| px(((f32::from(v) + f32::from(len) / 2.0) * k - n as f32 / 2.0).floor() / k);
-            let side = px(n as f32 / k);
-            let b = Bounds::new(point(at(b.left(), b.size.width), at(b.top(), b.size.height)), size_of(side));
-            let _ = w.paint_image(b, b, Corners::default(), image, 0, false);
-        };
-        canvas(|_, _, _| (), draw).size_full().into_any_element()
+        sharp(image, n).into_any_element()
     }
 
     fn item(&self, p: usize, e: &Entry, id: usize, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -236,6 +249,23 @@ impl Main {
         }
     }
 
+    /// Lines that the longest name needs in tiles of this width. All rows are equally high, so it counts for all of them.
+    pub(super) fn name_lines(&self, p: usize, w: f32, window: &Window) -> usize {
+        let mut longest = (0, "");
+        for rel in self.tabs.pane(p).items.iter() {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            // A letter takes half a wide one for each of its bytes at most.
+            if name.len() > longest.0 {
+                longest = longest.max((widths::letters(name), name));
+            }
+        }
+        let t = th();
+        let run = TextRun { len: longest.1.len(), font: Font { weight: FontWeight::MEDIUM, ..t.font.clone() }, color: rgb(0).into(), background_color: None, underline: None, strikethrough: None };
+        // A little less than there is: others of that length may have wider letters.
+        let lines = window.text_system().shape_text(longest.1.to_string().into(), s(t.size_list), &[run], Some(s((w - 16.0) * 0.95)), None);
+        lines.map_or(1, |l| l.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>()).clamp(1, NAME_LINES)
+    }
+
     fn tile_rows(&mut self, p: usize, rows: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
         let t = th();
         let ((cols, w), n, scale) = (self.grid(p, window), self.tabs.pane(p).items.len(), window.scale_factor());
@@ -244,7 +274,8 @@ impl Main {
         let flat = self.tabs.pane(p).flat();
         let ground = if p == self.tabs.tab().at { t.pane } else { t.pane_off };
         let what = self.tile_line();
-        let label_h = LABEL_H - if what == "none" { PLACE_H } else { 0.0 } + if flat { PLACE_H } else { 0.0 };
+        let lines = self.name_lines(p, w, window);
+        let label_h = LABEL_H + (lines - 1) as f32 * NAME_H - if what == "none" { PLACE_H } else { 0.0 } + if flat { PLACE_H } else { 0.0 };
         // The list asks for one row to measure it before it asks for what is on screen: the last call counts.
         self.asks[p] = Some((rows.start * cols..rows.end * cols, px_side));
         rows.map(|r| {
@@ -253,7 +284,7 @@ impl Main {
                 let Some(e) = self.entry(&self.tabs.pane(p).items[i]).cloned() else { continue };
                 let (dir, on) = (e.kind == Kind::Dir, self.tabs.pane(p).selected.contains(&e.rel));
                 // Right above its name, which stays in line with the names of files.
-                let pic = if dir { div().size_full().flex().items_end().justify_center().child(self.folder_picture(&e, px_side)).into_any_element() } else { self.picture(&e, px_side, scale) };
+                let pic = if dir { div().size_full().flex().items_end().justify_center().child(self.folder_picture(&e, px_side, scale)).into_any_element() } else { self.picture(&e, px_side, scale) };
                 let more = match what {
                     _ if dir => String::new(),
                     "time" => local_time(e.mtime),
@@ -265,7 +296,7 @@ impl Main {
                 let ring = if on { t.accent } else if dir { ground } else { t.raised };
                 let faint = if on { t.faint_on } else { t.faint };
                 let name = self.rename_box(self.tabs.pane(p).id, &e.rel)
-                    .unwrap_or_else(|| text(e.name().to_string()).text_size(s(t.size_list)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.item)).when(dir, |d| d.text_center()));
+                    .unwrap_or_else(|| div().whitespace_normal().text_ellipsis().line_clamp(lines).child(e.name().to_string()).text_size(s(t.size_list)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.item)).when(dir, |d| d.text_center()));
                 let label = div().px(s(6.0)).pt(s(4.0)).child(name)
                     .when(what != "none", |d| d.child(text(more).text_size(s(t.size_tiny)).quiet(faint)))
                     .when(flat, |d| d.child(place(&e.rel).text_size(s(t.size_tiny)).quiet(faint)));
@@ -294,15 +325,23 @@ impl Main {
     fn columns_that_fit(&self, p: usize, window: &Window) -> Fit {
         let v = self.tabs.pane(p);
         let ids = self.columns_in(&v.p);
-        let cells: Vec<_> = ids.iter().map(|c| (*c, self.width_of(&v.p, c).unwrap_or(LEAST_NAME))).collect();
-        let need = 24.0 + cells.iter().map(|c| c.1 + BETWEEN).sum::<f32>() - BETWEEN;
+        let mut cells: Vec<_> = ids.iter().map(|c| (*c, self.width_of(&v.p, c).unwrap_or(LEAST_NAME))).collect();
+        let need = need(cells.iter().map(|c| c.1));
         let all = self.pane_width(p, window);
         // Where files of several folders are listed, their folder stands beside the name if there is room and no column for it.
         // Once it was given a width it stays, and the list scrolls sideways.
         let own = self.own_width(&v.p, "path");
         let place = own.or(Some(PLACE_W).filter(|w| need + w + BETWEEN <= all)).filter(|_| v.flat() && !ids.contains(&"path"));
-        let need = need + place.map_or(0.0, |w| w + BETWEEN);
-        Fit { place, cells, width: (need > all).then_some(need), grow: self.width_of(&v.p, NAME).is_none() }
+        let mut need = need + place.map_or(0.0, |w| w + BETWEEN);
+        // A name with a width of its own gives way when the pane gets narrower than it was then, and is as wide as before
+        // when there is room again. What the user made wider than the pane stays so.
+        let grow = self.width_of(&v.p, NAME).is_none();
+        if let Some(name) = cells.iter_mut().find(|c| c.0 == NAME).filter(|_| !grow) {
+            let give = (need - all - self.over(&v.p)).clamp(0.0, name.1 - LEAST_NAME);
+            name.1 -= give;
+            need -= give;
+        }
+        Fit { place, cells, width: (need > all).then_some(need), grow }
     }
 
     /// The mouse moves with a head pressed. Whether it is about that.

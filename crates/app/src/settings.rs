@@ -21,6 +21,9 @@ pub struct Look {
     pub density: String,
 }
 
+/// How many colours are remembered.
+pub const USED: usize = 10;
+
 pub const ACCENT: u32 = 0x5f7ea3;
 
 impl Default for Look {
@@ -70,14 +73,13 @@ impl Remember {
 }
 
 /// Id, name, and whether it is in the bar below the files.
-pub const PARTS: [(&str, &str, bool); 13] = [
+pub const PARTS: [(&str, &str, bool); 12] = [
     ("back", "戻る", false),
     ("forward", "進む", false),
     ("up", "上へ", false),
     ("path", "パス欄", false),
     ("star", "お気に入り", false),
     ("filter", "フィルタ", false),
-    ("sort", "並び順", false),
     ("split-h", "左右に分割", false),
     ("split-v", "上下に分割", false),
     ("apart", "別々のタブに分ける", false),
@@ -155,6 +157,9 @@ pub struct Settings {
     pub hidden: bool,
     /// Extensions of the filters that the user changed.
     pub kinds: crate::filter::Exts,
+    /// Colours that the user made, the last one first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub used: Vec<u32>,
     #[serde(skip)]
     base: Base,
 }
@@ -174,6 +179,12 @@ pub struct ListLook {
 }
 
 impl Settings {
+    pub fn use_color(&mut self, c: u32) {
+        self.used.retain(|x| *x != c);
+        self.used.insert(0, c);
+        self.used.truncate(USED);
+    }
+
     /// A message when the file could not be used; a copy of it is kept.
     pub fn load() -> (Self, Option<String>) {
         let (mut s, note): (Self, _) = match load_config(FILE) {
@@ -211,10 +222,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn colours_used_last() {
+        let mut s = Settings::default();
+        (1..=11).chain([5]).for_each(|c| s.use_color(c));
+        assert_eq!(s.used, [5, 11, 10, 9, 8, 7, 6, 4, 3, 2]);
+    }
+
+    #[test]
     fn bars_stay_whole() {
         let mut b: Bars = serde_json::from_str(r#"{"top":["filter","path","filter","view","new thing","back"],"bottom":[],"off":["path","size","up"]}"#).unwrap();
         b.tidy();
-        assert_eq!(b.top.join(" "), "filter path back forward star sort split-h split-v apart close");
+        assert_eq!(b.top.join(" "), "filter path back forward star split-h split-v apart close");
         assert_eq!((b.bottom.join(" "), b.off.join(" ")), ("view".into(), "size up".into()));
         let mut b = Bars::default();
         b.tidy();
@@ -224,10 +242,10 @@ mod tests {
         b.put("back", 0);
         assert_eq!(b, Bars::default());
         b.take("path");
-        b.take("sort");
-        b.take("sort");
-        assert_eq!((b.off.join(" "), b.top.len()), ("sort".into(), 10));
-        b.put("sort", 6);
+        b.take("filter");
+        b.take("filter");
+        assert_eq!((b.off.join(" "), b.top.len()), ("filter".into(), 9));
+        b.put("filter", 5);
         assert_eq!(b, Bars::default());
     }
 }

@@ -542,6 +542,14 @@ pub struct Colored {
     pub color: u32,
 }
 
+/// A folder with a picture of its own; what the text means is up to the app.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Signed {
+    #[serde(flatten)]
+    pub place: Place,
+    pub icon: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shown {
     #[serde(flatten)]
@@ -628,6 +636,8 @@ pub struct Viewed {
 #[serde(default)]
 pub struct Folders {
     pub colors: Vec<Colored>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub icons: Vec<Signed>,
     pub shown: Vec<Shown>,
     pub views: Vec<Viewed>,
     /// For all folders without a setting of their own.
@@ -650,12 +660,14 @@ impl Kept for Folders {
     const WHAT: &'static str = "フォルダの設定";
     fn places(&mut self, f: &mut dyn FnMut(&mut Place)) {
         self.colors.iter_mut().for_each(|c| f(&mut c.place));
+        self.icons.iter_mut().for_each(|c| f(&mut c.place));
         self.shown.iter_mut().for_each(|c| f(&mut c.place));
         self.views.iter_mut().for_each(|c| f(&mut c.place));
         self.order.iter_mut().for_each(f);
     }
     fn tidy(&mut self) {
         once(&mut self.colors, |c| &c.place);
+        once(&mut self.icons, |c| &c.place);
         once(&mut self.shown, |c| &c.place);
         once(&mut self.views, |c| &c.place);
         once(&mut self.order, |c| c);
@@ -674,6 +686,19 @@ impl Folders {
             self.colors.extend(dirs.iter().map(|d| Colored { place: Place::at(d), color }));
         }
         (self.colors != before).then_some(())
+    }
+
+    pub fn icon(&self, dir: &str) -> Option<&str> {
+        self.icons.iter().find(|c| c.place.path == dir).map(|c| c.icon.as_str())
+    }
+
+    pub fn set_icon(&mut self, dirs: &[String], icon: Option<&str>) -> Option<()> {
+        let before = self.icons.clone();
+        self.icons.retain(|c| !dirs.contains(&c.place.path));
+        if let Some(icon) = icon {
+            self.icons.extend(dirs.iter().map(|d| Signed { place: Place::at(d), icon: icon.into() }));
+        }
+        (self.icons != before).then_some(())
     }
 
     /// The filters of `dir`, and the folder at or above it that says so.
@@ -1034,6 +1059,11 @@ mod tests {
         f.set_color(&v(&["a"]), Some(2));
         assert_eq!((f.color("a"), f.color("b"), f.color("c")), (Some(2), Some(1), None));
         assert!(f.set_color(&v(&["b"]), None).is_some() && f.color("b").is_none() && f.set_color(&v(&["b"]), None).is_none());
+        assert!(!serde_json::to_string(&f).unwrap().contains("icons"));
+        f.set_icon(&v(&["a", "b"]), Some("glyph:E80F")).unwrap();
+        assert!(f.set_icon(&v(&["a"]), Some("glyph:E80F")).is_none_or(|_| f.icons.len() == 2));
+        f.set_icon(&v(&["a"]), None).unwrap();
+        assert_eq!((f.icon("a"), f.icon("b")), (None, Some("glyph:E80F")));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! The context menu: what it shows for what was clicked, and what its commands do.
 use super::memory::{COLUMNS, NAME, column_name};
 use super::frame::{text, tip};
-use super::places::{COLORS, coll_of};
+use super::places::coll_of;
 use super::sidebar::{Section, SideRow};
 use super::*;
 use crate::launch::How;
@@ -45,9 +45,8 @@ pub(super) enum On {
     Offers,
     /// An own filter in the row of filters.
     Chip,
-    /// Lists that follow from a command: collections to choose from, and colours.
+    /// Lists that follow from a command: collections to choose from.
     Collect,
-    Color,
     /// Programs for a file.
     OpenWith,
     /// The heads of the list.
@@ -148,7 +147,6 @@ fn beside(id: &str) -> Option<On> {
     Some(match id {
         "open-with" => On::OpenWith,
         "collect" => On::Collect,
-        "color" => On::Color,
         "view" => On::View,
         "sort" => On::Sort,
         "more" => On::More,
@@ -268,7 +266,7 @@ impl Main {
             "gap-here" => GAP_HERE.into(),
             "favorite" if self.all_favorite(on, rels, folder) => "お気に入りから外す".into(),
             "favorite" if matches!(on, On::Shelf(_)) => "お気に入りに追加／外す".into(),
-            "collect" | "color" if c.scene.is_none() => format!("{}…", self.menu_set.label(&id)),
+            "collect" if c.scene.is_none() => format!("{}…", self.menu_set.label(&id)),
             "unpack" if rels.len() > 1 && c.scene.is_some() => "それぞれのフォルダに解凍".into(),
             "unshelve" => "シェルフから外す".into(),
             "uncollect" => "コレクションから外す".into(),
@@ -630,12 +628,6 @@ impl Main {
                 let gap = self.apps.as_ref().is_none_or(|a| !a.is_empty()).then(line);
                 [say("プログラムから開く")].into_iter().chain(apps).chain(wait).chain(gap).chain([row("with-ask", "別のプログラムを選択…", "", None)]).collect()
             }
-            On::Color => {
-                let now = rels.iter().map(|r| self.folders.color(r)).collect::<HashSet<_>>();
-                let is = |c: Option<u32>| Some(now.len() == 1 && now.contains(&c));
-                let colors = COLORS.iter().map(|(n, c)| Row { color: Some(*c), ..row(format!("paint:{c}"), *n, "", is(Some(*c))) });
-                [say("フォルダの色")].into_iter().chain(colors).chain([line(), Row { color: Some(th().folder[0]), ..row("paint:", "既定に戻す", "", is(None)) }]).collect()
-            }
             On::Side => [say("表示する欄")].into_iter().chain(self.sections().into_iter().map(|x| row(format!("section:{}", x.key()), x.title(), "", Some(self.is_shown(x))))).collect(),
             On::Offers => {
                 let set = self.shown_in(folder);
@@ -885,7 +877,6 @@ impl Main {
                     }
                 }
                 "into" => self.collect(x.parse().unwrap_or(0), &c.rels, cx),
-                "paint" => self.paint(&c.rels, x.parse().ok(), cx),
                 "section" => {
                     if let Some(sec) = Section::ALL.into_iter().find(|s| s.key() == x) {
                         self.toggle_section(sec, cx);
@@ -971,7 +962,7 @@ impl Main {
             "shelf" if c.on == On::Blank => self.add_to_shelf(&[c.folder.clone()], None, usize::MAX, cx),
             "shelf" => self.add_to_shelf(&rels, None, usize::MAX, cx),
             "collect" => self.open_context(On::Collect, c.rels.clone(), c.at, window, cx),
-            "color" => self.open_context(On::Color, c.rels.clone(), c.at, window, cx),
+            "color" => self.open_picker(super::picker::For::Folders(c.rels.clone()), c.at, window, cx),
             "label" => self.start_naming(if let On::Shelf(t) = c.on { SideRow::ShelfItem(t, own) } else { SideRow::Favorite(one) }, window, cx),
             "name" => self.start_naming(if c.on == On::Coll { SideRow::Coll(one) } else { SideRow::ShelfTab(number) }, window, cx),
             "drop" if c.on == On::Coll => self.delete_coll(&one, cx),
@@ -1074,7 +1065,7 @@ impl Main {
         let l = &c.levels[n];
         let wide = match l.on {
             On::ShelfTab | On::ShelfPart | On::Saved => 270.0,
-            On::Side | On::Color | On::Chip | On::Sort => 210.0,
+            On::Side | On::Chip | On::Sort => 210.0,
             On::Path | On::Tab | On::View => 240.0,
             On::Offers => 330.0,
             _ => 310.0,
