@@ -9,7 +9,7 @@ import re
 
 from maya import cmds, mel
 
-FORMAT_VERSION = 1
+CATALOG_VERSION = 1
 LAST_PATH_KEY = "cliothecaUeMaterialsJson"
 BUTTON_LABEL = "UE Materials"
 
@@ -17,15 +17,16 @@ BUTTON_LABEL = "UE Materials"
 COLOR_ATTRS = ["baseColor", "color"]
 
 # ウィンドウの一覧に出す状態
-HAS_FILE, NO_FILE, NO_TEXTURE = "あり", "元ファイルなし", "なし"
+HAS_FILE, SOLID, NO_FILE, NO_TEXTURE = "あり", "単色", "ファイルなし", "なし"
 IN_SCENE, NOT_IN_SCENE, CONFLICT, INVALID = "作成済み", "未作成", "名前が重複", "使えない名前"
 
 
 def base_color_state(entry):
-    base_color = entry["textures"].get("base_color")
-    if not base_color:
+    if entry["color"]:
+        return SOLID
+    if not entry["texture"]:
         return NO_TEXTURE
-    return HAS_FILE if os.path.isfile(base_color.get("file") or "") else NO_FILE
+    return HAS_FILE if entry["file"] else NO_FILE
 
 
 def scene_state(name):
@@ -85,6 +86,18 @@ def set_base_color(shader, path):
     return True
 
 
+def set_solid_color(shader, color):
+    """単色を入れる。何かがつながっているときは触らない。"""
+    for attr in COLOR_ATTRS:
+        if cmds.attributeQuery(attr, node=shader, exists=True):
+            plug = shader + "." + attr
+            if cmds.listConnections(plug, source=True, destination=False):
+                return False
+            cmds.setAttr(plug, *color, type="double3")
+            return True
+    return False
+
+
 def import_material(entry):
     """1 個分を作る。(状態, 説明) を返す。状態は created / updated / skipped。"""
     name = entry["name"]
@@ -98,25 +111,44 @@ def import_material(entry):
     else:
         shader, status = create_shader(name), "created"
 
-    base_color = entry["textures"].get("base_color")
-    if not base_color:
+    if entry["color"]:
+        done = set_solid_color(shader, entry["color"])
+        return status, "単色" if done else "BaseColor に別のノードがあるため、色を変えませんでした"
+    if not entry["texture"]:
         return status, "BaseColor なし（名前だけ）"
-    path = base_color.get("file")
-    if not path:
-        return status, "BaseColor の元ファイルがありません（名前だけ）: " + base_color.get("ue_path", "")
-    if not os.path.isfile(path):
-        return status, "BaseColor のファイルがありません: " + path
-    if not set_base_color(shader, path):
+    if not entry["file"]:
+        return status, "BaseColor のファイルがありません（名前だけ）: " + entry["texture"]
+    if not set_base_color(shader, entry["file"]):
         return status, "BaseColor の入力に別のノードがあるため、つなぎませんでした"
     return status, ""
 
 
+def read_entry(material, texture_params, folder):
+    """カタログの 1 件から、シェーダーを作るのに使うものだけを取り出す。"""
+    textures = material.get("textures") or {}
+    param = next((p for p in texture_params if textures.get(p)), None)
+    solid = material.get("use_texture") is False and material.get("base_color")
+    entry = {"name": material["path"].rsplit("/", 1)[-1], "ue_path": material["path"], "file": None,
+             "texture": None if solid else textures.get(param), "color": solid[:3] if solid else None}
+    if entry["texture"]:
+        source = ((material.get("source_info") or {}).get(param) or {}).get("first")
+        exported = (material.get("texture_files") or {}).get(param)
+        files = [source, exported and os.path.join(folder, exported)]
+        entry["file"] = next((f.replace("\\", "/") for f in files if f and os.path.isfile(f)), None)
+    return entry
+
+
 def load_entries(json_path):
+    """カタログを読む。Arkitekt が書き出した catalog.json も同じ形式なので読める。"""
     with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
-    if data.get("version") != FORMAT_VERSION:
-        raise RuntimeError("対応していない JSON です: version={}".format(data.get("version")))
-    return data["materials"]
+    if data.get("version") == 1:
+        raise RuntimeError("以前の形式の JSON です。UE からもう一度書き出してください")
+    if data.get("catalog_version") != CATALOG_VERSION:
+        raise RuntimeError("対応していない JSON です: catalog_version={}".format(data.get("catalog_version")))
+    preview = data.get("preview") or {}
+    params = preview.get("texture_params") or [preview.get("texture_param") or "Basecolor Texture"]
+    return [read_entry(m, params, os.path.dirname(json_path)) for m in data["materials"]]
 
 
 def import_entries(entries):

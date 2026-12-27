@@ -41,7 +41,7 @@ class MaterialWindow(QtWidgets.QDialog):
         self.folder_filter = QtWidgets.QComboBox()
         self.folder_filter.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.color_filter = QtWidgets.QComboBox()
-        self.color_filter.addItems([ALL, materials.HAS_FILE, materials.NO_FILE, materials.NO_TEXTURE])
+        self.color_filter.addItems([ALL, materials.HAS_FILE, materials.SOLID, materials.NO_FILE, materials.NO_TEXTURE])
         self.scene_filter = QtWidgets.QComboBox()
         self.scene_filter.addItems([ALL, materials.NOT_IN_SCENE, materials.IN_SCENE])
         self.name_filter.textChanged.connect(self.apply_filter)
@@ -114,7 +114,7 @@ class MaterialWindow(QtWidgets.QDialog):
         for entry in entries:
             item = QtWidgets.QTreeWidgetItem([entry["name"], "", materials.base_color_state(entry), folder_of(entry)])
             item.setData(0, QtCore.Qt.UserRole, entry)
-            item.setToolTip(2, (entry["textures"].get("base_color") or {}).get("file") or "")
+            item.setToolTip(2, entry["file"] or entry["texture"] or "")
             item.setCheckState(0, QtCore.Qt.Checked if entry["ue_path"] in checked else QtCore.Qt.Unchecked)
             self.tree.addTopLevelItem(item)
         self.tree.setSortingEnabled(True)

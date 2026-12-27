@@ -43,7 +43,9 @@ if (-not (Test-Path -LiteralPath $out) -or (Get-Item -LiteralPath $out).LastWrit
     throw "書き出せませんでした（終了コード $($process.ExitCode)）。ログを確認してください: $log"
 }
 $data = Get-Content -LiteralPath $out -Raw -Encoding UTF8 | ConvertFrom-Json
-$found = @($data.materials | Where-Object { $_.textures.base_color.file }).Count
-Write-Host ("マテリアル {0} 個（BaseColor のファイルあり {1} 個）" -f @($data.materials).Count, $found)
+$found = @($data.materials | Where-Object { $_.source_info.base_color.first }).Count
+$png = @($data.materials | Where-Object { $_.texture_files.base_color }).Count
+$solid = @($data.materials | Where-Object { $_.use_texture -eq $false }).Count
+Write-Host ("マテリアル {0} 個（BaseColor：元ファイルあり {1} 個、PNG に書き出し {2} 個、単色 {3} 個）" -f @($data.materials).Count, $found, $png, $solid)
 Write-Host ("全体 {0:N1} 秒（うち書き出し {1:N1} 秒、残りは UE の起動と終了）" -f $total, $data.seconds)
 Write-Host "出力: $out"
