@@ -315,18 +315,107 @@ class ImportTest(Base):
         self.module.onMayaDroppedPythonFile()
         self.module.onMayaDroppedPythonFile()
         (button,) = self.cmds.buttons.values()
+        self.assertIn("maya_material_window).show()", button["command"])
         maya = types.ModuleType("maya")
         maya.cmds, maya.mel = self.cmds, None
-        for code in (button["command"], button["menuItem"][1]):
-            before = self.cmds.dialogs
-            with mock.patch.dict(sys.modules, {"maya": maya}), mock.patch.object(sys, "path", list(sys.path)):
-                exec(code, {})
-            self.assertEqual(self.cmds.dialogs, before + 1)
+        with mock.patch.dict(sys.modules, {"maya": maya}), mock.patch.object(sys, "path", list(sys.path)):
+            exec(button["menuItem"][1], {})
+        self.assertEqual(self.cmds.dialogs, 1)
 
     def test_skips_conflicts(self):
         self.cmds.add("SM_Rock", "transform")
         self.assertEqual(self.run_import(("SM_Rock", None), ("M_岩", None), ("M-A", None), ("M_A", None), ("M_A", None)),
                          ["skipped", "skipped", "skipped", "created", "skipped"])
+
+
+@unittest.skipUnless(importlib.util.find_spec("PySide6"), "PySide6 がない")
+class WindowTest(Base):
+    def setUp(self):
+        super().setUp()
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtCore, QtWidgets
+        self.Qt = QtCore.Qt
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        self.cmds = FakeCmds()
+        maya = types.ModuleType("maya")
+        maya.cmds, maya.mel = self.cmds, None
+        maya.OpenMayaUI = types.SimpleNamespace(MQtUtil=types.SimpleNamespace(mainWindow=lambda: None))
+        for patch in (mock.patch.dict(sys.modules, {"maya": maya}), mock.patch.object(sys, "path", [ROOT] + sys.path)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        sys.modules.pop("maya_import_materials", None)
+        module = load("maya_material_window.py", {})
+        self.path = os.path.join(self.dir, "m.json")
+        self.write([("M_Rock", "/Game/Env/Rock", self.image("rock.png")), ("M_Wood", "/Game/Env/Wood", "Z:/none.png"),
+                    ("M_Wood_Old", "/Game/Environment", None), ("M-Bad", "/Game/Env", None)])
+        self.cmds.options["cliothecaUeMaterialsJson"] = self.path
+        self.window = module.show()
+        self.addCleanup(self.window.close)
+
+    def write(self, rows):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "materials": [
+                {"name": n, "ue_path": "{0}/{1}.{1}".format(folder, n),
+                 "textures": {"base_color": {"file": file}} if file else {}} for n, folder, file in rows]}, f)
+
+    def names(self, items):
+        return sorted(i.text(0) for i in items)
+
+    def item(self, name):
+        return next(i for i in self.window.items() if i.text(0) == name)
+
+    def test_filters(self):
+        w = self.window
+        self.assertEqual(self.names(w.visible()), ["M_Rock", "M_Wood", "M_Wood_Old"])  # 使えない名前は対象にしない
+        w.name_filter.setText("wood old")
+        self.assertEqual(self.names(w.visible()), ["M_Wood_Old"])
+        w.name_filter.clear()
+        w.folder_filter.setCurrentText("/Game/Env")  # 下の階層は含み、/Game/Environment は含まない
+        self.assertEqual(self.names(w.visible()), ["M_Rock", "M_Wood"])
+        w.color_filter.setCurrentText("元ファイルなし")
+        self.assertEqual(self.names(w.visible()), ["M_Wood"])
+
+    def test_create_checked_only(self):
+        w = self.window
+        self.item("M_Rock").setCheckState(0, self.Qt.Checked)
+        w.name_filter.setText("wood")  # 絞り込みで隠れても、チェックは残る
+        w.checked_button.click()
+        self.assertIn("M_Rock", self.cmds.nodes)
+        self.assertNotIn("M_Wood", self.cmds.nodes)
+        self.assertEqual(self.item("M_Rock").text(1), "作成済み")
+
+    def test_create_matching_only(self):
+        w = self.window
+        self.cmds.add("M_Wood", "standardSurface")
+        w.refresh_scene()
+        w.scene_filter.setCurrentText("未作成")
+        w.name_filter.setText("wood")
+        w.visible_button.click()
+        self.assertIn("M_Wood_Old", self.cmds.nodes)
+        self.assertNotIn("M_Rock", self.cmds.nodes)
+
+    def test_check_applies_to_selected_rows(self):
+        self.item("M_Rock").setSelected(True)
+        self.item("M_Wood").setSelected(True)
+        self.item("M-Bad").setSelected(True)
+        self.item("M_Rock").setCheckState(0, self.Qt.Checked)
+        self.assertEqual(self.names(self.window.checked()), ["M_Rock", "M_Wood"])
+
+    def test_reload_keeps_checks_and_folder(self):
+        w = self.window
+        self.item("M_Rock").setCheckState(0, self.Qt.Checked)
+        w.folder_filter.setCurrentText("/Game/Env/Rock")
+        self.write([("M_Rock", "/Game/Env/Rock", None), ("M_New", "/Game/Env", None)])
+        w.reload()
+        self.assertEqual(self.names(w.checked()), ["M_Rock"])
+        self.assertEqual(self.names(w.visible()), ["M_Rock"])
+
+    def test_broken_json(self):
+        with open(self.path, "w") as f:
+            f.write("{")
+        self.window.reload()
+        self.assertEqual(self.window.items(), [])
+        self.assertEqual(len(self.cmds.warnings), 1)
 
 
 if __name__ == "__main__":

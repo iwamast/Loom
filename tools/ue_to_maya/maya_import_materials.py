@@ -16,6 +16,25 @@ BUTTON_LABEL = "UE Materials"
 # 既存のシェーダーに BaseColor をつなぐときの入力名
 COLOR_ATTRS = ["baseColor", "color"]
 
+# ウィンドウの一覧に出す状態
+HAS_FILE, NO_FILE, NO_TEXTURE = "あり", "元ファイルなし", "なし"
+IN_SCENE, NOT_IN_SCENE, CONFLICT, INVALID = "作成済み", "未作成", "名前が重複", "使えない名前"
+
+
+def base_color_state(entry):
+    base_color = entry["textures"].get("base_color")
+    if not base_color:
+        return NO_TEXTURE
+    return HAS_FILE if os.path.isfile(base_color.get("file") or "") else NO_FILE
+
+
+def scene_state(name):
+    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+        return INVALID
+    if not cmds.objExists(name):
+        return NOT_IN_SCENE
+    return IN_SCENE if cmds.ls(name, materials=True) else CONFLICT
+
 
 def srgb_space():
     """sRGB テクスチャ用のカラースペース名。Maya の設定によって名前が違う。"""
@@ -69,11 +88,12 @@ def set_base_color(shader, path):
 def import_material(entry):
     """1 個分を作る。(状態, 説明) を返す。状態は created / updated / skipped。"""
     name = entry["name"]
-    if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name):
+    state = scene_state(name)
+    if state == INVALID:
         return "skipped", "Maya のノード名に使えない文字が含まれています"
-    if cmds.objExists(name):
-        if not cmds.ls(name, materials=True):
-            return "skipped", "シェーダー以外に同じ名前のノードがあります"
+    if state == CONFLICT:
+        return "skipped", "シェーダー以外に同じ名前のノードがあります"
+    if state == IN_SCENE:
         shader, status = name, "updated"
     else:
         shader, status = create_shader(name), "created"
@@ -91,16 +111,20 @@ def import_material(entry):
     return status, ""
 
 
-def import_file(json_path):
+def load_entries(json_path):
     with open(json_path, encoding="utf-8") as f:
         data = json.load(f)
     if data.get("version") != FORMAT_VERSION:
         raise RuntimeError("対応していない JSON です: version={}".format(data.get("version")))
+    return data["materials"]
 
+
+def import_entries(entries):
+    """マテリアルをまとめて作る。Maya の元に戻すは 1 回で済む。"""
     results, seen = [], {}
     cmds.undoInfo(openChunk=True, chunkName="importUeMaterials")
     try:
-        for entry in data["materials"]:
+        for entry in entries:
             name = entry["name"]
             if name in seen:
                 result = ("skipped", "同名のマテリアルが別フォルダにもあります: " + seen[name])
@@ -116,26 +140,38 @@ def import_file(json_path):
     return results
 
 
-def choose():
-    """JSON を選び直して読み込む。"""
+def import_file(json_path):
+    return import_entries(load_entries(json_path))
+
+
+def last_path():
+    """前回選んだ JSON。まだ選んでいないか、なくなっていれば空。"""
+    path = cmds.optionVar(query=LAST_PATH_KEY) if cmds.optionVar(exists=LAST_PATH_KEY) else ""
+    return path if os.path.isfile(path) else ""
+
+
+def ask_path():
+    """JSON を選んでもらい、次回のために覚える。キャンセルしたら空。"""
     last = cmds.optionVar(query=LAST_PATH_KEY) if cmds.optionVar(exists=LAST_PATH_KEY) else ""
     chosen = cmds.fileDialog2(fileMode=1, caption="UE から書き出した JSON を選ぶ",
                               fileFilter="JSON (*.json)", startingDirectory=os.path.dirname(last))
     if not chosen:
-        return None
+        return ""
     cmds.optionVar(stringValue=(LAST_PATH_KEY, chosen[0]))
-    return update()
+    return chosen[0]
 
 
 def update():
-    """前回選んだ JSON を読み込む。まだ選んでいないか、なくなっていれば選んでもらう。"""
-    path = cmds.optionVar(query=LAST_PATH_KEY) if cmds.optionVar(exists=LAST_PATH_KEY) else ""
-    if not os.path.isfile(path):
-        return choose()
-    results = import_file(path)
+    """前回選んだ JSON のマテリアルを、すべて作成・更新する。"""
+    path = last_path() or ask_path()
+    return report(import_file(path)) if path else None
+
+
+def report(results):
+    """結果の個数を画面に出す。"""
     count = {s: sum(r[1] == s for r in results) for s in ("created", "updated", "skipped")}
     text = "作成 {created} / 更新 {updated} / 見送り {skipped}".format(**count)
-    print("{}（{}）".format(text, path))
+    print(text)
     cmds.inViewMessage(message=text, position="topCenter", fade=True)
     if count["skipped"]:
         cmds.warning("見送ったマテリアルが {} 個あります。理由はスクリプトエディタを見てください".format(count["skipped"]))
@@ -143,20 +179,21 @@ def update():
 
 
 def install(folder):
-    """今開いているシェルフにボタンを作る。クリックで更新、右クリックで JSON を選び直す。"""
+    """今開いているシェルフにボタンを作る。クリックでウィンドウを開く。"""
     shelf = cmds.tabLayout(mel.eval("$cliothecaTmp = $gShelfTopLevel"), query=True, selectTab=True)
     for child in cmds.shelfLayout(shelf, query=True, childArray=True) or []:
         if cmds.shelfButton(child, exists=True) and cmds.shelfButton(child, query=True, label=True) == BUTTON_LABEL:
             cmds.deleteUI(child)
     run = ("import importlib, sys\n"
            "if {0!r} not in sys.path: sys.path.insert(0, {0!r})\n"
-           "import maya_import_materials\n"
-           "importlib.reload(maya_import_materials).{1}()")
+           "import {1}\n"
+           "importlib.reload({1}).{2}()")
     folder = folder.replace("\\", "/")
     cmds.shelfButton(parent=shelf, label=BUTTON_LABEL, image="pythonFamily.png", imageOverlayLabel="UE",
-                     annotation="UE のマテリアルと同名のシェーダーを作成・更新する（右クリックで JSON を選び直す）",
-                     sourceType="python", command=run.format(folder, "update"),
-                     menuItem=("JSON を選び直す", run.format(folder, "choose")), menuItemPython=0)
+                     annotation="UE のマテリアルを一覧から選んで、同名のシェーダーを作る",
+                     sourceType="python", command=run.format(folder, "maya_material_window", "show"),
+                     menuItem=("一覧を開かずに、すべて作成・更新", run.format(folder, "maya_import_materials", "update")),
+                     menuItemPython=0)
     print("シェルフにボタンを作りました")
 
 
