@@ -303,10 +303,20 @@ impl Gpu {
         }
         let mode = if data { 2 } else { d.float as u32 };
         drop(img);
+        self.mips(&tex, eight);
+        if let Some(e) = pollster::block_on(scope.pop()) {
+            bail!("GPU のメモリが足りません: {e}");
+        }
+        let size = Vec2::new(sw as f32, sh as f32);
+        Ok(GpuTex { view: tex.create_view(&Default::default()), size, texel: sw as f32 / w as f32, mode })
+    }
+
+    /// Fills the smaller levels from the first.
+    pub fn mips(&self, tex: &wgpu::Texture, eight: bool) {
         let pipe = if eight { &self.mip8 } else { &self.mip16 };
         let mut enc = self.device.create_command_encoder(&Default::default());
         let level = |l| tex.create_view(&wgpu::TextureViewDescriptor { base_mip_level: l, mip_level_count: Some(1), ..Default::default() });
-        for l in 1..mips {
+        for l in 1..tex.mip_level_count() {
             let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &pipe.get_bind_group_layout(0),
@@ -322,11 +332,6 @@ impl Gpu {
         }
         self.queue.submit([enc.finish()]);
         self.settle();
-        if let Some(e) = pollster::block_on(scope.pop()) {
-            bail!("GPU のメモリが足りません: {e}");
-        }
-        let size = Vec2::new(sw as f32, sh as f32);
-        Ok(GpuTex { view: tex.create_view(&Default::default()), size, texel: sw as f32 / w as f32, mode })
     }
 
     /// In steps, so that no second copy of everything is needed on the way.

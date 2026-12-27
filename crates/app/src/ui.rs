@@ -12,6 +12,7 @@ mod finder;
 mod frame;
 mod help;
 mod input;
+mod light;
 mod marks;
 mod memory;
 mod opening;
@@ -180,6 +181,8 @@ pub struct Main {
     set: Settings,
     /// The tab with the settings, once it was opened.
     setup: Option<setup::Setup>,
+    /// The light in there, once it was looked at.
+    set_light: std::cell::OnceCell<Entity<light::LightPanel>>,
     /// The tools of the panes are being put in order; the dragged one, and the one it just changed places with.
     arranging: bool,
     part: Option<(String, Option<String>)>,
@@ -336,7 +339,7 @@ impl Main {
             launched: vec![],
             asks: [None, None], drag: None, sent_visible: Default::default(),
             pending: 0, quick: Default::default(), models: vec![], coming: None, home: Window::window_handle(window), ready_logged: false,
-            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, arranging: false, part: None, homeless, moving: false, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
+            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, set_light: Default::default(), arranging: false, part: None, homeless, moving: false, context: None, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
         };
         filter::use_exts(&m.set.kinds);
         m.listen_to_jobs(window, cx);
@@ -405,6 +408,7 @@ impl Main {
         self.save_prefs();
         self.close_quick(cx);
         self.close_models(cx);
+        self.set_light = Default::default();
         self.forget_undo();
         self.open = None; // stops the old engine and its worker
         (project.hidden, self.outside.hidden) = (self.set.hidden, self.set.hidden);

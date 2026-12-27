@@ -3053,3 +3053,187 @@ fn looks_of_the_model_window(cx: &mut TestAppContext) {
     assert_eq!((s.look, s.view, s.grid, s.numbers), (Look::Uv, View::Side, true, false));
     assert_eq!((s.ground, s.font), (crate::theme::th().quick, crate::theme::th().font.family.to_string()));
 }
+
+fn in_model<R>(u: &mut Ui, f: impl FnOnce(&mut model::ModelWindow, &mut Window, &mut Context<model::ModelWindow>) -> R) -> R {
+    let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+    let r = h.update(u.cx, f).unwrap();
+    u.settle();
+    r
+}
+
+/// Until a question that is asked in the background has its answer.
+fn wait_model(u: &mut Ui, what: &str, f: impl Fn(&model::ModelWindow, &App) -> bool) {
+    for _ in 0..500 {
+        let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+        if h.read_with(u.cx, &f).unwrap() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        u.settle();
+    }
+    panic!("never: {what}");
+}
+
+/// Presses something in the window of a model by what is written on it, or drags from there.
+fn click_model(u: &mut Ui, id: &'static str) {
+    in_model(u, |w, _, _| w.awake());
+    let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+    let mut c = VisualTestContext::from_window(h.into(), u.cx);
+    let b = c.debug_bounds(id).unwrap_or_else(|| panic!("no {id}"));
+    c.simulate_click(b.center(), Modifiers::default());
+    u.settle();
+}
+
+fn hdr(w: u32, h: u32) -> String {
+    format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {h} +X {w}\n")
+}
+
+#[gpui::test]
+fn pictures_of_materials(cx: &mut TestAppContext) {
+    use clio_viewer::{Event as E, Info, Paint, Texture};
+    let mut u = ui(cx, &["Mesh/a.fbx", "Mesh/b.fbx", "Tex/A.png", "Tex/deep/a.png", "Tex/c.png"]);
+    u.go("Mesh");
+    u.until("listed", |m| m.items().len() == 2 && m.entries.contains_key("Tex/c.png"));
+    u.select(&["Mesh/a.fbx"]);
+    u.keys("enter");
+    let info = || Info { textures: ["..\\..\\a.png", "..\\Tex\\c.png", "none.png"].map(|r| Texture { rel: r.into(), abs: String::new() }).to_vec(), ..Default::default() };
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Loaded { seq, info: info() }, cx));
+    // Not asked for: nothing is looked for.
+    assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Clay && w.lacks().is_empty() && w.files().is_empty()));
+    click_model(&mut u, "materials");
+    wait_model(&mut u, "found", |w, _| !w.files().is_empty());
+    let root = u.root.clone();
+    let files = in_model(&mut u, |w, _, _| w.files());
+    assert_eq!(files, [Some(root.join("Tex\\A.png")), Some(root.join("Tex\\c.png")), None]);
+    assert_eq!(in_model(&mut u, |w, _, _| w.lacks()), [("見つからないテクスチャ", vec!["none.png".to_string()])]);
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Texture { seq, n: 1, error: Some("x".into()) }, cx));
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Texture { seq: seq + 7, n: 0, error: Some("other".into()) }, cx));
+    assert_eq!(in_model(&mut u, |w, _, _| w.lacks())[1], ("読めないテクスチャ", vec!["c.png（x）".to_string()]));
+    // The missing one is put there: it is found without being asked.
+    fs::write(u.root.join("Tex/none.png"), "x").unwrap();
+    u.until("seen", |m| m.entries.contains_key("Tex/none.png"));
+    wait_model(&mut u, "found later", |w, _| w.files().iter().all(|f| f.is_some()) && w.lacks().is_empty());
+    // One at a time, or none; remembered for the next window.
+    click_model(&mut u, "slots");
+    assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Slots && w.files().is_empty()));
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.layout.paint.clone()).as_deref(), Some("slots"));
+    press_there(&mut u, "escape");
+    u.select(&["Mesh/b.fbx"]);
+    u.keys("enter");
+    assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Slots));
+    click_model(&mut u, "slots");
+    assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Clay) && u.main.read_with(u.cx, |m, _| m.layout.paint.is_none()));
+}
+
+#[gpui::test]
+fn light_of_the_model_window(cx: &mut TestAppContext) {
+    use clio_viewer::Event as E;
+    let mut u = ui(cx, &["a.fbx", "T/sky.hdr", "T/square.hdr"]);
+    fs::write(u.root.join("T/sky.hdr"), hdr(64, 32)).unwrap();
+    fs::write(u.root.join("T/square.hdr"), hdr(64, 64)).unwrap();
+    let shared = u.root.join(clio_catalog::SHARED);
+    fs::write(&shared, r#"{"name":"P","other":5}"#).unwrap();
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.light.clone()), Default::default());
+    click_model(&mut u, "light");
+    let light = in_model(&mut u, |w, _, _| w.light.clone());
+    // Only what can be a light is offered.
+    click_model(&mut u, "light-pick");
+    let l = light.clone();
+    wait_model(&mut u, "choices", move |_, cx| l.read(cx).offered() == ["T/sky.hdr"]);
+    light.update(u.cx, |p, cx| p.choose(Some("T/sky.hdr".into()), cx));
+    let sky = u.root.join("T\\sky.hdr");
+    let file = sky.clone();
+    wait_model(&mut u, "used", move |w, _| w.stage.light.image.as_ref() == Some(&file));
+    // One that is not fit changes nothing, and says why.
+    let square = u.root.join("T\\square.hdr");
+    light.update(u.cx, |p, cx| p.take(square, cx));
+    let l = light.clone();
+    wait_model(&mut u, "refused", move |_, cx| l.read(cx).says().is_some_and(|e| e.contains("64 × 64")));
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.light.image.clone()), Some(sky.clone()));
+    // Turned with the mouse, in the picture of the viewer.
+    in_model(&mut u, |w, _, cx| w.hears(|_| E::Turned(33.04), cx));
+    click_model(&mut u, "light-back");
+    let now = in_model(&mut u, |w, _, _| w.stage.light.clone());
+    assert_eq!((now.turn, now.back, now.ev), (33.04, true, 0.0));
+    assert!(!fs::read_to_string(&shared).unwrap().contains("viewer_light"));
+    // Saved only now, beside what is there; and the settings know it.
+    click_model(&mut u, "light-save");
+    let text = fs::read_to_string(&shared).unwrap();
+    assert!(text.contains("\"T/sky.hdr\"") && text.contains("33.0") && text.contains("\"other\": 5") && text.contains("\"P\""), "{text}");
+    let mark = fs::metadata(&shared).unwrap().modified().unwrap();
+    click_model(&mut u, "light-save"); // nothing to save
+    assert_eq!(fs::metadata(&shared).unwrap().modified().unwrap(), mark);
+    // Back to what is saved.
+    light.update(u.cx, |p, cx| {
+        p.value.brightness = 2.0;
+        p.choose(None, cx);
+    });
+    u.settle();
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.light.clone()), clio_viewer::Light { turn: 33.04, ev: 2.0, back: true, image: None });
+    click_model(&mut u, "light-revert");
+    let file = sky.clone();
+    wait_model(&mut u, "back again", move |w, _| w.stage.light.image.as_ref() == Some(&file) && w.stage.light.ev == 0.0 && w.stage.light.turn == 33.0);
+    // The viewer finds that it is broken.
+    let file = sky.clone();
+    in_model(&mut u, |w, _, cx| w.hears(|_| E::NoPanorama { image: file, error: "z".into() }, cx));
+    assert!(in_model(&mut u, |w, _, _| w.stage.light.image.is_none()) && light.read_with(u.cx, |p, _| p.says()).unwrap().contains('z'));
+    // The next window starts with it. Saved in the settings, it changes what nobody has touched.
+    press_there(&mut u, "escape");
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    let file = sky.clone();
+    wait_model(&mut u, "from the start", move |w, _| w.stage.light.image.as_ref() == Some(&file) && w.stage.light.back);
+    u.main.update_in(u.cx, |m, w, cx| m.open_setup(Some(setup::Page::Project), w, cx));
+    u.settle();
+    let set = u.main.read_with(u.cx, |m, _| m.set_light.get().unwrap().clone());
+    set.update(u.cx, |p, cx| {
+        p.value.brightness = -1.0;
+        p.choose(None, cx);
+        p.save(cx);
+    });
+    u.settle();
+    let now = in_model(&mut u, |w, _, _| w.stage.light.clone());
+    assert_eq!((now.image, now.ev), (None, -1.0));
+    // A file that may not be written.
+    let mut p = fs::metadata(&shared).unwrap().permissions();
+    p.set_readonly(true);
+    fs::set_permissions(&shared, p.clone()).unwrap();
+    set.update(u.cx, |p, cx| {
+        p.value.turn = 10.0;
+        p.save(cx);
+    });
+    u.settle();
+    assert!(set.read_with(u.cx, |p, _| p.says()).unwrap().contains("読み取り専用"));
+    #[allow(clippy::permissions_set_readonly_false)]
+    p.set_readonly(false);
+    fs::set_permissions(&shared, p).unwrap();
+}
+
+#[gpui::test]
+fn sliders_of_the_light(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.fbx"]);
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    click_model(&mut u, "light");
+    let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+    let light = in_model(&mut u, |w, _, _| w.light.clone());
+    let mut c = VisualTestContext::from_window(h.into(), u.cx);
+    let (turn, bright) = (c.debug_bounds("turn").unwrap(), c.debug_bounds("bright").unwrap());
+    c.simulate_mouse_down(turn.center(), MouseButton::Left, Modifiers::default());
+    c.run_until_parked();
+    assert!((light.read_with(&c, |p, _| p.value.turn) - 180.0).abs() < 2.0);
+    // Far outside of the slider it goes on, and stops at the end.
+    c.simulate_mouse_move(turn.center() + point(px(900.0), px(-300.0)), MouseButton::Left, Modifiers::default());
+    assert_eq!(light.read_with(&c, |p, _| p.value.turn), 360.0);
+    c.simulate_mouse_up(turn.center(), MouseButton::Left, Modifiers::default());
+    c.run_until_parked();
+    c.simulate_mouse_move(turn.center(), None, Modifiers::default());
+    assert_eq!(light.read_with(&c, |p, _| p.value.turn), 360.0);
+    c.simulate_mouse_down(bright.origin + point(px(1.0), px(5.0)), MouseButton::Left, Modifiers::default());
+    c.simulate_mouse_up(bright.origin, MouseButton::Left, Modifiers::default());
+    c.run_until_parked();
+    assert_eq!(light.read_with(&c, |p, _| p.value.brightness), -4.0);
+    assert_eq!(h.read_with(&c, |w, _| w.stage.light.ev).unwrap(), -4.0);
+}
