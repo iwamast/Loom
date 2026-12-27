@@ -350,7 +350,7 @@ impl Main {
         let Some(row) = self.side_at.clone() else { return };
         let (label, pic) = match &row {
             SideRow::Head(x) => (x.title().to_string(), None),
-            SideRow::Favorite(p) => (self.marks.favorites().iter().find(|f| f.path == *p).map_or(String::new(), |f| f.label().to_string()), None),
+            SideRow::Favorite(p) => (self.marks.favorites().iter().find(|f| f.path == *p).map_or(String::new(), |f| f.label().to_string()), self.entry(p).filter(|e| e.kind == Kind::Dir && self.trouble(p).is_none()).map(|_| p.clone())),
             SideRow::Folder(p) => (self.place_name(p), Some(p.clone())),
             _ => return,
         };
