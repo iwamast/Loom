@@ -59,7 +59,11 @@ pub(super) struct Picker {
     /// 0 to 360, and 0 to 1 twice. Kept beside the colour: a grey has no hue of its own.
     hsv: [f32; 3],
     pub rgb: u32,
-    start: u32,
+    /// The colour, and the icon, were chosen here. Else each folder keeps its own.
+    dyed: bool,
+    signed: bool,
+    /// The icon that is chosen, as folders remember them, or as `icons_in` names them.
+    pub icon: Option<String>,
     stock: Vec<String>,
     inside: Vec<String>,
 }
@@ -181,12 +185,44 @@ impl Main {
 
     /// The colour that a folder is being shown with while one is chosen for it.
     pub(super) fn tried(&self, dir: &str) -> Option<u32> {
-        let p = self.picker.as_ref().filter(|p| p.rgb != p.start)?;
-        matches!(&p.what, For::Folders(v) if v.iter().any(|d| d == dir)).then_some(p.rgb)
+        self.tried_on(dir).filter(|p| p.dyed).map(|p| p.rgb)
+    }
+
+    fn tried_on(&self, dir: &str) -> Option<&Picker> {
+        self.picker.as_ref().filter(|p| matches!(&p.what, For::Folders(v) if v.iter().any(|d| d == dir)))
+    }
+
+    /// The icon that a folder is shown with, which may be one that is being chosen.
+    pub(super) fn icon_of_folder(&self, dir: &str) -> Option<String> {
+        match self.tried_on(dir).filter(|p| p.signed) {
+            Some(p) => p.icon.clone(),
+            None => self.folders.icon(dir).map(str::to_string),
+        }
+    }
+
+    /// A folder beside its name, `size` wide at 100 %.
+    pub(super) fn folder_sign(&self, dir: &str, size: f32) -> AnyElement {
+        let color = self.tint(dir);
+        let plain = || icon("folder", size, color).into_any_element();
+        let Some(i) = self.icon_of_folder(dir) else { return plain() };
+        let room = || div().size(s(size)).flex_none();
+        if let Some(c) = sign_of(&i) {
+            let Some(font) = theme::symbols() else { return plain() };
+            // On a folder this small it could not be told from others: it stands for the folder.
+            return room().flex().items_center().justify_center().font_family(font).font_weight(FontWeight::NORMAL).text_size(s(size)).line_height(relative(1.0)).text_color(rgb(theme::line(color))).child(c.to_string()).into_any_element();
+        }
+        let Some(of) = self.icons_dir().and_then(|d| source_of(&i, &d)) else { return plain() };
+        // One pixel more than there is room for does no harm, and 16 is the smallest that is drawn well.
+        let n = shellicon::fitting(f32::from(s(size + 1.0)) * self.dots);
+        match self.shell.get(of, n) {
+            Some(Some(i)) => room().child(pane::sharp(i, n)).into_any_element(),
+            Some(None) => plain(),
+            None => room().into_any_element(),
+        }
     }
 
     /// A folder `w` pixels wide.
-    pub(super) fn folder_art(&mut self, color: Option<u32>, icon: Option<&str>, w: f32, scale: f32) -> Div {
+    pub(super) fn folder_art(&self, color: Option<u32>, icon: Option<&str>, w: f32, scale: f32) -> Div {
         let colors = color.map_or(th().folder, shades);
         let plain = pane::folder(w, colors);
         let Some(icon) = icon else { return plain };
@@ -209,10 +245,10 @@ impl Main {
     // ---- choosing ----
 
     pub(super) fn open_picker(&mut self, what: For, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let start = match &what {
-            For::Accent => self.set.look.accent,
+        let (start, icon) = match &what {
+            For::Accent => (self.set.look.accent, None),
             For::Folders(v) => match v.first() {
-                Some(d) => self.tint(d),
+                Some(d) => (self.tint(d), self.folders.icon(d).map(str::to_string)),
                 None => return,
             },
         };
@@ -224,7 +260,7 @@ impl Main {
             cx.subscribe_in(&i, window, |m, i, _: &input::Changed, w, cx| if i.read(cx).focus.is_focused(w) { m.typed_color(w, cx) }).detach();
             i
         });
-        let p = Picker { what, at, page: Page::Color, root: cx.focus_handle(), ways: [way(0, cx), way(0, cx)], places: Default::default(), grab: None, inputs, hsv: hsv_of(start, 0.0), rgb: start, start, stock: vec![], inside: vec![] };
+        let p = Picker { what, at, page: Page::Color, root: cx.focus_handle(), ways: [way(0, cx), way(0, cx)], places: Default::default(), grab: None, inputs, hsv: hsv_of(start, 0.0), rgb: start, dyed: false, signed: false, icon, stock: vec![], inside: vec![] };
         window.focus(&p.ways[0], cx);
         self.picker = Some(p);
         self.fill_picker(window, cx);
@@ -259,7 +295,7 @@ impl Main {
     fn try_color(&mut self, c: u32, hsv: [f32; 3], window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &mut self.picker else { return };
         let new = p.rgb != c;
-        (p.rgb, p.hsv) = (c, hsv);
+        (p.rgb, p.hsv, p.dyed) = (c, hsv, true);
         if new && p.what == For::Accent {
             theme::apply(&crate::settings::Look { accent: c, ..self.set.look.clone() });
             window.refresh();
@@ -293,19 +329,54 @@ impl Main {
         self.shift_color(hsv, window, cx);
     }
 
-    /// Takes the colour. Nothing: the first one. `keep`: among those used last.
-    fn choose_color(&mut self, c: Option<u32>, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = self.picker.take() else { return };
+    /// One of those offered. It is shown at once, but the panel stays until all is saved.
+    pub(super) fn choose_color(&mut self, c: u32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(hue) = self.picker.as_ref().map(|p| p.hsv[0]) else { return };
+        // Or a box that has the keyboard would keep its old text.
+        if let Some(p) = self.picker.as_ref().filter(|p| p.inputs.iter().any(|i| i.read(cx).focus.is_focused(window))) {
+            window.focus(&p.root, cx);
+        }
+        self.try_color(c, hsv_of(c, hue), window, cx);
+    }
+
+    pub(super) fn choose_icon(&mut self, icon: Option<String>, cx: &mut Context<Self>) {
+        if let Some(p) = &mut self.picker {
+            (p.icon, p.signed) = (icon, true);
+        }
+        cx.notify();
+    }
+
+    /// Writes what was chosen, and closes the panel.
+    pub(super) fn save_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(p) = &self.picker else { return };
+        let taken = match p.icon.as_deref().filter(|i| p.signed && i.starts_with("file:")).zip(self.icons_dir()).map(|(i, d)| take_icon(i, &d)).transpose() {
+            Ok(t) => t,
+            Err(e) => {
+                self.error = Some(format!("アイコンにできません: {e:#}"));
+                return cx.notify();
+            }
+        };
+        let p = self.picker.take().unwrap();
         window.focus(&self.focus, cx);
-        let c = c.filter(|c| p.what == For::Accent || *c != th().folder[0]);
-        let offered = |c| if p.what == For::Accent { ACCENTS.iter().any(|a| a.0 == c) } else { COLORS.iter().any(|a| a.1 == c) };
-        if let Some(c) = c.filter(|c| keep && !offered(*c)) {
-            self.set.use_color(c);
+        cx.notify();
+        let accent = p.what == For::Accent;
+        let offered = if accent { ACCENTS.iter().any(|a| a.0 == p.rgb) } else { p.rgb == th().folder[0] || COLORS.iter().any(|a| a.1 == p.rgb) };
+        if p.dyed && !offered {
+            self.set.use_color(p.rgb);
             self.save_set(cx);
         }
         match p.what {
-            For::Folders(dirs) => self.paint(&dirs, c, cx),
-            For::Accent => self.restyle(|l| l.accent = c.unwrap_or(ACCENT), window, cx),
+            For::Accent if p.dyed => self.restyle(|l| l.accent = p.rgb, window, cx),
+            For::Accent => {}
+            For::Folders(dirs) => {
+                if p.dyed {
+                    self.paint(&dirs, Some(p.rgb).filter(|c| *c != th().folder[0]), cx);
+                }
+                if p.signed {
+                    let r = self.folders.edit(|f| f.set_icon(&dirs, taken.as_deref().or(p.icon.as_deref())));
+                    self.kept(r, cx);
+                }
+            }
         }
     }
 
@@ -318,22 +389,6 @@ impl Main {
         cx.notify();
     }
 
-    /// Gives the folders their picture, and the colour if that was changed as well.
-    fn choose_icon(&mut self, icon: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(p) = &self.picker else { return };
-        let (For::Folders(dirs), changed, c) = (p.what.clone(), p.rgb != p.start, p.rgb) else { return };
-        let taken = match icon.filter(|i| i.starts_with("file:")).zip(self.icons_dir()).map(|(i, d)| take_icon(i, &d)).transpose() {
-            Ok(t) => t,
-            Err(e) => {
-                self.error = Some(format!("アイコンにできません: {e:#}"));
-                return cx.notify();
-            }
-        };
-        let r = self.folders.edit(|f| f.set_icon(&dirs, taken.as_deref().or(icon)));
-        self.kept(r, cx);
-        if changed { self.choose_color(Some(c), true, window, cx) } else { self.close_picker(window, cx) }
-    }
-
     fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(icons), Some(what)) = (self.icons_dir(), self.picker.as_ref().map(|p| p.what.clone())) else { return };
         let (hwnd, svg) = (self.hwnd, cx.svg_renderer());
@@ -344,10 +399,10 @@ impl Main {
         });
         cx.spawn_in(window, async move |this, cx| {
             let Some(r) = job.await else { return };
-            let _ = this.update_in(cx, |m, w, cx| match r {
+            let _ = this.update_in(cx, |m, _, cx| match r {
                 // A large one takes a while. The panel may be gone by now, or be there for another folder.
                 Ok(_) if m.picker.as_ref().is_none_or(|p| p.what != what) => {}
-                Ok(v) if v.len() == 1 => m.choose_icon(Some(&v[0]), w, cx),
+                Ok(mut v) if v.len() == 1 => m.choose_icon(v.pop(), cx),
                 Ok(v) => {
                     if let Some(p) = &mut m.picker {
                         (p.page, p.inside) = (Page::Inside, v);
@@ -385,10 +440,7 @@ impl Main {
                 }
             }
             // Held down, it may still be the one that chose from the menu. Buttons take it for themselves.
-            ("enter", _) if !e.is_held && p.page == Page::Color && (way.is_some() || typing || p.root.is_focused(window)) => {
-                let c = p.rgb;
-                self.choose_color(Some(c), true, window, cx)
-            }
+            ("enter", _) if !e.is_held && (way.is_some() || typing || p.root.is_focused(window)) => self.save_picker(window, cx),
             ("left", Some(0)) => self.shift_color([h, s - 0.01, v], window, cx),
             ("right", Some(0)) => self.shift_color([h, s + 0.01, v], window, cx),
             ("up", Some(0)) => self.shift_color([h, s, v + 0.01], window, cx),
@@ -433,8 +485,7 @@ impl Main {
         let (sample, name) = match &p.what {
             For::Accent => (div().size(s(26.0)).rounded(s(13.0)).bg(rgb(p.rgb)), "アクセントの色".to_string()),
             For::Folders(v) => {
-                let icon = self.folders.icon(&v[0]).map(str::to_string);
-                let art = self.folder_art(Some(p.rgb), icon.as_deref(), f32::from(s(38.0)), window.scale_factor());
+                let art = self.folder_art(Some(p.rgb), p.icon.as_deref(), f32::from(s(38.0)), window.scale_factor());
                 (art, if v.len() == 1 { self.place_name(&v[0]) } else { format!("{} 個のフォルダ", v.len()) })
             }
         };
@@ -449,6 +500,15 @@ impl Main {
                 .child(part("pick-color", "色", p.page == Page::Color, Page::Color, cx))
                 .child(part("pick-icon", "アイコン", p.page != Page::Color, Page::Signs, cx))
         });
+        let footer = div().pt(s(4.0)).flex().gap(s(6.0))
+            .child(plain("picker-reset", "既定に戻す").on_click(cx.listener(|m, _, w, cx| match m.picker.as_ref().map(|p| (&p.what, p.page)) {
+                Some((For::Accent, _)) => m.choose_color(ACCENT, w, cx),
+                Some((_, Page::Color)) => m.choose_color(th().folder[0], w, cx),
+                _ => m.choose_icon(None, cx),
+            })))
+            .child(div().flex_1())
+            .child(plain("picker-cancel", "キャンセル").on_click(cx.listener(|m, _, w, cx| m.close_picker(w, cx))))
+            .child(strong("picker-ok", "保存").on_click(cx.listener(|m, _, w, cx| m.save_picker(w, cx))));
         let body = if p.page == Page::Color { self.picker_colors(&p, window, cx) } else { self.picker_icons(&p, cx) };
         let me = cx.entity();
         // Wherever the mouse goes while it holds something here.
@@ -468,11 +528,14 @@ impl Main {
             });
         }).absolute().size_0();
         let panel = div().id("picker").occlude().track_focus(&p.root).w(s(WIDTH)).max_h(window.viewport_size().height - px(12.0)).overflow_y_scroll().p(s(12.0)).flex().flex_col().gap(s(8.0)).rounded(s(8.0)).bg(rgb(t.popup)).border_1().border_color(rgb(t.popup_edge)).shadow_lg()
-            .on_mouse_down_out(cx.listener(|m, _, w, cx| m.close_picker(w, cx)))
-            .child(head.flex_none()).children(parts.map(|x| x.flex_none())).child(body.flex_none()).child(follow);
+            .on_mouse_down_out(cx.listener(|m, _, w, cx| if m.picker.as_ref().is_some_and(|p| !p.dyed && !p.signed) { m.close_picker(w, cx) }))
+            .child(head.flex_none()).children(parts.map(|x| x.flex_none())).child(body.flex_none()).child(footer.flex_none()).child(follow);
+        // A choice is not lost by a click beside the panel, nor does the click do anything there. The wheel still scrolls.
+        let guard = (p.dyed || p.signed).then(|| deferred(div().id("picker-guard").absolute().top(s(super::frame::TITLE_H)).left_0().right_0().bottom_0().block_mouse_except_scroll()).with_priority(1));
         let at = p.at;
         self.picker = Some(p);
-        Some(deferred(anchored().position(at).snap_to_window_with_margin(px(6.0)).child(panel)).with_priority(2).into_any_element())
+        let panel = deferred(anchored().position(at).snap_to_window_with_margin(px(6.0)).child(panel)).with_priority(2);
+        Some(div().absolute().inset_0().children(guard).child(panel).into_any_element())
     }
 
     fn picker_colors(&self, p: &Picker, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -482,13 +545,13 @@ impl Main {
         let square = |id: (&'static str, usize), c: u32| {
             way(div().id(id).size(s(20.0)).flex_none().rounded(s(4.0)).bg(rgb(c)).cursor_pointer().border_1().border_color(rgba(0xffffff30)).when(c == p.rgb, |d| d.border_2().border_color(rgb(t.strong))))
         };
-        let offers: Vec<(Option<u32>, u32, &str)> = match p.what {
-            For::Accent => ACCENTS.iter().map(|a| (Some(a.0), a.0, a.1)).collect(),
-            For::Folders(_) => [(None, t.folder[0], "既定")].into_iter().chain(COLORS.iter().map(|c| (Some(c.1), c.1, c.0))).collect(),
+        let offers: Vec<(u32, &str)> = match p.what {
+            For::Accent => ACCENTS.to_vec(),
+            For::Folders(_) => [(t.folder[0], "既定")].into_iter().chain(COLORS.iter().map(|c| (c.1, c.0))).collect(),
         };
-        let offers = offers.into_iter().enumerate().map(|(i, (to, c, name))| square(("preset", i), c).tooltip(tip(name)).on_click(cx.listener(move |m, _, w, cx| m.choose_color(to, false, w, cx)))).collect::<Vec<_>>();
+        let offers = offers.into_iter().enumerate().map(|(i, (c, name))| square(("preset", i), c).tooltip(tip(name)).on_click(cx.listener(move |m, _, w, cx| m.choose_color(c, w, cx)))).collect::<Vec<_>>();
         let used = (0..crate::settings::USED).map(|i| match self.set.used.get(i) {
-            Some(&c) => square(("used", i), c).tooltip(tip(hex(c))).on_click(cx.listener(move |m, _, w, cx| m.choose_color(Some(c), true, w, cx))).into_any_element(),
+            Some(&c) => square(("used", i), c).tooltip(tip(hex(c))).on_click(cx.listener(move |m, _, w, cx| m.choose_color(c, w, cx))).into_any_element(),
             None => div().size(s(20.0)).flex_none().rounded(s(4.0)).border_1().border_dashed().border_color(rgb(t.popup_edge)).into_any_element(),
         }).collect::<Vec<_>>();
         let seen = |i: usize| {
@@ -522,17 +585,11 @@ impl Main {
             div().w(s(w)).flex_none().h(s(24.0)).px(s(5.0)).rounded(s(t.r_button)).bg(rgb(t.field)).border_1().border_color(rgb(if on { t.focus } else { t.raised_edge })).font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(p.inputs[i].clone())
         };
         let numbers = ["R", "G", "B"].into_iter().enumerate().map(|(i, x)| div().flex().items_center().gap(s(4.0)).child(title(x)).child(field(i + 1, 36.0))).collect::<Vec<_>>();
-        let c = p.rgb;
         div().flex().flex_col().gap(s(8.0))
             .child(title("プリセット")).child(row().children(offers))
             .child(title("最近使った色")).child(row().children(used))
             .child(area).child(strip)
             .child(div().flex().items_center().justify_between().child(field(0, 72.0)).children(numbers))
-            .child(div().pt(s(4.0)).flex().gap(s(6.0))
-                .child(plain("picker-reset", "既定に戻す").on_click(cx.listener(|m, _, w, cx| m.choose_color(None, false, w, cx))))
-                .child(div().flex_1())
-                .child(plain("picker-cancel", "キャンセル").on_click(cx.listener(|m, _, w, cx| m.close_picker(w, cx))))
-                .child(strong("picker-ok", "決定").on_click(cx.listener(move |m, _, w, cx| m.choose_color(Some(c), true, w, cx)))))
     }
 
     fn picker_icons(&self, p: &Picker, cx: &mut Context<Self>) -> Div {
@@ -558,8 +615,7 @@ impl Main {
     fn icon_rows(&mut self, rows: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
         let (t, scale) = (th(), window.scale_factor());
         let Some(p) = &self.picker else { return vec![] };
-        let For::Folders(dirs) = &p.what else { return vec![] };
-        let (color, signs, now) = (p.rgb, p.page == Page::Signs, self.folders.icon(&dirs[0]).map(str::to_string));
+        let (color, signs, now) = (p.rgb, p.page == Page::Signs, p.icon.clone());
         let cells: Vec<(Option<String>, SharedString)> = if !signs {
             let all = if p.page == Page::Windows { &p.stock } else { &p.inside };
             all.iter().skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).map(|i| (Some(i.clone()), i.split_once(':').map_or("", |i| i.1).rsplit(['\\', '/']).next().unwrap_or("").to_string().into())).collect()
@@ -578,7 +634,7 @@ impl Main {
                 }
             }
             way(div().id(("icon", first + i)).w(relative(1.0 / IN_ROW as f32)).h(s(CELL_H - 2.0)).flex().items_center().justify_center().rounded(s(t.r_band)).border_1().border_color(if on { rgb(t.accent) } else { rgba(0) }).cursor_pointer().when(on, |d| d.bg(rgb(t.selected))).hover(|x| x.bg(rgb(t.hover))).child(art))
-                .tooltip(tip(name)).on_click(cx.listener(move |m, _, w, cx| m.choose_icon(icon.as_deref(), w, cx))).into_any_element()
+                .tooltip(tip(name)).on_click(cx.listener(move |m, _, _, cx| m.choose_icon(icon.clone(), cx))).into_any_element()
         }).collect::<Vec<_>>().into_iter();
         rows.map(|_| div().w_full().h(s(CELL_H)).flex().children(cells.by_ref().take(IN_ROW))).collect()
     }

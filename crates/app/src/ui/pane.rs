@@ -122,8 +122,8 @@ impl Main {
     }
 
     /// `size` in pixels before the display's own scaling.
-    fn folder_picture(&mut self, e: &Entry, size: f32, scale: f32) -> Div {
-        let icon = self.folders.icon(&e.rel).map(str::to_string);
+    fn folder_picture(&self, e: &Entry, size: f32, scale: f32) -> Div {
+        let icon = self.icon_of_folder(&e.rel);
         self.folder_art(self.tried(&e.rel).or(self.folders.color(&e.rel)), icon.as_deref(), (size * 0.78).min(220.0), scale)
     }
 
@@ -137,7 +137,7 @@ impl Main {
         let small = size < 40.0;
         let center = div().size_full().flex().items_center().justify_center();
         if e.kind == Kind::Dir {
-            return if small { center.child(icon("folder", 15.0, self.tint(&e.rel))) } else { center.child(self.folder_picture(e, size, scale)) }.into_any_element();
+            return if small { center.child(self.folder_sign(&e.rel, if size < f32::from(s(24.0)) { 15.0 } else { 22.0 })) } else { center.child(self.folder_picture(e, size, scale)) }.into_any_element();
         }
         let (label, color) = match e.thumb {
             ThumbState::Failed => ("!".to_string(), t.warn),

@@ -1676,12 +1676,30 @@ fn colours_of_folders(cx: &mut TestAppContext) {
     u.settle();
     u.main.update(u.cx, |m, cx| m.turn_picker(picker::Page::Windows, cx));
     u.settle();
+    // An icon is seen at once. The panel stays, also after a click beside it, and a click there does nothing else.
+    let icon = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.icon_of_folder("A"), m.folders.icon("A").map(str::to_string)));
+    let sign = Some("glyph:E80F".to_string());
+    u.main.update(u.cx, |m, cx| m.choose_icon(Some("glyph:E80F".into()), cx));
+    u.settle();
+    let beside = point(px(1200.0), px(600.0));
+    u.cx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::default());
+    u.cx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::default());
+    u.settle();
+    assert!(u.main.read_with(u.cx, |m, _| m.picker.is_some() && m.tabs.cur().selected.len() == 1));
+    assert_eq!(icon(&mut u), (sign.clone(), None));
     u.keys("escape");
+    assert_eq!(icon(&mut u), (None, None));
+    open(&mut u, &["A"]);
+    u.main.update(u.cx, |m, cx| m.choose_icon(Some("glyph:E80F".into()), cx));
+    u.settle();
+    u.main.update_in(u.cx, |m, w, cx| m.save_picker(w, cx));
+    u.settle();
+    // The colour was not touched.
+    assert_eq!(icon(&mut u), (sign.clone(), sign));
     assert_eq!(color(&mut u, "A"), Some(0x0047a1));
     open(&mut u, &["A"]);
     typed(&mut u, 0, "#0047a0");
     u.keys("enter");
-    u.main.update(u.cx, |m, _| m.folders.edit(|f| f.set_icon(&["A".into()], Some("glyph:E80F"))).unwrap());
     u.select(&["A"]);
     u.main.update_in(u.cx, |m, w, cx| w.focus(&m.focus, cx));
     u.keys("f2");
@@ -1691,8 +1709,11 @@ fn colours_of_folders(cx: &mut TestAppContext) {
     assert_eq!((color(&mut u, "A"), color(&mut u, "Z")), (None, Some(0x0047a0)));
     assert_eq!(u.main.read_with(u.cx, |m, _| m.folders.icon("Z").map(str::to_string)), Some("glyph:E80F".into()));
     open(&mut u, &["Z"]);
-    typed(&mut u, 0, "#a07e4a");
-    u.keys("enter");
+    u.main.update_in(u.cx, |m, w, cx| m.choose_color(th().folder[0], w, cx));
+    u.settle();
+    assert!(u.main.read_with(u.cx, |m, _| m.picker.is_some()) && color(&mut u, "Z").is_some());
+    u.main.update_in(u.cx, |m, w, cx| m.save_picker(w, cx));
+    u.settle();
     assert_eq!(color(&mut u, "Z"), None);
     // The accent: the whole app shows it, and gets the old one back.
     let accent = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (th().accent, m.set.look.accent));

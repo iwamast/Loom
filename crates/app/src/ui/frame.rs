@@ -6,7 +6,7 @@ use super::*;
 pub(super) const SIDE: Range<f32> = 160.0..360.0;
 pub(super) const DETAILS: Range<f32> = 240.0..520.0;
 const STRIP: f32 = 30.0;
-const TITLE_H: f32 = 40.0;
+pub(super) const TITLE_H: f32 = 40.0;
 const STATUS_H: f32 = 22.0;
 /// The button for the project has its label in windows at least this wide.
 const LABEL_FROM: f32 = 1100.0;
@@ -390,6 +390,7 @@ impl Render for Main {
         if let Some(t) = self.typed.take() {
             window.on_next_frame(move |_, _| log(|| format!("result shown after {:.0} ms", t.elapsed().as_secs_f64() * 1e3)));
         }
+        self.dots = window.scale_factor();
         let begun = std::time::Instant::now();
         let timed = [Drag::Width, Drag::ShelfEdge, Drag::Column, Drag::Tab, Drag::SideRow].iter().any(|d| self.drag == Some(*d));
         QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || matches!(self.drag, Some(Drag::Column | Drag::Tab | Drag::Shelf)) || self.help.is_open());

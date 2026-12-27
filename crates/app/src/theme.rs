@@ -265,6 +265,12 @@ pub fn contrast(a: u32, b: u32) -> f32 {
     a.max(b) / a.min(b)
 }
 
+/// This colour, lighter if need be: thin lines are seen on the panes and on what is selected.
+pub fn line(c: u32) -> u32 {
+    let t = th();
+    lighten(c, &[t.pane, t.side, t.raised, t.selected], SIGN)
+}
+
 fn lighten(c: u32, on: &[u32], least: f32) -> u32 {
     (0..=100).map(|i| mix(c, 0xffffff, i as f32 / 100.0)).find(|c| on.iter().all(|b| contrast(*c, *b) >= least)).unwrap_or(0xffffff)
 }

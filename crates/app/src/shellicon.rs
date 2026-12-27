@@ -4,6 +4,7 @@
 //! carry an icon of their own are asked themselves. Windows can take its time, so all of it happens on other threads.
 use gpui::{RenderImage, Window};
 use smallvec::smallvec;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
@@ -44,7 +45,7 @@ pub struct Made(Key, Icon);
 
 pub struct Icons {
     /// Without a value while it is on its way.
-    slots: HashMap<Key, Option<Icon>>,
+    slots: RefCell<HashMap<Key, Option<Icon>>>,
     ask: [mpsc::Sender<Key>; 2],
 }
 
@@ -190,33 +191,34 @@ impl Icons {
             });
             tx
         });
-        Self { slots: HashMap::new(), ask }
+        Self { slots: RefCell::default(), ask }
     }
 
     /// Nothing while it is on its way.
-    pub fn get(&mut self, of: Of, px: u32) -> Option<Icon> {
+    pub fn get(&self, of: Of, px: u32) -> Option<Icon> {
         let key = (of, px);
-        if let Some(i) = self.slots.get(&key) {
+        if let Some(i) = self.slots.borrow().get(&key) {
             return i.clone();
         }
         let _ = self.ask[matches!(key.0, Of::File(..)) as usize].send(key.clone());
-        self.slots.insert(key, None);
+        self.slots.borrow_mut().insert(key, None);
         None
     }
 
     pub fn insert(&mut self, Made(k, i): Made) {
-        self.slots.insert(k, Some(i));
+        self.slots.borrow_mut().insert(k, Some(i));
     }
 
     pub fn waiting(&self) -> bool {
-        self.slots.values().any(Option::is_none)
+        self.slots.borrow().values().any(Option::is_none)
     }
 
     /// Forgets icons of single files when there are too many.
     pub fn trim(&mut self, window: &mut Window) {
-        if self.slots.len() > LIMIT {
-            let own: Vec<_> = self.slots.iter().filter(|(k, i)| matches!(k.0, Of::File(..)) && i.is_some()).map(|x| x.0.clone()).collect();
-            for i in own.iter().filter_map(|k| self.slots.remove(k)?.flatten()) {
+        let slots = self.slots.get_mut();
+        if slots.len() > LIMIT {
+            let own: Vec<_> = slots.iter().filter(|(k, i)| matches!(k.0, Of::File(..)) && i.is_some()).map(|x| x.0.clone()).collect();
+            for i in own.iter().filter_map(|k| slots.remove(k)?.flatten()) {
                 let _ = window.drop_image(i);
             }
         }

@@ -743,12 +743,12 @@ impl Main {
             let key = e.as_ref().map(|e| e.key);
             let at = self.open.as_ref().map(|o| o.project.abs(real(&path)));
             let pic = match &e {
-                _ if root => icon("folder", 22.0, self.tint("")).into_any_element(),
+                _ if root => self.folder_sign("", 22.0),
                 // Windows has the icon once it is known that the program is there.
                 _ if program && key.is_some() => div().size(s(24.0)).flex_none().child(self.file_icon(&at.unwrap_or_default(), key.unwrap_or(0), true, f32::from(s(24.0)), scale)).into_any_element(),
                 _ if away && is_program(&path) => icon("file", 22.0, t.dim).into_any_element(),
                 Some(e) if e.kind == Kind::Dir && lost => icon("folder-line", 22.0, t.dim).into_any_element(),
-                Some(e) if e.kind == Kind::Dir => icon("folder", 22.0, self.tint(&path)).into_any_element(),
+                Some(e) if e.kind == Kind::Dir => self.folder_sign(&path, 22.0),
                 Some(e) => {
                     let e = e.clone();
                     div().size(s(22.0)).flex_none().rounded(px(2.0)).overflow_hidden().bg(rgb(t.thumb)).child(self.picture(&e, f32::from(s(22.0)), scale)).into_any_element()
