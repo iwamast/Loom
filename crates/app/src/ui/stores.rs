@@ -136,7 +136,6 @@ impl Main {
             .child(row("プロジェクト名").child(field(&x.name, window, cx)))
             .child(row("変数名").child(field(&x.variable, window, cx)))
             .children(wrong.then(|| say("使えない文字があります。半角の英数字と _ だけで、先頭は数字以外にしてください").pl(s(120.0)).text_color(rgb(t.warn))))
-            .child(self.shared_note())
             .child(div().flex().child(strong("shared-save", "保存").on_click(cx.listener(|m, _, _, cx| m.save_shared(cx)))))
             .child(self.head_help("Maya.env と houdini.env に書く行", "env-help", &["「変数つきパスをコピー」でコピーしたパスは、それぞれの PC で変数が設定されていると使えます。", "下の行を Maya.env と houdini.env に書いてください。Cliotheca は、どちらのファイルも変更しません。"], cx))
             .child(match example {
@@ -299,10 +298,8 @@ impl Main {
         let rows = filter::exts_of(&self.set.kinds).into_iter().enumerate().map(|(k, exts)| {
             let color = [t.mesh, t.texture, t.hda, t.sbsar][k];
             let chips: Vec<_> = exts.into_iter().map(|e| {
-                let none = Kind::of(&format!("x.{e}")) == Kind::Other;
                 let (name, id) = (e.clone(), SharedString::from(format!("ext-{e}")));
                 div().h(s(26.0)).flex_none().pl(s(9.0)).pr(s(1.0)).flex().items_center().gap(s(5.0)).rounded(s(13.0)).bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge)).child(e)
-                    .when(none, |d| d.child(div().text_size(s(t.size_tiny)).quiet(t.dim).child("プレビューなし")))
                     .child(setup::way(icon_button(id, "close", "このフィルタから外す", false).size(s(22.0)).rounded(s(11.0)).border_1().border_color(rgba(0))).on_click(cx.listener(move |m, _, _, cx| m.change_exts(|own| filter::take_ext(own, k, &name), cx))))
             }).collect();
             let add = if x.ext_for == Some(k) {
@@ -327,7 +324,7 @@ impl Main {
         div().child(self.head_help("フィルタの拡張子", "exts-help", &[
             "「メッシュ」などのフィルタに、どの拡張子のファイルを入れるかを決めます。どれにも入らないものは「その他」です。すべてのプロジェクトで共通です。",
             "1 つの拡張子は 1 つのフィルタにだけ入ります。ほかのフィルタにあるものを追加すると、そちらから移ります。",
-            "「プレビューなし」の拡張子は、フィルタでの分類だけに使います。サムネイルとプレビューは作りません。",
+            "ここに追加しても、対応していない形式のサムネイルとプレビューは作りません。",
         ], cx)).children(rows)
     }
 
@@ -337,14 +334,13 @@ impl Main {
         div()
             .child(self.head_help("個人データの保存先", "home-help", &[
                 "設定、お気に入り、タグ、シェルフ、コレクション、マイフィルタ、フォルダごとの記憶を保存している場所です。自分だけのもので、プロジェクトの中には置きません。",
-                "変更すると、写す → 写しが元と同じか確かめる → 切り替える、の順に進みます。サムネイルなどのキャッシュは移しません。",
+                "変更すると、写す → 写しが元と同じか確かめる → 切り替える、の順に進みます。元のデータは残り、サムネイルなどのキャッシュは移しません。",
             ], cx))
             .child(div().flex().items_center().gap(s(8.0)).child(mono(now.to_string_lossy().into_owned())))
             .child(div().flex().flex_wrap().gap(s(6.0))
                 .child(plain("home-pick", "変更…").on_click(cx.listener(|m, _, w, cx| m.pick_home(w, cx))))
                 .child(plain("home-open", "エクスプローラーで表示").on_click(move |_, _, cx| cx.reveal_path(&open)))
                 .when(now != base, |d| d.child(plain("home-back", "既定の場所に戻す…").on_click(cx.listener(move |m, _, w, cx| m.offer_home(&back, w, cx))))))
-            .child(say("変更しても、元のデータは残ります"))
     }
 
     /// In place of everything else while the data cannot be found.
@@ -493,10 +489,9 @@ impl Main {
         let none = rows.is_empty().then(|| say("まだありません").px(s(8.0)));
         let shared = (!o.project.shared.ignore.is_empty()).then(|| say(format!("プロジェクトの共有設定でも除外しています: {}", o.project.shared.ignore.join("、"))).px(s(8.0)));
         div()
-            .child(self.head_help("除外するフォルダと名前（自分用）", "exclude-help", &["除外したものは、一覧にも検索にも出なくなります。除外をやめると、元どおりに出ます。", "最初から除外しているものはありません。Windows で「隠しファイル」になっているもの（.git など）は、除外とは別に、「表示」の「隠しファイルとフォルダを表示」がオフのあいだ出しません。"], cx))
+            .child(self.head_help("除外するフォルダと名前", "exclude-help", &["除外したものは、自分の一覧にも検索にも出なくなります。ファイルやタグは消えず、除外をやめると元どおりに出ます。", "名前を追加すると、同じ名前のファイルとフォルダをすべて除外します。", "最初から除外しているものはありません。Windows で「隠しファイル」になっているもの（.git など）は、除外とは別に、「表示」の「隠しファイルとフォルダを表示」がオフのあいだ出しません。"], cx))
             .children(rows).children(none).children(shared)
             .child(div().flex().flex_wrap().items_center().gap(s(6.0)).child(field(&x.skip, window, cx)).child(plain("exclude", "名前を追加").on_click(cx.listener(|m, _, _, cx| m.exclude_typed(cx)))).child(plain("exclude-dir", "フォルダを選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_excluded(w, cx)))))
-            .child(say("除外しても、ファイルやタグは消えません"))
     }
 
     fn part_again(&self, cx: &mut Context<Self>) -> Div {
@@ -504,7 +499,7 @@ impl Main {
             return div();
         }
         div()
-            .child(self.head_help("ファイル一覧とサムネイル", "again-help", &["再読み込み: ファイルの一覧を、フォルダからもう一度読み込みます。", "サムネイルの再生成: いま開いているプロジェクトのサムネイルを、すべて生成し直します。少し時間がかかりますが、その間も使えます。"], cx))
+            .child(self.head_help("ファイル一覧とサムネイル", "again-help", &["再読み込み: ファイルの一覧を、フォルダからもう一度読み込みます。", "サムネイルの再生成: いま開いているプロジェクトのサムネイルを、すべて生成し直します。少し時間がかかりますが、その間も使えます。", "どちらも、タグ・お気に入りなどは消えません。"], cx))
             .child(div().flex().flex_wrap().items_center().gap(s(6.0))
                 .child(plain("index-again", "再読み込み").on_click(cx.listener(|m, _, _, cx| {
                     if let Some(o) = &m.open {
@@ -521,7 +516,6 @@ impl Main {
                     }
                     cx.notify();
                 }))))
-            .child(say("タグ・お気に入りなどは消えません"))
     }
 
     fn part_caches(&self, cx: &mut Context<Self>) -> Div {
@@ -548,9 +542,8 @@ impl Main {
                     }))))
         }).collect();
         div()
-            .child(self.head_help("キャッシュ", "cache-help", &["ファイルの一覧とサムネイルです。削除しても、次にプロジェクトを開いたときに、もう一度読み込んで生成します。", "いま開いているプロジェクトの分は、上の「再読み込み」と「サムネイルの再生成」を使ってください。"], cx))
+            .child(self.head_help("キャッシュ", "cache-help", &["ファイルの一覧とサムネイルです。削除しても、次にプロジェクトを開いたときに、もう一度読み込んで生成します。タグ・お気に入り・シェルフなどは消えません。", "いま開いているプロジェクトの分は、上の「再読み込み」と「サムネイルの再生成」を使ってください。"], cx))
             .child(div().px(s(8.0)).child(match total { Some(n) => format!("使用量の合計: {}", listing::file_size(n)), None => "使用量を調べています…".into() }))
             .children(caches)
-            .child(say("削除しても、タグ・お気に入り・シェルフなどは消えません"))
     }
 }

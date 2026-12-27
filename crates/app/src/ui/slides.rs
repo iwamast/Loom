@@ -178,7 +178,8 @@ pub(super) struct Grab {
     from: Point<Pixels>,
     mouse: Point<Pixels>,
     label: String,
-    pic: Option<(&'static str, u32)>,
+    /// The folder whose sign goes along.
+    pic: Option<String>,
 }
 
 impl Grab {
@@ -203,7 +204,7 @@ pub(super) fn aside(i: usize, own: usize, to: usize) -> f32 {
 
 impl Main {
     /// Takes hold of something that is drawn with `wrap`.
-    pub(super) fn grab(&mut self, key: String, way: Way, from: Point<Pixels>, mouse: Point<Pixels>, label: String, pic: Option<(&'static str, u32)>) {
+    pub(super) fn grab(&mut self, key: String, way: Way, from: Point<Pixels>, mouse: Point<Pixels>, label: String, pic: Option<String>) {
         self.grab = self.slides.place(&key).map(|at| Grab { key, way, at, from, mouse, label, pic });
     }
 
@@ -227,7 +228,7 @@ impl Main {
         let (t, g) = (th(), self.grab.as_ref()?);
         let at = g.origin();
         Some(div().absolute().left(at.x).top(at.y).w(g.at.size.width).h(g.at.size.height).flex().items_center().gap(s(5.0)).px(s(8.0)).rounded(s(t.r_button)).bg(rgb(t.selected)).border_1().border_color(rgb(t.accent)).shadow_md().overflow_hidden()
-            .text_size(s(t.size_small)).text_color(rgb(t.strong)).children(g.pic.map(|p| icon(p.0, 14.0, p.1))).child(div().min_w_0().truncate().child(g.label.clone())).into_any_element())
+            .text_size(s(t.size_small)).text_color(rgb(t.strong)).children(g.pic.as_ref().map(|p| self.folder_sign(p, 14.0))).child(div().min_w_0().truncate().child(g.label.clone())).into_any_element())
     }
 }
 

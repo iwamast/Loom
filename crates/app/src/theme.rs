@@ -5,17 +5,17 @@ use std::cell::{Cell, RefCell};
 
 /// Id, name, hue and saturation that greys get. How bright they are stays.
 pub const TINTS: [(&str, &str, f32, f32); 8] = [
-    ("gray", "既定（グレー）", 220.0, 0.0), ("bluegray", "ブルーグレー", 215.0, 0.13), ("navy", "ネイビー", 225.0, 0.24), ("teal", "ティール", 180.0, 0.15),
+    ("gray", "グレー", 220.0, 0.0), ("bluegray", "ブルーグレー", 215.0, 0.13), ("navy", "ネイビー", 225.0, 0.24), ("teal", "ティール", 180.0, 0.15),
     ("green", "グリーン", 140.0, 0.13), ("purple", "パープル", 270.0, 0.15), ("rose", "ローズ", 340.0, 0.14), ("brown", "ブラウン", 30.0, 0.15),
 ];
 
 pub const ACCENTS: [(u32, &str); 10] = [
-    (ACCENT, "ブルー（既定）"), (0x3b82d6, "ビビッドブルー"), (0x7b83d8, "インディゴ"), (0x9a6fd0, "パープル"), (0xd0609a, "ピンク"),
+    (ACCENT, "ブルー"), (0x3b82d6, "ビビッドブルー"), (0x7b83d8, "インディゴ"), (0x9a6fd0, "パープル"), (0xd0609a, "ピンク"),
     (0xd0585a, "レッド"), (0xd28a3a, "オレンジ"), (0x5d9a63, "グリーン"), (0x3f9a98, "ティール"), (0x8a9099, "グレー"),
 ];
 
 /// Id, name, corners of panes and of panels.
-pub const CORNERS: [(&str, &str, f32, f32); 3] = [("small", "小", 3.0, 4.0), ("medium", "中（既定）", 6.0, 8.0), ("large", "大", 10.0, 12.0)];
+pub const CORNERS: [(&str, &str, f32, f32); 3] = [("small", "小", 3.0, 4.0), ("medium", "中", 6.0, 8.0), ("large", "大", 10.0, 12.0)];
 
 /// Id, name, note, height of rows in the side bar, space above and below in lists.
 pub const DENSITIES: [(&str, &str, &str, f32, f32); 3] = [("compact", "コンパクト", "行間を詰める", 22.0, 3.0), ("standard", "標準", "既定", 24.0, 4.0), ("loose", "ゆったり", "行間を広げる", 30.0, 8.0)];
@@ -24,7 +24,7 @@ pub const SCALES: [u32; 6] = [80, 90, 100, 110, 125, 150];
 
 /// Id, name, and what Windows may call it. None is shipped with the app.
 pub const FONTS: [(&str, &str, &[&str]); 6] = [
-    ("default", "既定（Inter／Noto Sans JP）", &["Inter", "Segoe UI"]),
+    ("default", "Inter／Noto Sans JP", &["Inter", "Segoe UI"]),
     ("noto", "Noto Sans JP", &["Noto Sans JP"]),
     ("biz", "BIZ UDPゴシック", &["BIZ UDPGothic", "BIZ UDPゴシック"]),
     ("mplus", "M PLUS Rounded 1c（丸ゴシック）", &["M PLUS Rounded 1c", "Rounded Mplus 1c"]),
@@ -265,6 +265,12 @@ pub fn contrast(a: u32, b: u32) -> f32 {
     a.max(b) / a.min(b)
 }
 
+/// This colour, lighter if need be: thin lines are seen on the panes and on what is selected.
+pub fn line(c: u32) -> u32 {
+    let t = th();
+    lighten(c, &[t.pane, t.side, t.raised, t.selected], SIGN)
+}
+
 fn lighten(c: u32, on: &[u32], least: f32) -> u32 {
     (0..=100).map(|i| mix(c, 0xffffff, i as f32 / 100.0)).find(|c| on.iter().all(|b| contrast(*c, *b) >= least)).unwrap_or(0xffffff)
 }
@@ -286,6 +292,11 @@ pub fn init(look: &Look, cx: &App) {
 
 pub fn apply(look: &Look) {
     INSTALLED.with_borrow(|i| set(Theme::of(look, i)));
+}
+
+/// The font of the signs that Windows itself uses: that of Windows 11, or the one before it.
+pub fn symbols() -> Option<&'static str> {
+    INSTALLED.with_borrow(|v| ["Segoe Fluent Icons", "Segoe MDL2 Assets"].into_iter().find(|n| v.iter().any(|i| i == n)))
 }
 
 /// Name of the font as it is installed here; none if it is not. The first choice always is.
@@ -358,6 +369,14 @@ mod tests {
                     // The smallest text is never darker than agreed.
                     assert!(parts(t.faint).iter().all(|v| *v >= 168.0));
                 }
+            }
+        }
+        // Those that the user makes can be anything. Text is read on all of them.
+        for accent in [0, 0xffffff, 0xff0000, 0xffff00, 0x0000ff, 0x808080, 0x2d2d2d] {
+            for gradient in [false, true] {
+                let t = Theme::of(&Look { accent, gradient, ..Default::default() }, &[]);
+                assert!(contrast(t.on_accent, t.accent) >= TEXT && [t.text, t.item, t.strong, t.dim_on, t.faint_on].iter().all(|c| contrast(*c, t.selected) >= TEXT), "{accent:06x} {gradient}");
+                assert!(t.grounds().iter().all(|g| contrast(t.focus, *g) >= SIGN), "{accent:06x} {gradient}");
             }
         }
         eprintln!("{n} pairs, worst text {:.2}: {}", worst.0, worst.1);

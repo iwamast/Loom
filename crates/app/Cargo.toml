@@ -15,7 +15,7 @@ clio-viewer = { path = "../viewer" }
 futures = "0.3"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["ico", "jpeg", "png"] }
 raw-window-handle = "0.6.2"
 smallvec = "1"
 unicode-normalization = "0.1"

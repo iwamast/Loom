@@ -293,6 +293,8 @@ impl Main {
         let (w, h) = ((all_w * 0.8).max(800.0).min(all_w - 32.0), ((all_h - 40.0) * 0.86).max(470.0).min(all_h - 40.0 - 24.0));
         let side = f32::from(s((w - FACTS_W).min(h - TOOLS_H) - 24.0)).max(64.0);
         let picture = (!failed || entry.thumb == ThumbState::Ready).then(|| self.picture(&entry, side, window.scale_factor()));
+        // With nothing behind it, what it says is all there is to see.
+        let alone = failed && picture.is_none();
         let (hwnd, placed) = (self.quick.hwnd, self.quick.placed.clone());
         let place = canvas(
             move |b, window, _| {
@@ -317,9 +319,9 @@ impl Main {
                 div().absolute().size_full().flex().items_center().justify_center().child(p)
             }))
             .children(message.map(|(m, bad)| {
-                let label = div().max_w(relative(0.9)).px(s(12.0)).py(s(6.0)).rounded(s(4.0)).bg(rgb(th().band)).text_color(rgb(if bad { th().text } else { th().dim })).child(div().text_center().child(m))
+                let label = div().max_w(relative(0.9)).px(s(12.0)).py(s(6.0)).rounded(s(4.0)).when(!alone, |d| d.bg(rgb(th().band))).when(alone, |d| d.text_size(s(28.0))).text_color(rgb(if bad { th().text } else { th().dim })).child(div().text_center().child(m))
                     .children(why.map(|w| div().text_center().text_size(s(th().size_small)).quiet(th().dim).child(w)));
-                div().absolute().size_full().flex().items_end().justify_center().pb(s(24.0)).flex_col().items_center().justify_end().gap(s(8.0)).child(label).when(online, |d| {
+                div().absolute().size_full().flex().flex_col().items_center().gap(s(8.0)).when(alone, |d| d.justify_center()).when(!alone, |d| d.justify_end().pb(s(24.0))).child(label).when(online, |d| {
                     let rel = rel.clone();
                     d.child(button("fetch", "ダウンロードして表示").on_click(cx.listener(move |m, _, _, cx| {
                         m.outside.fetch(&rel);
@@ -336,8 +338,9 @@ impl Main {
             .child(place.absolute().size_full());
         // Inset, so that the square viewer window leaves the panel's round corners alone.
         let stage = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(t.quick)).rounded_l(s(9.0))
-            .child(div().flex_1().min_h_0().p(s(4.0)).flex().flex_col().child(view))
-            .child(self.quick_tools(&entry, info.as_ref(), cx));
+            // Other files have no tools.
+            .when(entry.kind != Kind::Other, |d| d.child(self.quick_tools(&entry, info.as_ref(), cx)))
+            .child(div().flex_1().min_h_0().p(s(4.0)).flex().flex_col().child(view));
         let panel = div()
             .w(s(w))
             .h(s(h))
@@ -374,12 +377,12 @@ impl Main {
         .into_any_element()
     }
 
-    /// Below the picture: nothing can be drawn on top of it.
+    /// Above the picture: nothing can be drawn on top of it.
     fn quick_tools(&self, e: &Entry, info: Option<&Info>, cx: &mut Context<Self>) -> Div {
         let t = th();
         let o = self.quick.opts;
         let on = |b: Stateful<Div>, active: bool| b.when(active, |b| b.bg(rgb(t.selected)).border_color(rgb(t.accent)));
-        let mut bar = div().h(s(TOOLS_H)).flex_none().flex().items_center().gap(s(4.0)).px(s(10.0)).bg(rgb(t.side)).rounded_bl(s(9.0)).border_t_1().border_color(rgb(t.edge));
+        let mut bar = div().h(s(TOOLS_H)).flex_none().flex().items_center().gap(s(4.0)).px(s(10.0)).bg(rgb(t.side)).rounded_tl(s(9.0)).border_b_1().border_color(rgb(t.edge));
         let gap = || div().w(s(8.0)).flex_none();
         let mut help = "";
         if e.kind == Kind::Image {

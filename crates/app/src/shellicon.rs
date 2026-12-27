@@ -4,13 +4,15 @@
 //! carry an icon of their own are asked themselves. Windows can take its time, so all of it happens on other threads.
 use gpui::{RenderImage, Window};
 use smallvec::smallvec;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, ReleaseDC};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
-use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromIDList, SHCreateItemFromParsingName, SHSimpleIDListFromPath, SIIGBF_ICONONLY};
+use windows::Win32::UI::Shell::{IShellItemImageFactory, ExtractIconExW, SHCreateItemFromIDList, SHCreateItemFromParsingName, SHDefExtractIconW, SHSimpleIDListFromPath, SIIGBF_ICONONLY};
+use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
 use windows::core::HSTRING;
 
 /// Sizes that icons are drawn for. Between them they would be stretched, and blurred.
@@ -25,7 +27,16 @@ pub enum Of {
     Ext(String),
     /// With a number that changes when the file does.
     File(PathBuf, u64),
+    /// One of those that come with Windows, by its place in one of `STOCK`.
+    Stock(&'static str, i32),
+    /// An icon in a program, by its place.
+    Inside(PathBuf, i32),
+    /// A picture that the user chose.
+    Image(PathBuf),
 }
+
+/// Files of Windows that are full of icons.
+pub const STOCK: [&str; 3] = ["imageres.dll", "shell32.dll", "ddores.dll"];
 
 type Key = (Of, u32);
 /// Nothing: Windows has none.
@@ -34,7 +45,7 @@ pub struct Made(Key, Icon);
 
 pub struct Icons {
     /// Without a value while it is on its way.
-    slots: HashMap<Key, Option<Icon>>,
+    slots: RefCell<HashMap<Key, Option<Icon>>>,
     ask: [mpsc::Sender<Key>; 2],
 }
 
@@ -49,7 +60,34 @@ pub fn of(path: &Path, key: u64, there: bool) -> Of {
     if there && OWN.contains(&ext.as_str()) { Of::File(path.into(), key) } else { Of::Ext(ext) }
 }
 
-fn pixels(b: HBITMAP) -> Option<image::RgbaImage> {
+fn system(dll: &str) -> HSTRING {
+    let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    HSTRING::from(root.join("System32").join(dll).as_path())
+}
+
+fn count(file: &HSTRING) -> u32 {
+    unsafe { ExtractIconExW(file, -1, None, None, 0) }
+}
+
+/// How many icons are in a program or a library.
+pub fn count_in(file: &Path) -> u32 {
+    count(&HSTRING::from(file))
+}
+
+/// The largest picture of one of them, red first.
+pub fn take_from(file: &Path, i: i32) -> Option<image::RgbaImage> {
+    let mut icon = from_library(&HSTRING::from(file), i, 256)?;
+    icon.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    Some(icon)
+}
+
+/// Names of all icons in `STOCK`, as folders remember them.
+pub fn stock() -> Vec<String> {
+    STOCK.iter().flat_map(|dll| (0..count(&system(dll))).map(move |i| format!("dll:{dll},{i}"))).collect()
+}
+
+/// `plain`: its colours are not multiplied by the alpha.
+fn pixels(b: HBITMAP, plain: bool) -> Option<image::RgbaImage> {
     let mut m = BITMAP::default();
     if unsafe { GetObjectW(b.into(), size_of::<BITMAP>() as i32, Some((&raw mut m).cast())) } == 0 {
         return None;
@@ -70,7 +108,7 @@ fn pixels(b: HBITMAP) -> Option<image::RgbaImage> {
     // Windows gives colours that are multiplied by the alpha already, GPUI wants them plain. Both have blue first.
     if v.chunks(4).all(|p| p[3] == 0) {
         v.chunks_mut(4).for_each(|p| p[3] = 255);
-    } else if v.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])) {
+    } else if !plain && v.chunks(4).all(|p| p[..3].iter().all(|c| *c <= p[3])) {
         for p in v.chunks_mut(4).filter(|p| p[3] > 0) {
             let a = p[3] as u32;
             p[..3].iter_mut().for_each(|c| *c = ((*c as u32 * 255 + a / 2) / a) as u8);
@@ -79,9 +117,47 @@ fn pixels(b: HBITMAP) -> Option<image::RgbaImage> {
     image::RgbaImage::from_raw(w as u32, h as u32, v)
 }
 
+fn from_library(file: &HSTRING, i: i32, px: u32) -> Option<image::RgbaImage> {
+    unsafe {
+        let mut icon = HICON::default();
+        // Both sizes are asked for in one number; only the large one is wanted.
+        if SHDefExtractIconW(file, i, 0, Some(&mut icon), None, px).is_err() || icon.is_invalid() {
+            return None;
+        }
+        let mut info = ICONINFO::default();
+        let r = GetIconInfo(icon, &mut info);
+        let _ = DestroyIcon(icon);
+        r.ok()?;
+        let mut out = pixels(info.hbmColor, true);
+        // An old one says in a second picture what is seen through.
+        if let Some(i) = out.as_mut().filter(|i| i.pixels().all(|p| p.0[3] == 255)) {
+            if let Some(m) = pixels(info.hbmMask, true).filter(|m| m.dimensions() == i.dimensions()) {
+                i.pixels_mut().zip(m.pixels()).filter(|(_, m)| m.0[0] > 127).for_each(|(p, _)| p.0 = [0; 4]);
+            }
+        }
+        for b in [info.hbmColor, info.hbmMask] {
+            let _ = DeleteObject(b.into());
+        }
+        // Windows has some that show nothing at all. A folder must not vanish behind one.
+        out.filter(|i| i.pixels().any(|p| p.0[3] > 0))
+    }
+}
+
+/// In the middle of a square.
+fn from_image(p: &Path, px: u32) -> Option<image::RgbaImage> {
+    let i = image::open(p).ok()?.resize(px, px, image::imageops::FilterType::Lanczos3).to_rgba8();
+    let mut out = image::RgbaImage::new(px, px);
+    image::imageops::replace(&mut out, &i, ((px - i.width()) / 2) as i64, ((px - i.height()) / 2) as i64);
+    out.pixels_mut().for_each(|p| p.0.swap(0, 2));
+    Some(out)
+}
+
 fn make((of, px): &Key) -> Option<image::RgbaImage> {
     unsafe {
         let item: IShellItemImageFactory = match of {
+            Of::Stock(dll, i) => return from_library(&system(dll), *i, *px),
+            Of::Inside(p, i) => return from_library(&HSTRING::from(p.as_path()), *i, *px),
+            Of::Image(p) => return from_image(p, *px),
             Of::File(p, _) => SHCreateItemFromParsingName(&HSTRING::from(p.as_path()), None).ok()?,
             Of::Ext(e) => {
                 let id = SHSimpleIDListFromPath(&HSTRING::from(if e.is_empty() { r"C:\cliotheca-icon\file".to_string() } else { format!(r"C:\cliotheca-icon\file.{e}") }));
@@ -94,7 +170,7 @@ fn make((of, px): &Key) -> Option<image::RgbaImage> {
             }
         };
         let b = item.GetImage(SIZE { cx: *px as i32, cy: *px as i32 }, SIIGBF_ICONONLY).ok()?;
-        let r = pixels(b);
+        let r = pixels(b, false);
         let _ = DeleteObject(b.into());
         r
     }
@@ -115,33 +191,34 @@ impl Icons {
             });
             tx
         });
-        Self { slots: HashMap::new(), ask }
+        Self { slots: RefCell::default(), ask }
     }
 
     /// Nothing while it is on its way.
-    pub fn get(&mut self, of: Of, px: u32) -> Option<Icon> {
+    pub fn get(&self, of: Of, px: u32) -> Option<Icon> {
         let key = (of, px);
-        if let Some(i) = self.slots.get(&key) {
+        if let Some(i) = self.slots.borrow().get(&key) {
             return i.clone();
         }
         let _ = self.ask[matches!(key.0, Of::File(..)) as usize].send(key.clone());
-        self.slots.insert(key, None);
+        self.slots.borrow_mut().insert(key, None);
         None
     }
 
     pub fn insert(&mut self, Made(k, i): Made) {
-        self.slots.insert(k, Some(i));
+        self.slots.borrow_mut().insert(k, Some(i));
     }
 
     pub fn waiting(&self) -> bool {
-        self.slots.values().any(Option::is_none)
+        self.slots.borrow().values().any(Option::is_none)
     }
 
     /// Forgets icons of single files when there are too many.
     pub fn trim(&mut self, window: &mut Window) {
-        if self.slots.len() > LIMIT {
-            let own: Vec<_> = self.slots.iter().filter(|(k, i)| matches!(k.0, Of::File(..)) && i.is_some()).map(|x| x.0.clone()).collect();
-            for i in own.iter().filter_map(|k| self.slots.remove(k)?.flatten()) {
+        let slots = self.slots.get_mut();
+        if slots.len() > LIMIT {
+            let own: Vec<_> = slots.iter().filter(|(k, i)| matches!(k.0, Of::File(..)) && i.is_some()).map(|x| x.0.clone()).collect();
+            for i in own.iter().filter_map(|k| slots.remove(k)?.flatten()) {
                 let _ = window.drop_image(i);
             }
         }
@@ -164,6 +241,17 @@ mod tests {
         assert!(txt.pixels().any(|p| p.0[3] == 255) && txt.pixels().any(|p| p.0[3] == 0) && txt != none);
         let exe = std::env::current_exe().unwrap();
         assert!(make(&(of(&exe, 0, true), 16)).is_some());
+        let all = stock();
+        assert!(all.len() > 100 && all.iter().any(|i| i == "dll:shell32.dll,3"), "{}", all.len());
+        let folder = make(&(Of::Stock("shell32.dll", 3), 48)).unwrap();
+        assert!(folder.dimensions() == (48, 48) && folder.get_pixel(0, 0).0[3] == 0 && folder.get_pixel(24, 28).0[3] == 255);
+        // The first one of this file is empty.
+        assert!(make(&(Of::Stock("imageres.dll", 0), 48)).is_none() && make(&(Of::Stock("imageres.dll", 2), 48)).is_some());
+        let program = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("explorer.exe");
+        let icon = take_from(&program, 0).unwrap();
+        assert!(count_in(&program) > 0 && icon.dimensions() == (256, 256) && icon.pixels().any(|p| p.0[3] == 0));
+        assert!(count_in(Path::new("none.exe")) == 0 && take_from(Path::new("none.exe"), 0).is_none());
+        assert!(make(&(Of::Stock("shell32.dll", 99999), 48)).is_none() && make(&(Of::Image("none.png".into()), 48)).is_none());
     }
 
     /// `CLIO_ICONS=folder cargo test shellicon -- --ignored`: writes some to look at.

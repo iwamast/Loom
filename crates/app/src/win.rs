@@ -43,18 +43,22 @@ pub fn covered(hwnd: isize, x: f32, y: f32) -> bool {
 }
 
 /// Asks for files. Short cuts are taken themselves, not what they lead to.
-pub fn pick_files(hwnd: isize, title: &str, programs: bool) -> Vec<std::path::PathBuf> {
+/// Name and patterns.
+pub const PROGRAMS: (&str, &str) = ("アプリとショートカット", "*.exe;*.lnk");
+
+pub fn pick_files(hwnd: isize, title: &str, types: Option<(&str, &str)>) -> Vec<std::path::PathBuf> {
     use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree};
     use windows::Win32::UI::Shell::{Common::COMDLG_FILTERSPEC, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_NODEREFERENCELINKS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
-    use windows::core::{HSTRING, w};
+    use windows::core::{HSTRING, PCWSTR};
     let ask = || -> windows::core::Result<Vec<std::path::PathBuf>> {
         let mut out = vec![];
         unsafe {
             let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
             d.SetOptions(d.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NODEREFERENCELINKS)?;
             d.SetTitle(&HSTRING::from(title))?;
-            if programs {
-                d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("アプリとショートカット"), pszSpec: w!("*.exe;*.lnk") }])?;
+            if let Some((name, spec)) = types {
+                let (name, spec) = (HSTRING::from(name), HSTRING::from(spec));
+                d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: PCWSTR(name.as_ptr()), pszSpec: PCWSTR(spec.as_ptr()) }])?;
             }
             d.Show(Some(HWND(hwnd as *mut _)))?;
             let all = d.GetResults()?;

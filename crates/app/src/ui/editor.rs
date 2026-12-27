@@ -191,7 +191,7 @@ impl Main {
             let held = Held { from: None, name: self.menu_set.label(&id).into(), id: id.clone() };
             let (key, click) = (id.clone(), id.clone());
             self.line_of(&held, super::setup::hash(&id))
-                .child(super::setup::way(icon_button(("show", super::setup::hash(&id)), "plus", "メニューに出す（いちばん下に入ります）", false).size(s(22.0)).border_1().border_color(rgba(0))).tab_stop(false).on_click(cx.listener(move |m, _, _, cx| m.show_entry(&click, cx))))
+                .child(super::setup::way(icon_button(("show", super::setup::hash(&id)), "plus", "メニューに出す", false).size(s(22.0)).border_1().border_color(rgba(0))).tab_stop(false).on_click(cx.listener(move |m, _, _, cx| m.show_entry(&click, cx))))
                 .on_key_down(cx.listener(move |m, e: &KeyDownEvent, _, cx| {
                     if ["enter", "space"].contains(&e.keystroke.key.as_str()) {
                         cx.stop_propagation();
@@ -225,7 +225,7 @@ impl Main {
                     m.menu_changed(|s| s.reset(scene), cx);
                 }))))
             .child(div().flex().flex_wrap().items_stretch().gap(s(10.0))
-                .child(column("メニュー（上から順）".into(), div().children(first).child(self.end_of(Part::Items, cx))))
+                .child(column("メニュー".into(), div().children(first).child(self.end_of(Part::Items, cx))))
                 .child(column(title, div().children(middle).children(note).child(self.end_of(part, cx))))
                 .child(column("表示しない項目".into(), div().children(hidden).child(out))))
             .text_color(rgb(t.item))

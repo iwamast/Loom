@@ -350,8 +350,8 @@ impl Main {
         let Some(row) = self.side_at.clone() else { return };
         let (label, pic) = match &row {
             SideRow::Head(x) => (x.title().to_string(), None),
-            SideRow::Favorite(p) => (self.marks.favorites().iter().find(|f| f.path == *p).map_or(String::new(), |f| f.label().to_string()), None),
-            SideRow::Folder(p) => (self.place_name(p), Some(("folder", self.tint(p)))),
+            SideRow::Favorite(p) => (self.marks.favorites().iter().find(|f| f.path == *p).map_or(String::new(), |f| f.label().to_string()), self.entry(p).filter(|e| e.kind == Kind::Dir && self.trouble(p).is_none()).map(|_| p.clone())),
+            SideRow::Folder(p) => (self.place_name(p), Some(p.clone())),
             _ => return,
         };
         self.grab(side_key(&row), Way::Down, from, at, label, pic);
@@ -466,7 +466,7 @@ impl Main {
                     }),
                 ),
             )
-            .child(icon("folder", 15.0, self.tint(rel)))
+            .child(self.folder_sign(rel, 15.0))
             .child(name)
             // Of long paths the end is shown, where they differ most.
             .when_some(full.clone(), |d, f| d.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_start().text_size(s(t.size_tiny)).quiet(if on { t.faint_on } else { t.faint }).child(f)))
@@ -598,10 +598,10 @@ impl Main {
         let trouble = self.trouble(path);
         let lost = if away { trouble.is_some() } else { self.loaded && e.is_none() };
         let mark = match e.map(|e| e.kind) {
-            Some(Kind::Dir) if trouble.is_some() => icon("folder-line", 14.0, t.dim),
-            Some(Kind::Dir) => icon("folder", 15.0, self.tint(path)),
-            None if away && !self.marks.favorites().iter().any(|f| f.path == path && f.is_file()) => icon("folder", 15.0, t.dim),
-            _ => icon("file", 14.0, t.dim),
+            Some(Kind::Dir) if trouble.is_some() => icon("folder-line", 14.0, t.dim).into_any_element(),
+            Some(Kind::Dir) => self.folder_sign(path, 15.0),
+            None if away && !self.marks.favorites().iter().any(|f| f.path == path && f.is_file()) => icon("folder", 15.0, t.dim).into_any_element(),
+            _ => icon("file", 14.0, t.dim).into_any_element(),
         };
         let full = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(path, self.prefs.full_paths));
         let (this, remove, ask) = (path.to_string(), path.to_string(), path.to_string());
