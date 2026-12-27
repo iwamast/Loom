@@ -96,7 +96,8 @@ pub fn save_shared(root: &Path, name: Option<&str>, variable: Option<&str>) -> R
 
 /// The same for the light around models.
 pub fn save_light(root: &Path, light: &ModelLight) -> Result<SharedConfig> {
-    let v = (*light != ModelLight::default()).then(|| serde_json::to_value(light)).transpose()?;
+    // By way of text, or 0.1 is written as 0.10000000149011612.
+    let v = (*light != ModelLight::default()).then(|| serde_json::from_str(&serde_json::to_string(light)?)).transpose()?;
     change_shared(root, [("viewer_light", v)])
 }
 

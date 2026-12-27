@@ -12,7 +12,7 @@ clio-media = { path = "../media" }
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.30"
 half = { version = "2.7", features = ["bytemuck"] }
-image = { version = "0.25.10", default-features = false, features = ["hdr", "png"] }
+image = { version = "0.25.10", default-features = false }
 pollster = "0.4"
 raw-window-handle = "0.6.2"
 rayon = "1.12"
@@ -30,4 +30,5 @@ features = [
 ]
 
 [dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["hdr", "png"] }
 tempfile = "3"
