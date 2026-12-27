@@ -8,7 +8,6 @@ use glam::Vec3;
 use rayon::prelude::*;
 use std::path::Path;
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 
 /// Longer sides of pictures on a surface are made this long.
 const LONGEST: u32 = 2048;
@@ -325,7 +324,7 @@ impl Extra {
 
     /// For one of the two pipelines. Without a panorama there is still something in its place.
     pub fn around(&self, g: &Gpu, pipe: &wgpu::RenderPipeline, look: Option<&wgpu::Buffer>, env: &EnvU, p: Option<&Panorama>) -> wgpu::BindGroup {
-        let u = g.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::bytes_of(env), usage: wgpu::BufferUsages::UNIFORM });
+        let u = g.uniform(bytemuck::bytes_of(env));
         let view = |binding, v| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(v) };
         let of = |f: fn(&Panorama) -> &wgpu::TextureView| p.map_or(&self.white, f);
         let mut entries = vec![wgpu::BindGroupEntry { binding: 4, resource: u.as_entire_binding() }, wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.around) }];

@@ -1,6 +1,6 @@
 //! The window of a model: a frame of our own around what the `clio-viewer` process draws. Each window has a process of
 //! its own, which ends with it. Nothing can be drawn on top of the picture, so everything else sits around it.
-use super::light::{LightEvent, LightPanel, column_head, column_width};
+use super::light::{LightEvent, LightPanel, column_head, column_width, unread};
 use super::frame::{button, icon_button, text, window_button};
 use super::quick::dimensions;
 use super::*;
@@ -18,7 +18,7 @@ const PATIENCE: Duration = Duration::from_millis(150);
 const SIZE: (f32, f32) = (1200.0, 800.0);
 const HELP_W: f32 = 272.0;
 /// Longer names have room on the buttons of windows at least this wide.
-const LONG_FROM: f32 = 1180.0;
+const LONG_FROM: f32 = 1100.0;
 
 /// What a window is told about a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -341,6 +341,10 @@ impl ModelWindow {
     fn hear(&mut self, e: ViewerEvent, cx: &mut Context<Self>) {
         match e {
             ViewerEvent::Texture { seq, n, error } => {
+                if let Some(e) = &error {
+                    log(|| format!("texture {n} failed: {e}"));
+                }
+                let error = error.map(|e| unread(&e));
                 if let Some(s) = self.skins.get_mut(n).filter(|_| seq == self.seq) {
                     (s.done, s.error) = (true, error);
                     if self.skins.iter().all(|s| s.done || !matches!(s.found, Found::Here(_) | Found::Outside(_))) {

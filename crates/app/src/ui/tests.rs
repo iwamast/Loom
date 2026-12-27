@@ -3106,9 +3106,9 @@ fn pictures_of_materials(cx: &mut TestAppContext) {
     let files = in_model(&mut u, |w, _, _| w.files());
     assert_eq!(files, [Some(root.join("Tex\\A.png")), Some(root.join("Tex\\c.png")), None]);
     assert_eq!(in_model(&mut u, |w, _, _| w.lacks()), [("見つからないテクスチャ", vec!["none.png".to_string()])]);
-    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Texture { seq, n: 1, error: Some("x".into()) }, cx));
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Texture { seq, n: 1, error: Some("使用中".into()) }, cx));
     in_model(&mut u, |w, _, cx| w.hears(|seq| E::Texture { seq: seq + 7, n: 0, error: Some("other".into()) }, cx));
-    assert_eq!(in_model(&mut u, |w, _, _| w.lacks())[1], ("読めないテクスチャ", vec!["c.png（x）".to_string()]));
+    assert_eq!(in_model(&mut u, |w, _, _| w.lacks())[1], ("読めないテクスチャ", vec!["c.png（使用中）".to_string()]));
     // The missing one is put there: it is found without being asked.
     fs::write(u.root.join("Tex/none.png"), "x").unwrap();
     u.until("seen", |m| m.entries.contains_key("Tex/none.png"));
@@ -3177,8 +3177,8 @@ fn light_of_the_model_window(cx: &mut TestAppContext) {
     wait_model(&mut u, "back again", move |w, _| w.stage.light.image.as_ref() == Some(&file) && w.stage.light.ev == 0.0 && w.stage.light.turn == 33.0);
     // The viewer finds that it is broken.
     let file = sky.clone();
-    in_model(&mut u, |w, _, cx| w.hears(|_| E::NoPanorama { image: file, error: "z".into() }, cx));
-    assert!(in_model(&mut u, |w, _, _| w.stage.light.image.is_none()) && light.read_with(u.cx, |p, _| p.says()).unwrap().contains('z'));
+    in_model(&mut u, |w, _, cx| w.hears(|_| E::NoPanorama { image: file, error: "eof".into() }, cx));
+    assert!(in_model(&mut u, |w, _, _| w.stage.light.image.is_none()) && light.read_with(u.cx, |p, _| p.says()).unwrap().contains("壊れて"));
     // The next window starts with it. Saved in the settings, it changes what nobody has touched.
     press_there(&mut u, "escape");
     u.select(&["a.fbx"]);

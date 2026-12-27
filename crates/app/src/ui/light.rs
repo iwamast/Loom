@@ -62,6 +62,11 @@ fn alike(a: &ModelLight, b: &ModelLight) -> bool {
     a.image == b.image && a.background == b.background && turn.min(360.0 - turn) < 0.05 && (a.brightness - b.brightness).abs() < 0.01
 }
 
+/// Decoders only speak English, and of bytes.
+pub(super) fn unread(error: &str) -> String {
+    if error.is_ascii() { "壊れているか、対応していない形式です".into() } else { error.into() }
+}
+
 impl LightPanel {
     pub fn new(main: WeakEntity<Main>, root: PathBuf, saved: ModelLight, beside: bool, cx: &mut Context<Self>) -> Self {
         let mut p = Self { main, root, beside, value: saved.clone(), saved, good: None, asked: 0, error: None, strip: None, choices: None, known: HashMap::new(), drag: None, at: Default::default() };
@@ -200,7 +205,8 @@ impl LightPanel {
 
     pub fn unseen(&mut self, image: &std::path::Path, error: String, cx: &mut Context<Self>) {
         if self.good.as_deref() == Some(image) {
-            (self.good, self.error) = (None, Some(format!("画像を読めません: {error}")));
+            log(|| format!("panorama {} failed: {error}", image.display()));
+            (self.good, self.error) = (None, Some(unread(&error)));
             self.changed(cx);
         }
     }
@@ -346,7 +352,9 @@ impl Render for LightPanel {
         let far = v.image.as_ref().is_some_and(|i| outside(i) || i.starts_with('/'));
         let changed = !alike(&v, &self.saved);
         let small = |x: String, c: u32| div().text_size(s(t.size_small)).text_color(rgb(c)).child(x);
-        let has = v.image.is_some();
+        let has = self.good.is_some();
+        // Nobody is helped by one that cannot be read.
+        let fit = changed && (has || v.image.is_none());
         let body = div().flex().flex_col().gap(s(8.0)).text_color(rgb(t.text))
             .children(self.wide(cx).filter(|_| self.beside && !slim))
             .child(div().flex().items_center().gap(s(6.0))
@@ -363,11 +371,12 @@ impl Render for LightPanel {
             }))))
             .child(div().flex().flex_wrap().gap(s(6.0))
                 .child(plain("light-revert", "元に戻す").debug_selector(|| "light-revert".into()).when(!changed, |d| d.opacity(0.4)).when(changed, |d| d.on_click(cx.listener(|m, _, _, cx| m.revert(cx)))))
-                .child(plain("light-save", "プロジェクトに保存").debug_selector(|| "light-save".into()).when(!changed, |d| d.opacity(0.4)).when(changed, |d| d.on_click(cx.listener(|m, _, _, cx| m.save(cx))))));
+                .child(plain("light-save", "プロジェクトに保存").debug_selector(|| "light-save".into()).when(!fit, |d| d.opacity(0.4)).when(fit, |d| d.on_click(cx.listener(|m, _, _, cx| m.save(cx))))));
         if !self.beside {
             return body.max_w(s(420.0));
         }
-        div().flex_none().p(s(10.0)).flex().flex_col().gap(s(8.0)).text_size(s(t.size_list))
+        // The keys belong to the window: nothing here takes them away.
+        div().flex_none().p(s(10.0)).flex().flex_col().gap(s(8.0)).text_size(s(t.size_list)).capture_any_mouse_down(|_, w, _| w.prevent_default())
             .child(column_head("環境光", "light-close", cx.listener(|_, _, _, cx| cx.emit(LightEvent::Close))))
             .child(body)
     }
