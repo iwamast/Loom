@@ -1193,14 +1193,28 @@ fn things_make_room(cx: &mut TestAppContext) {
     let ids = u.main.read_with(u.cx, |m, _| m.tabs.list.iter().map(|t| t.id).collect::<Vec<_>>());
     let place = |u: &mut Ui, i: usize| u.main.read_with(u.cx, |m, _| m.tab_place(i));
     let (a, b) = (place(&mut u, 0), place(&mut u, 1));
-    u.drag(a, b + point(px(20.0), px(0.0)), plain());
-    u.drop(b);
-    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.list[1].id), ids[0]);
-    // Taken where it is seen, on its way.
-    let seen = drawn(&mut u, &format!("tab {}", ids[1])) + point(px(20.0), px(10.0));
-    u.drag(seen, b + point(px(90.0), px(0.0)), plain());
-    u.drop(b);
-    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.list.iter().map(|t| t.id).collect::<Vec<_>>()), ids);
+    let order = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.tabs.list.iter().map(|t| t.id).collect::<Vec<_>>());
+    for again in 0.. {
+        u.drag(a, b + point(px(20.0), px(0.0)), plain());
+        u.drop(b);
+        assert_eq!(order(&mut u), [ids[1], ids[0]]);
+        // Taken where it is seen, on its way.
+        let since = std::time::Instant::now();
+        let seen = drawn(&mut u, &format!("tab {}", ids[1])) + point(px(20.0), px(10.0));
+        u.drag(seen, b + point(px(90.0), px(0.0)), plain());
+        let took = since.elapsed();
+        u.drop(b);
+        if order(&mut u) == ids {
+            break;
+        }
+        // A busy computer may be too late for it: the movement is over, and another one is taken.
+        assert!(again < 5 && took > Duration::from_millis(50), "{took:?}");
+        rest(&mut u);
+        u.drag(a, b + point(px(20.0), px(0.0)), plain());
+        u.drop(b);
+        assert_eq!(order(&mut u), ids);
+        rest(&mut u);
+    }
     // On the shelf, also with something in between that is not as wide.
     u.main.update(u.cx, |m, cx| m.add_to_shelf(&["A".into(), "B".into(), "C".into()], None, usize::MAX, cx));
     u.settle();

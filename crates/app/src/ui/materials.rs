@@ -57,8 +57,8 @@ pub(super) struct Materials {
     /// Counts what the user chose.
     chosen: u64,
     error: Option<String>,
-    /// Why the scripts gave up.
-    failed: Option<(Job, String)>,
+    /// Why the scripts gave up, and the log if Unreal wrote one.
+    failed: Option<(Job, String, Option<PathBuf>)>,
     run: Option<Run>,
     next: Option<Job>,
     pub only: Only,
@@ -309,6 +309,8 @@ impl Main {
         })
         .detach();
         if job == Job::Take {
+            // What was said of the one before would seem to be about this one.
+            self.note = None;
             // The seconds go on.
             cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(Duration::from_millis(500)).await;
@@ -343,7 +345,8 @@ impl Main {
                 if !self.ue.front {
                     self.error = Some(format!("UE マテリアルを取得できませんでした: {e}"));
                 }
-                self.ue.failed = Some((run.job, e));
+                let log = self.ue.uproject.as_ref().filter(|_| run.job == Job::Take).and_then(|p| ue::log_since(p, run.since.elapsed()));
+                self.ue.failed = Some((run.job, e, log));
             }
         }
         if let Some(job) = self.ue.next.take() {
@@ -600,10 +603,9 @@ impl Main {
                 .child(say(if ending { "中止しています…".into() } else { format!("取得中 {}{before}", clock(d)) }, t.text)).children(bar);
         }
         let row = row.children(self.ue.uproject.is_some().then(|| strong("ue-take", "UE から取得").debug_selector(|| "ue-take".into()).h(s(24.0)).px(s(8.0)).on_click(cx.listener(|m, _, _, cx| m.run_job(Job::Take, cx)))));
-        if let (Some((job, why)), Some(up)) = (&self.ue.failed, &self.ue.uproject) {
+        if let Some((job, why, log)) = &self.ue.failed {
             let what = if *job == Job::Take { "取得できませんでした" } else { "選んだものは保存しましたが、Maya 用の一覧を更新できませんでした" };
-            let file = ue::log_file(up);
-            let show = (*job == Job::Take).then(|| button("ue-log", "ログを開く").on_click(move |_, _, cx| cx.open_with_system(&file)));
+            let show = log.clone().map(|file| button("ue-log", "ログを開く").debug_selector(|| "ue-log".into()).on_click(move |_, _, cx| cx.open_with_system(&file)));
             return row.child(div().id("ue-why").min_w_0().tooltip(tip(why.clone())).child(text(format!("⚠ {what}：{why}")).text_color(rgb(t.warn)))).children(show);
         }
         if let Some(e) = self.ue.error.as_ref().filter(|_| self.ue.list.is_some()).or(self.ue.list.as_ref().and_then(|l| l.trouble.as_ref())) {

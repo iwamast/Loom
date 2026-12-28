@@ -176,8 +176,10 @@ fn out_dir(uproject: &Path) -> PathBuf {
     uproject.with_file_name("Saved").join("Cliotheca")
 }
 
-pub fn log_file(uproject: &Path) -> PathBuf {
-    out_dir(uproject).join("export_all.log")
+/// What Unreal wrote in the last `time`. A log of before says nothing about what went wrong now.
+pub fn log_since(uproject: &Path, time: std::time::Duration) -> Option<PathBuf> {
+    let p = out_dir(uproject).join("export_all.log");
+    changed(&p).filter(|t| t.elapsed().map_or(true, |d| d <= time)).map(|_| p)
 }
 
 fn list_file(uproject: &Path) -> PathBuf {
@@ -534,5 +536,13 @@ mod tests {
         assert!(e.contains("見つかりません") && e.contains("0.0-none"), "{e}");
         stop.store(true, Ordering::Relaxed);
         assert!(run(Job::Take, &up, &stop).unwrap().is_none());
+        // Only a log of this time is shown.
+        let hour = std::time::Duration::from_secs(3600);
+        assert_eq!(log_since(&up, hour), None);
+        let log = out_dir(&up).join("export_all.log");
+        fs::write(&log, "x").unwrap();
+        assert_eq!(log_since(&up, hour), Some(log.clone()));
+        fs::File::options().write(true).open(&log).unwrap().set_modified(SystemTime::now() - 2 * hour).unwrap();
+        assert_eq!(log_since(&up, hour), None);
     }
 }
