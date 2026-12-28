@@ -1,45 +1,26 @@
-"""マテリアルの名前と BaseColor を JSON に書き出す（UE 5.7）。使い方は README.md を参照。
+"""マテリアルの情報を UE（5.7）から取り、Maya と Arkitekt が読む JSON を書き出す。使い方は README.md を参照。
 
-形式は Arkitekt のマテリアルカタログ（catalog_version 1）に合わせてある。元ファイルがこの PC にない
-テクスチャは、JSON の隣の textures/ に PNG で書き出す。
+ここでは全パラメータをそのまま取る（*_raw.json）。どれを BaseColor に使うかは resolve_materials.py が決める。
+元ファイルがこの PC にない BaseColor は、JSON の隣の textures/ に PNG で書き出す。
 
 - UE の「ファイル > Python スクリプトを実行」：コンテンツブラウザで選んだものを materials.json に書き出す
 - 環境変数 CLIOTHECA_EXPORT_ALL=1（ue_export_all.ps1 が設定する）：/Game 以下のすべてを
   all_materials.json に書き出す。UE の画面なしで動く
 """
+import importlib
 import json
 import os
-import re
+import sys
 import time
 
 import unreal
 
-CATALOG_VERSION = 1
-BASE_COLOR_KEY = "base_color"  # カタログの中での BaseColor の名前。マテリアルごとのパラメータ名の違いをなくす
-TILING_PARAM = "Tiling"
+_folder = os.environ.get("CLIOTHECA_TOOL_DIR") or os.path.dirname(os.path.abspath(__file__))
+if _folder not in sys.path:
+    sys.path.insert(0, _folder)
+import resolve_materials  # noqa: E402
 
-# テクスチャと単色を切り替えるマテリアルのパラメータ名（Arkitekt の既定と同じ）。スイッチがオフなら単色とみなす。
-TEXTURE_SWITCH_PARAM = "Use Basecolor Texture"
-COLOR_PARAM = "Basecolor"
-
-# このフォルダのテクスチャは仮のもの。パラメータに入っていても、BaseColor とみなさない。
-PLACEHOLDER_FOLDER = "/__PLACEHOLDER/"
-
-# BaseColor が仮テクスチャのとき、代わりに単色として使う色のパラメータ名（葉や草など、色で作るマテリアル用）。
-# 親の Material の既定値から変えてあるもののうち、先にあるものを使う。
-TINT_PARAMS = ["Leaf Color", "Grass Color"]
-
-# BaseColor とみなすテクスチャパラメータ名（先にあるものを優先）。
-# 比較するときは大文字小文字・空白・記号と、末尾の Texture / Tex / Map を無視する。
-BASE_COLOR_PARAMS = ["BaseColor", "Albedo", "Diffuse", "BC", "Color", "Trunk BaseColor"]
-
-# パラメータ名で決まらないときに見る、テクスチャ名の末尾（先にあるものを優先）。
-BASE_COLOR_SUFFIXES = ["_BaseColor", "_BC", "_Albedo", "_Diffuse", "_Color", "_D"]
-
-
-def normalize(name):
-    key = re.sub(r"[^a-z0-9]", "", str(name).lower())
-    return re.sub(r"(texture|tex|map)$", "", key)
+importlib.reload(resolve_materials)  # UE を開いたまま更新しても、新しい方を使う
 
 
 def parameter_value(material, kind, name):
@@ -54,72 +35,23 @@ def parameter_values(material, kind):
     return {str(name): parameter_value(material, kind, name) for name in sorted(names, key=str)}
 
 
-def parameter_texture(material, name):
-    return parameter_value(material, "texture", name)
-
-
-def rgba(color):
-    return [color.r, color.g, color.b, color.a]
-
-
-def is_placeholder(texture):
-    return PLACEHOLDER_FOLDER in texture.get_path_name()
-
-
-def solid_color(switches, vectors):
-    """単色に切り替えてあるマテリアルなら、その色（リニアの RGBA）を返す。"""
-    return vectors.get(COLOR_PARAM) if switches.get(TEXTURE_SWITCH_PARAM) is False else None
-
-
-def tint_color(material, vectors):
-    """葉や草の色。親の Material の既定値のままなら、使っていないとみなして None。"""
-    base = material.get_base_material()
-    for name in TINT_PARAMS:
-        if name in vectors and vectors[name] != rgba(parameter_value(base, "vector", name)):
-            return vectors[name]
-    return None
-
-
-def find_base_color(material):
-    """BaseColor のテクスチャを返す。見つからなければ None。仮テクスチャしかなければ、それを返す。"""
-    lib = unreal.MaterialEditingLibrary
-    names = sorted(lib.get_texture_parameter_names(material), key=str)
-
-    # 1. パラメータ名
-    placeholder = None
-    for wanted in BASE_COLOR_PARAMS:
-        for name in names:
-            if normalize(name) == normalize(wanted):
-                texture = parameter_texture(material, name)
-                if texture and not is_placeholder(texture):
-                    return texture
-                placeholder = placeholder or texture
-    if placeholder:
-        return placeholder  # 名前の末尾で探すと、ほかの用途のテクスチャを拾ってしまう
-
-    # 2. テクスチャ名の末尾。パラメータになっていないテクスチャは、親の Material から探す。
-    #    親のパラメータの既定値は、インスタンスで差し替えられていることがあるので除く
-    base = material.get_base_material()
-    defaults = [parameter_texture(base, name) for name in lib.get_texture_parameter_names(base)]
-    fixed = [t for t in lib.get_used_textures(base) if t not in defaults]
-    for textures in ([parameter_texture(material, name) for name in names], fixed):
-        for suffix in BASE_COLOR_SUFFIXES:
-            for texture in textures:
-                if texture and not is_placeholder(texture) and texture.get_name().lower().endswith(suffix.lower()):
-                    return texture
-    return None
+def package_path(asset):
+    return asset.get_path_name().split(".")[0]
 
 
 def source_file(texture):
     """テクスチャの取り込み元ファイル。この PC にあるときだけ返す。"""
-    import_data = texture.get_editor_property("asset_import_data")
+    try:
+        import_data = texture.get_editor_property("asset_import_data")
+    except Exception:  # RenderTarget など、取り込んだものではないテクスチャにはない
+        return None
     path = import_data.get_first_filename() if import_data else ""
     return path.replace("\\", "/") if path and os.path.isfile(path) else None
 
 
 def export_png(texture, folder):
     """テクスチャを folder の textures/ に PNG で書き出し、folder からの相対パスを返す。失敗したら None。"""
-    relative = "textures/" + texture.get_path_name().split(".")[0].strip("/").replace("/", "__") + ".png"
+    relative = "textures/" + package_path(texture).strip("/").replace("/", "__") + ".png"
     path = os.path.join(folder, relative).replace("\\", "/")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path):
@@ -131,40 +63,59 @@ def export_png(texture, folder):
     return relative if os.path.isfile(path) else None
 
 
-def describe(material, folder, exported):
-    """カタログの 1 件。exported は、書き出し済みの PNG（同じテクスチャを何度も書き出さないため）。"""
-    vectors = {k: rgba(v) for k, v in parameter_values(material, "vector").items()}
-    switches = parameter_values(material, "static_switch")
-    # parameters と switches は、BaseColor を正しく見つけられなかったときに原因を調べるためのもの（Arkitekt は使わない）
-    entry = {"path": material.get_path_name().split(".")[0], "name": material.get_name(),
-             "class": type(material).__name__, "textures": {},
-             "scalars": parameter_values(material, "scalar"), "vectors": vectors, "switches": switches,
-             "parameters": {k: t.get_path_name() if t else None
-                            for k, t in parameter_values(material, "texture").items()}}
-    color = solid_color(switches, vectors)
-    texture = find_base_color(material) if color is None else None
-    if texture and is_placeholder(texture):
-        color, texture = tint_color(material, vectors), None
-    if color is not None:
-        entry.update(use_texture=False, base_color=color)
-        return entry
-    if texture is None:
-        unreal.log_warning("{}: BaseColor が見つかりません。名前だけ書き出します".format(entry["name"]))
-        return entry
-    key = texture.get_path_name()
-    entry["textures"][BASE_COLOR_KEY] = key
-    path = source_file(texture)
-    if path:
-        entry["source_info"] = {BASE_COLOR_KEY: {"first": path}}
-        return entry
-    if key not in exported:
-        exported[key] = export_png(texture, folder)
-    if exported[key]:
-        entry["texture_files"] = {BASE_COLOR_KEY: exported[key]}
-    else:
-        unreal.log_warning("{}: {} は元ファイルがなく、PNG にも書き出せませんでした".format(
-            entry["name"], texture.get_name()))
-    return entry
+def collect(materials):
+    """マテリアルの情報をそのまま集める。(情報, {パス: テクスチャ}) を返す。"""
+    textures, parents, entries = {}, {}, []
+
+    def reference(texture):
+        if texture is None:
+            return None
+        textures[texture.get_path_name()] = texture
+        return texture.get_path_name()
+
+    def values(material):
+        return {"textures": {k: reference(t) for k, t in parameter_values(material, "texture").items()},
+                "scalars": parameter_values(material, "scalar"),
+                "vectors": {k: [v.r, v.g, v.b, v.a] for k, v in parameter_values(material, "vector").items()},
+                "switches": parameter_values(material, "static_switch")}
+
+    for material in materials:
+        base = material.get_base_material()
+        parent = package_path(base)
+        if parent not in parents:
+            parents[parent] = values(base)
+            # パラメータになっていないテクスチャ。パラメータの既定値は、インスタンスで差し替えられていることがあるので除く
+            used = [reference(t) for t in unreal.MaterialEditingLibrary.get_used_textures(base) if t]
+            defaults = parents[parent]["textures"].values()
+            parents[parent]["fixed_textures"] = [t for t in used if t not in defaults]
+        entries.append(dict(values(material), path=package_path(material), name=material.get_name(),
+                            parent=parent, **{"class": type(material).__name__}))
+    info = {path: {"source": source_file(texture)} for path, texture in textures.items()}
+    return {"parents": parents, "textures": info, "materials": entries}, textures
+
+
+def export(path, materials, started):
+    folder = os.path.dirname(path)
+    os.makedirs(folder, exist_ok=True)
+    raw, textures = collect(materials)
+
+    def write_raw():
+        data = dict(raw_version=resolve_materials.RAW_VERSION, seconds=round(time.time() - started, 1), **raw)
+        resolve_materials.write_text(resolve_materials.raw_path(path), json.dumps(data, ensure_ascii=False, indent=1))
+
+    write_raw()  # 設定に間違いがあっても、直したあとに UE を動かし直さなくて済むように、先に書いておく
+    project = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
+    settings_path = os.path.join(project, resolve_materials.SETTINGS_NAME)
+    settings = resolve_materials.load_settings(settings_path)
+    for key in sorted({t for t, color in resolve_materials.resolve(raw, settings) if t and color is None}):
+        if not raw["textures"][key]["source"]:
+            raw["textures"][key]["png"] = export_png(textures[key], folder)
+    write_raw()
+    catalog = resolve_materials.apply_settings(path, settings_path)
+    for text in catalog["warnings"]:
+        unreal.log_warning(text)
+    unreal.log("{} 個のマテリアルを書き出しました: {}".format(len(catalog["materials"]), path))
+    return path
 
 
 def output_path(filename):
@@ -193,30 +144,15 @@ def all_materials():
             unreal.log_warning("読み込めませんでした: {}".format(asset.package_name))
 
 
-def write_catalog(path, materials, started):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    exported = {}
-    entries = [describe(m, os.path.dirname(path), exported) for m in materials]
-    # meshes（モデルのスロットごとの既定マテリアル）は Arkitekt の FBX ルートがないと作れないので、空にしておく
-    data = {"catalog_version": CATALOG_VERSION, "seconds": round(time.time() - started, 1),
-            "preview": {"texture_param": BASE_COLOR_KEY, "tiling_param": TILING_PARAM},
-            "materials": entries, "meshes": {}}
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(path + ".tmp", path)  # 途中で失敗しても、前の結果を壊さない
-    unreal.log("{} 個のマテリアルを書き出しました: {}".format(len(entries), path))
-    return path
-
-
 def main():
     started = time.time()
     if os.environ.get("CLIOTHECA_EXPORT_ALL") == "1":
-        return write_catalog(output_path("all_materials.json"), all_materials(), started)
+        return export(output_path("all_materials.json"), all_materials(), started)
     materials = selected_materials()
     if not materials:
         unreal.log_error("マテリアルかマテリアルインスタンスを、コンテンツブラウザで選んでから実行してください")
         return None
-    return write_catalog(output_path("materials.json"), materials, started)
+    return export(output_path("materials.json"), materials, started)
 
 
 if __name__ == "__main__":
