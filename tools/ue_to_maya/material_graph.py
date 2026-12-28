@@ -8,7 +8,7 @@ import re
 BASE_COLOR_GUID = "69B8D33616ED4D499AA497292F050F7A"  # UE の MaterialAttributeDefinitionMap.cpp にある BaseColor の ID
 PREFIX = "MaterialExpression"
 
-# 色ではなく、位置・混ぜる割合・比較に使う入力。たどらない（Texture で始まるノードは、TextureObject だけをたどる）
+# 色ではなく、混ぜる割合や比較に使う入力。ほかの入力で何も見つからないときだけたどる（Texture で始まるノードは、TextureObject だけをたどる）
 SKIP_INPUTS = {"LinearInterpolate": {"Alpha"}, "BlendMaterialAttributes": {"Alpha"}, "If": {"A", "B"},
                "Desaturation": {"Fraction"}, "Power": {"Exponent"}, "Clamp": {"Min", "Max"}}
 # 結果が色にならないノード
@@ -102,6 +102,14 @@ def textures(graph):
     return sorted({n["values"]["Texture"] for n in graph["nodes"].values() if n["values"].get("Texture", "None") != "None"})
 
 
+def merge(results):
+    merged = {}
+    for result in results:
+        for key, is_color in result.items():
+            merged[key] = merged.get(key, False) or is_color
+    return merged
+
+
 class Scope:
     """たどっている場所。マテリアル関数の中では、呼び出し元のノードを覚えておく。"""
     def __init__(self, graph, call=None, outer=None):
@@ -109,89 +117,90 @@ class Scope:
 
 
 class Tracer:
+    """follow() は、見つけた順の一覧 {(種類, パラメータ名, テクスチャのパス): 色として使うか} を返す。"""
     def __init__(self, graphs, material):
         self.graphs, self.material = graphs, material
-        self.found = []       # 見つけた順の (種類, パラメータ名, テクスチャのパス, 色として使うか)
         self.complete = True  # 読めないところがあったら False
-        self.visited = set()
+        self.results = {}
 
     def run(self):
         graph = self.graphs.get(self.material["parent"])
         if not graph or not graph["nodes"]:
             self.complete = False
-            return self
+            return {}
         scope, root = Scope(graph), graph["root"]
         if graph["top"].get("bUseMaterialAttributes") == "True":
-            self.follow(scope, root.get("MaterialAttributes"), attributes=True)
-        elif graph["top"].get("ShadingModel") == "MSM_Unlit" or not ({"BaseColor", "FrontMaterial"} & set(root)):
-            self.follow(scope, root.get("EmissiveColor"))  # Unlit は、BaseColor ではなく Emissive が見た目になる
-        elif "BaseColor" in root:
-            self.follow(scope, root["BaseColor"])
-        else:
-            self.follow(scope, root["FrontMaterial"], attributes=True)
-        return self
+            return self.follow(scope, root.get("MaterialAttributes"), attributes=True)
+        if graph["top"].get("ShadingModel") == "MSM_Unlit" or not ({"BaseColor", "FrontMaterial"} & set(root)):
+            return self.follow(scope, root.get("EmissiveColor"))  # Unlit は、BaseColor ではなく Emissive が見た目になる
+        if "BaseColor" in root:
+            return self.follow(scope, root["BaseColor"])
+        return self.follow(scope, root["FrontMaterial"], attributes=True)
 
-    def follow(self, scope, link, attributes=False, color=True):
+    def follow(self, scope, link, attributes=False):
         """attributes=True のときは、Material Attributes の中の BaseColor を探している。"""
         if not link:
-            return
+            return {}
         name, output = link
         node = scope.graph["nodes"].get(name)
         if node is None:
             self.complete = False
-            return
-        key = (id(scope), name, output, attributes, color)
-        if key not in self.visited:
-            self.visited.add(key)
-            self.visit(scope, name, node, output, attributes, color)
+            return {}
+        key = (id(scope), name, output, attributes)
+        if key not in self.results:
+            self.results[key] = {}  # つながりが輪になっていても止まるように
+            self.results[key] = self.visit(scope, name, node, output, attributes)
+        return self.results[key]
 
-    def visit(self, scope, name, node, output, attributes, color):
+    def visit(self, scope, name, node, output, attributes):
         kind, values, inputs = node["type"], node["values"], node["inputs"]
 
-        def go(link, attributes=attributes, color=color):
-            self.follow(scope, link, attributes, color)
+        def go(*links, attributes=attributes):
+            return merge([self.follow(scope, link, attributes) for link in links])
 
         if kind in ("StaticSwitch", "StaticSwitchParameter"):
             chosen = self.switch_value(scope, node)
             if chosen is None:
                 self.complete = False
-            if chosen is not False:
-                go(inputs.get("A"))
-            if chosen is not True:
-                go(inputs.get("B"))
-        elif kind == "MaterialFunctionCall":
+                return go(inputs.get("A"), inputs.get("B"))
+            return go(inputs.get("A" if chosen else "B"))
+        if kind == "MaterialFunctionCall":
             inner, link = self.enter(scope, name, node, output)
-            self.follow(inner, link, attributes, color) if inner else None
-        elif kind == "FunctionInput":
+            return self.follow(inner, link, attributes) if inner else {}
+        if kind == "FunctionInput":
             outer, link = self.leave(scope, node)
-            self.follow(outer, link, attributes, color)
-        elif kind.startswith("NamedReroute") or kind == "Reroute":
-            go(inputs.get("Declaration") or inputs.get("Input"))
-        elif kind.endswith("Switch") and "Default" in inputs:  # 品質や機能レベルで分かれるもの
-            go(inputs["Default"])
-        elif attributes:
-            self.visit_attributes(node, output, go)
-        elif kind in ("BreakMaterialAttributes", "GetMaterialAttributes"):
+            return self.follow(outer, link, attributes)
+        if kind.startswith("NamedReroute") or kind == "Reroute":
+            return go(inputs.get("Declaration") or inputs.get("Input"))
+        if kind.endswith("Switch") and "Default" in inputs:  # 品質や機能レベルで分かれるもの
+            return go(inputs["Default"])
+        if attributes:
+            return self.visit_attributes(node, go)
+        if kind in ("BreakMaterialAttributes", "GetMaterialAttributes"):
             wanted = output == 0 if kind.startswith("Break") else \
                 values.get("AttributeGetTypes({})".format(output - 1)) == BASE_COLOR_GUID
-            if wanted:
-                go(inputs.get("MaterialAttributes"), attributes=True)
-        elif kind == "VectorParameter":
-            self.found.append(("vector", values.get("ParameterName"), None, color and output in (0, 5)))
-        elif kind.startswith("Texture") and ("Texture" in values or "ParameterName" in values or "TextureObject" in inputs):
-            color = color and output in (0, 5)
+            return go(inputs.get("MaterialAttributes"), attributes=True) if wanted else {}
+        is_color = output in (0, 5)  # RGB と RGBA。1〜4 は R・G・B・A だけ
+        if kind == "VectorParameter":
+            return {("vector", values.get("ParameterName"), None): is_color}
+        if kind.startswith("Texture") and ("Texture" in values or "ParameterName" in values or "TextureObject" in inputs):
             if "TextureObject" in inputs:
-                go(inputs["TextureObject"], color=color)
-            else:
-                self.found.append(("texture", values.get("ParameterName"), values.get("Texture"), color))
-        elif kind not in NOT_COLOR:
-            if kind == "ComponentMask" and [values.get(c) for c in "RGBA"].count("True") == 1:
-                color = False
-            for key, link in inputs.items():
-                if key not in SKIP_INPUTS.get(kind, ()):
-                    go(link, color=color)
+                return dict.fromkeys(go(inputs["TextureObject"]), is_color)
+            return {("texture", values.get("ParameterName"), values.get("Texture")): is_color}
+        if kind in NOT_COLOR:
+            return {}
+        skipped = SKIP_INPUTS.get(kind, ())
+        found = go(*[link for key, link in inputs.items() if key not in skipped])
+        if not found:  # コントラストの調整など、色を Alpha に入れて使うこともある
+            found = go(*[link for key, link in inputs.items() if key in skipped])
+        if kind == "ComponentMask" and [values.get(c) for c in "RGBA"].count("True") == 1:
+            return dict.fromkeys(found, False)
+        if kind == "AppendVector":  # R・G・B に分けたものを、色に戻している
+            both = set(go(inputs.get("A"))) & set(go(inputs.get("B")))
+            return {key: is_color or key in both for key, is_color in found.items()}
+        return found
 
-    def visit_attributes(self, node, output, go):
+    def visit_attributes(self, node, go):
         kind, values, inputs = node["type"], node["values"], node["inputs"]
         if kind == "SetMaterialAttributes":
             for i in range(len(inputs) + len(values)):
@@ -202,12 +211,10 @@ class Tracer:
             if key in inputs:
                 return go(inputs[key], attributes=False)
         if kind == "MakeMaterialAttributes":
-            return None
+            return {}
         if kind == "MaterialAttributeLayers" or not inputs:  # マテリアルレイヤーは未対応
             self.complete = False
-        for key, link in inputs.items():
-            if key not in SKIP_INPUTS.get(kind, ()):
-                go(link)
+        return go(*[link for key, link in inputs.items() if key not in SKIP_INPUTS.get(kind, ())])
 
     def enter(self, scope, name, node, output):
         """マテリアル関数の中の、使われている出力。"""
@@ -267,5 +274,5 @@ class Tracer:
 
 def trace(graphs, material):
     """(見つけたもの, すべて読めたか) を返す。"""
-    tracer = Tracer(graphs, material).run()
-    return tracer.found, tracer.complete
+    tracer = Tracer(graphs, material)
+    return tracer.run(), tracer.complete

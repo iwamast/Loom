@@ -464,6 +464,22 @@ class GraphTest(ExportBase):
             R=("TextureSampleParameter2D", {"ParameterName": '"Rock"', "Coordinates": ("F", 0)}))
         self.assertEqual(self.picked(m), [("T_Rock", None)])  # つながっていない BaseColor は選ばない
 
+    def test_contrast_and_split_channels_are_still_color(self):
+        m = Material("M_P", {"Rock": Texture("T_Rock"), "Mask": Texture("T_Mask")}, vector={"Tint": color(1, 1, 1, 1)})
+        t3d(m, {"BaseColor": ("Lerp", 0)}, T=tex("Rock"), M=tex("Mask"), V=("VectorParameter", {"ParameterName": '"Tint"'}),
+            Contrast=("LinearInterpolate", {"A": ("K", 0), "B": ("K", 0), "Alpha": ("T", 0)}), K=("ScalarParameter", {}),
+            R=("ComponentMask", {"Input": ("Contrast", 0), "R": "True"}), G=("ComponentMask", {"Input": ("Contrast", 0), "G": "True"}),
+            RG=("AppendVector", {"A": ("R", 0), "B": ("G", 0)}),
+            Lerp=("LinearInterpolate", {"A": ("RG", 0), "B": ("V", 0), "Alpha": ("M", 1)}))
+        self.assertEqual(self.picked(m), [("T_Rock", None)])
+
+    def test_base_color_parameter_wins_over_fixed_texture(self):
+        m, matcap = Material("M_P", vector={"Base Color": color(1, 0, 0, 1)}), Texture("T_Matcap")
+        t3d(m, {"BaseColor": ("Add", 0)}, V=("VectorParameter", {"ParameterName": '"Base Color"'}),
+            T=("TextureSample", {"Texture": "\"/Script/Engine.Texture2D'/Game/T_Matcap.T_Matcap'\""}),
+            Add=("Add", {"A": ("T", 0), "B": ("V", 0)}))
+        self.assertEqual(self.picked(m, loadable=[matcap]), [(None, [1, 0, 0, 1])])
+
     def test_function_named_reroute_and_texture_without_parameter(self):
         function, fixed = Asset("MF_Tint"), Texture("T_Fixed")
         t3d(function, I=("FunctionInput", {"Id": "AA"}), J=("FunctionInput", {"Id": "BB"}),
@@ -498,7 +514,12 @@ class GraphTest(ExportBase):
     def test_unreadable_part_falls_back_to_names(self):
         m = Material("M_L", {"BaseColor": Texture("T_BaseColor")})
         t3d(m, {"MaterialAttributes": ("L", 0)}, {"bUseMaterialAttributes": "True"}, L=("MaterialAttributeLayers", {}))
-        self.assertEqual(self.picked(m), [("T_BaseColor", None)])
+        noise = Material("M_N", vector={"Noise": color(1, 1, 0, 1)})  # 一部の色しか読めないときは、単色と決めない
+        t3d(noise, {"BaseColor": ("Lerp", 0)}, G=("GetMaterialAttributes", {
+            "MaterialAttributes": ("L", 0), "AttributeGetTypes(0)": "69B8D33616ED4D499AA497292F050F7A"}),
+            L=("MaterialAttributeLayers", {}), V=("VectorParameter", {"ParameterName": '"Noise"'}),
+            Lerp=("LinearInterpolate", {"A": ("G", 1), "B": ("V", 0)}))
+        self.assertEqual(self.picked(m, noise), [("T_BaseColor", None), (None, None)])
 
 
 class ImportTest(Base):
