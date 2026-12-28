@@ -43,7 +43,7 @@ def strings(value, where):
 
 def load_settings(path):
     if not os.path.isfile(path):
-        return {"parents": {}, "placeholder_folders": []}
+        return {"parents": {}, "materials": {}, "placeholder_folders": []}
     with open(path, encoding="utf-8-sig") as f:
         try:
             data = json.load(f)
@@ -57,8 +57,12 @@ def load_settings(path):
             raise ValueError("{} に知らない項目があります: {}".format(parent, ", ".join(sorted(unknown))))
         strings(rule.get("texture", []), parent + " の texture")
         strings(rule.get("color", []), parent + " の color")
+    for path, rule in data.get("materials", {}).items():
+        if len(rule) != 1 or not set(rule) <= {"texture", "color"} or not all(isinstance(v, str) for v in rule.values()):
+            raise ValueError('{} は、{{"texture": "名前"}} か {{"color": "名前"}} の形で書いてください'.format(path))
     folders = strings(data.get("placeholder_folders", []), "placeholder_folders")
-    return {"parents": data.get("parents", {}), "placeholder_folders": [f.rstrip("/") + "/" for f in folders]}
+    return {"parents": data.get("parents", {}), "materials": data.get("materials", {}),
+            "placeholder_folders": [f.rstrip("/") + "/" for f in folders]}
 
 
 def check_settings(raw, settings):
@@ -74,6 +78,8 @@ def check_settings(raw, settings):
             wanted.append((rule["texture_switch"], "switches"))
         warnings += ["{} に、設定のパラメータがありません: {}".format(path, name)
                      for name, kind in wanted if name not in parent[kind]]
+    paths = {m["path"] for m in raw["materials"]}
+    warnings += ["設定のマテリアルが見つかりません: " + path for path in settings["materials"] if path not in paths]
     return warnings
 
 
@@ -93,31 +99,38 @@ def by_rule(material, parent, rule, usable):
     return None, choose_color(material, parent, rule.get("color", []))
 
 
-def by_graph(raw, material, parent, usable):
-    """スイッチの値に従って、実際に BaseColor につながるものを探す。
+def used_options(raw, material, usable):
+    """スイッチの値に従って、実際に BaseColor につながるもの。(一覧, すべて読めたか) を返す。
 
-    (テクスチャ, 色, 決まったか) を返す。つながりを読めなかったときは、決まらないことがある。
+    一覧の parameter は、パラメータになっていないテクスチャでは None。mask は、R だけなど 1 色分だけ使うもの。
     """
     found, complete = material_graph.trace(raw.get("graphs", {}), material)
-    colored, single, colors, fixed = {}, {}, [], set()  # single は、R だけなど 1 色分だけ使うもの（マスクのことが多い）
-    for (kind, name, default), color in found.items():
-        if kind == "vector":
-            colors += [name] if color else []
-            continue
-        texture = material["textures"].get(name, default)
-        if usable(texture) and texture in raw["textures"]:
-            (colored if color else single).setdefault(name or texture, texture)
-            fixed |= set() if name else {texture}  # パラメータではないので、どのインスタンスでも同じもの
+    options = []
+    for (kind, name, default), is_color in found.items():
+        texture = None if kind == "vector" else material["textures"].get(name, default)
+        if kind == "vector" and name in material["vectors"]:
+            options.append({"parameter": name, "color": material["vectors"][name], "mask": not is_color})
+        elif usable(texture) and texture in raw["textures"]:
+            options.append({"parameter": name, "texture": texture, "mask": not is_color})
+    return options, complete
+
+
+def by_graph(options, complete, material, parent, usable):
+    """使われているものから 1 つを選ぶ。(テクスチャ, 色, 決まったか) を返す。"""
+    textures = {o["parameter"] or o["texture"]: o["texture"] for o in options if "texture" in o and not o["mask"]}
+    masks = [o["texture"] for o in options if "texture" in o and o["mask"]]
+    colors = [o["parameter"] for o in options if "color" in o and not o["mask"]]
+    fixed = not any(o["parameter"] for o in options if "texture" in o and not o["mask"])
     named = [n for n in colors if normalize(n) in SOLID_COLOR_NAMES]
-    if named and complete and set(colored.values()) <= fixed:  # 環境の映り込みなどより、Base Color という名前の色を選ぶ
+    if named and complete and fixed:  # 環境の映り込みなどより、Base Color という名前の色を選ぶ
         return None, choose_color(material, parent, named), True
-    if colored:  # いくつも混ざるときは、BaseColor らしい名前のもの、なければ最初につながるもの
-        return by_name(dict(material, textures=colored), {"fixed_textures": []}, usable) or \
-            next(iter(colored.values())), None, True
+    if textures:  # いくつも混ざるときは、BaseColor らしい名前のもの、なければ最初につながるもの
+        return by_name(dict(material, textures=textures), {"fixed_textures": []}, usable) or \
+            next(iter(textures.values())), None, True
     color = choose_color(material, parent, colors) if complete else None
     if color is not None:
         return None, color, True
-    return next(iter(single.values()), None), None, complete
+    return next(iter(masks), None), None, complete
 
 
 def by_name(material, parent, usable):
@@ -134,29 +147,57 @@ def by_name(material, parent, usable):
     return None
 
 
+def by_material(options, rule):
+    """マテリアル 1 個だけの指定に合うもの。使われなくなっていたら None。"""
+    for kind, name in rule.items():
+        for option in options:
+            if kind in option and name == (option["parameter"] or option.get("texture")):
+                return option
+    return None
+
+
 def resolve(raw, settings):
-    """マテリアルごとの (テクスチャのパス, 色) を返す。色があるときは単色。"""
+    """マテリアルごとに、BaseColor に使うものを決める。
+
+    texture と color のどちらか（どちらもなければ BaseColor なし）、by は決め方（material / parent / auto）、
+    options は実際に使われているもの。優先順は、マテリアル 1 個の指定、親マテリアルの設定、自動。
+    """
     def usable(texture):
         return bool(texture) and not texture.startswith(tuple(settings["placeholder_folders"]))
 
     result = []
     for material in raw["materials"]:
         parent, rule = raw["parents"][material["parent"]], settings["parents"].get(material["parent"])
+        options, complete = used_options(raw, material, usable)
+        by = "auto"
         if rule:
-            result.append(by_rule(material, parent, rule, usable))
-            continue
-        texture, color, decided = by_graph(raw, material, parent, usable)
-        named = None if decided else by_name(material, parent, usable)
-        result.append((named, None) if named else (texture, color))
+            by, (texture, color) = "parent", by_rule(material, parent, rule, usable)
+        else:
+            texture, color, decided = by_graph(options, complete, material, parent, usable)
+            named = None if decided else by_name(material, parent, usable)
+            texture, color = (named, None) if named else (texture, color)
+        initial = next((o for o in options if o.get("texture") == texture and o.get("color") == color), None)
+        chosen = by_material(options, settings["materials"].get(material["path"], {}))
+        if chosen:
+            by, texture, color = "material", chosen.get("texture"), chosen.get("color")
+        for option in options:  # initial は、マテリアル 1 個の指定がないときに選ばれるもの
+            option.update(initial=option is initial, selected=option is (chosen or initial))
+        result.append({"texture": texture, "color": color, "by": by, "options": options})
     return result
 
 
 # --- 書き出し ---
 def build_catalog(raw, settings):
     warnings, entries, missing, failed = check_settings(raw, settings), [], set(), set()
-    for material, (texture, color) in zip(raw["materials"], resolve(raw, settings)):
+    for material, result in zip(raw["materials"], resolve(raw, settings)):
+        texture, color = result["texture"], result["color"]
+        if material["path"] in settings["materials"] and result["by"] != "material":
+            warnings.append("指定したものが使われていないので、指定を無視しました: " + material["path"])
         entry = {key: material[key] for key in ("path", "name", "class", "parent", "scalars", "vectors")}
         entry["textures"] = {}
+        entry["base_color_by"] = result["by"]
+        entry["base_color_options"] = [dict(o, **{k: v for k, v in raw["textures"].get(o.get("texture"), {}).items() if v})
+                                       for o in result["options"]]
         if color is not None:
             entry.update(use_texture=False, base_color=color)
         elif texture:
@@ -183,7 +224,8 @@ def build_catalog(raw, settings):
 def describe_parents(raw, settings):
     """設定を書くための一覧。親マテリアルのパスと、指定できるパラメータ名を並べる。"""
     counts = {}
-    for material, (texture, color) in zip(raw["materials"], resolve(raw, settings)):
+    for material, result in zip(raw["materials"], resolve(raw, settings)):
+        texture, color = result["texture"], result["color"]
         count = counts.setdefault(material["parent"], [0, 0, 0])
         count[0] += 1
         count[1] += color is None and texture is not None

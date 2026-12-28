@@ -75,6 +75,19 @@ UE を画面なしで裏で動かし、`/Game` 以下のマテリアルをすべ
 3. `.uproject` を `apply_settings.bat` にドラッグする。UE を動かさずに、`all_materials.json` を作り直す（UE に付属の Python を使う）
 4. Maya のウィンドウで「読み直す」を押す
 
+マテリアル 1 個だけを直すときは、`materials` に書く。親マテリアルの設定より優先する。選べるのは、そのマテリアルで実際に使われているもの（`all_materials.json` の `base_color_options`）だけで、使われていないものの指定は無視して知らせる。
+
+```json
+"materials": {
+  "/Game/Material/MI_Grass": {"color": "Grass Color"},
+  "/Game/Material/MI_Cliff": {"texture": "Basecolor"}
+}
+```
+
+パラメータになっていないテクスチャは、名前の代わりに `/Game/Texture/T_Rock.T_Rock` のようにパスを書く。
+
+`parents` の項目：
+
 | 項目 | 意味 |
 | --- | --- |
 | `texture` | BaseColor のテクスチャのパラメータ名。先に書いたものを優先する |
@@ -115,6 +128,21 @@ Arkitekt のマテリアルカタログ（`catalog_version` 1）に合わせて�
 - 値はスロットの一覧で、UE のマテリアル番号の順。`slot` は今のスロット名、`imported` は取り込んだときのスロット名
 - `default` は、何も割り当てていなければ `null`。`/Engine/...` など、`materials` にないマテリアルのこともある
 - `/Game` 以下のすべての StaticMesh が対象。`ue_export_all.bat` で書き出したときだけ付き、コンテンツブラウザで選んで書き出したときはキー自体がない
+
+マテリアルには、BaseColor の決め方も入る。Arkitekt のカタログにはない項目で、読まなくても使える。
+
+```json
+"base_color_by": "auto",
+"base_color_options": [
+  {"parameter": "Blend Texture", "texture": "/Game/T_Grass.T_Grass", "mask": false, "initial": true, "selected": true, "source": "D:/T_Grass.png"},
+  {"parameter": "Grass Color", "color": [0.26, 0.74, 0.05, 1.0], "mask": false, "initial": false, "selected": false}
+]
+```
+
+- `base_color_by` は、`material`（マテリアル 1 個の指定）、`parent`（親マテリアルの設定）、`auto`（自動）
+- `base_color_options` は、実際に使われているテクスチャと色。`mask` は R だけなど 1 色分だけ使うもの、`initial` は 1 個の指定がないときに選ばれるもの、`selected` は今選ばれているもの
+- 画像は `source`（元ファイル）か `png`（JSON からの相対パス）。どちらもなければ、画像はない
+- 仮テクスチャのフォルダのものと、たどれないものは入らない。`parameter` は、パラメータになっていないテクスチャでは `null`
 
 以前の形式（`version` 1）の JSON は読めない。UE からもう一度書き出す。
 

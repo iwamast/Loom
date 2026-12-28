@@ -165,7 +165,9 @@ def export(path, materials, started, with_meshes=False):
     project = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
     settings_path = os.path.join(project, resolve_materials.SETTINGS_NAME)
     settings = resolve_materials.load_settings(settings_path)
-    for key in sorted({t for t, color in resolve_materials.resolve(raw, settings) if t and color is None}):
+    results = resolve_materials.resolve(raw, settings)
+    needed = {r["texture"] for r in results} | {o.get("texture") for r in results for o in r["options"]}
+    for key in sorted(needed - {None}):  # あとで選び直せるように、使われているものはすべて書き出す
         if not raw["textures"][key]["source"]:
             raw["textures"][key]["png"] = export_png(textures[key], folder)
     if with_meshes:

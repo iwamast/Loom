@@ -260,9 +260,10 @@ def catalog(rows):
 
 
 class ExportBase(Base):
-    def settings(self, parents, placeholder_folders=()):
+    def settings(self, parents, placeholder_folders=(), materials=None):
         with open(os.path.join(self.dir, "cliotheca_materials.json"), "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "parents": parents, "placeholder_folders": list(placeholder_folders)}, f)
+            json.dump({"version": 1, "parents": parents, "materials": materials or {},
+                       "placeholder_folders": list(placeholder_folders)}, f)
 
     def export(self, *selected, loadable=()):
         self.unreal = fake_unreal(list(selected), self.dir, loadable=loadable)
@@ -455,6 +456,28 @@ class GraphTest(ExportBase):
         self.assertEqual(self.picked(m), [("T_A", None)])
         self.settings({"/Game/M_P": {"texture": ["B"]}})
         self.assertEqual(self.picked(m), [("T_B", None)])
+
+    def test_choose_again_for_one_material(self):
+        parent = Material("M_P", {"BaseColor": Texture("T_A"), "Moss": Texture("T_B"), "Unused": Texture("T_C")},
+                          vector={"Grass": color(0, 1, 0, 1)})
+        t3d(parent, {"BaseColor": ("L1", 0)}, A=tex("BaseColor"), B=tex("Moss"), C=tex("Unused"),
+            V=("VectorParameter", {"ParameterName": '"Grass"'}),
+            L1=("LinearInterpolate", {"A": ("A", 0), "B": ("L2", 0)}), L2=("LinearInterpolate", {"A": ("V", 0), "B": ("B", 0)}))
+        both = [MaterialInstanceConstant(n, parent) for n in ("MI_1", "MI_2")]
+        def options(m):
+            return [(o["parameter"], o["initial"], o["selected"]) for o in m["base_color_options"]]
+        out = self.export(*both)
+        self.assertEqual(options(out[0]), [("BaseColor", True, True), ("Grass", False, False), ("Moss", False, False)])
+        self.assertEqual(out[0]["base_color_options"][2]["png"], "textures/Game__T_B.png")  # 選び直せるように書き出しておく
+        self.assertEqual(self.unreal.exported, ["T_A", "T_B"])
+        self.settings({}, materials={"/Game/MI_1": {"color": "Grass"}})
+        out = self.export(*both)
+        self.assertEqual([m["base_color_by"] for m in out], ["material", "auto"])
+        self.assertEqual((out[0]["textures"], out[0]["base_color"]), ({}, [0, 1, 0, 1]))
+        self.assertEqual(options(out[0])[:2], [("BaseColor", True, False), ("Grass", False, True)])
+        self.settings({"/Game/M_P": {"texture": ["Moss"]}}, materials={"/Game/MI_1": {"texture": "BaseColor"}, "/Game/MI_2": {"texture": "Unused"}})
+        self.assertEqual([m["textures"]["base_color"] for m in self.export(*both)], ["/Game/T_A.T_A", "/Game/T_B.T_B"])
+        self.assertIn("/Game/MI_2", self.warnings[0])  # 使われていないものの指定は無視する
 
     def test_masks_and_uv_are_not_base_color(self):
         m = Material("M_P", {n: Texture("T_" + n) for n in ("Mask", "Flow", "Rock", "BaseColor")})
