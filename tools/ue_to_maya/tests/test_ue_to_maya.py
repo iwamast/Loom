@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import types
@@ -104,12 +105,13 @@ def color(*rgba):
     return types.SimpleNamespace(**dict(zip("rgba", rgba)))
 
 
-def fake_unreal(selected, saved, everything=()):
+def fake_unreal(selected, project, everything=()):
     u = types.ModuleType("unreal")
     u.MaterialInterface, u.MaterialInstanceConstant = MaterialInterface, MaterialInstanceConstant
     u.MaterialEditingLibrary = MaterialEditingLibrary
     u.EditorUtilityLibrary = types.SimpleNamespace(get_selected_assets=lambda: selected)
-    u.Paths = types.SimpleNamespace(project_saved_dir=lambda: saved, convert_relative_path_to_full=lambda p: p)
+    u.Paths = types.SimpleNamespace(project_saved_dir=lambda: os.path.join(project, "Saved"),
+                                    project_dir=lambda: project, convert_relative_path_to_full=lambda p: p)
     assets = [types.SimpleNamespace(package_name="/Game/" + str(i), get_asset=lambda a=a: a)
               for i, a in enumerate(everything)]
     registry = types.SimpleNamespace(search_all_assets=lambda sync: None, get_assets=lambda f: assets)
@@ -152,6 +154,10 @@ class FakeCmds(types.ModuleType):
         for plug in (src, dst):
             assert plug.split(".")[0] in self.nodes, plug
         self.inputs[dst] = src
+
+    def disconnectAttr(self, src, dst):
+        assert self.inputs[dst] == src
+        del self.inputs[dst]
 
     def setAttr(self, plug, *value, type=None):
         self.attrs[plug] = value[0] if len(value) == 1 else value
@@ -229,14 +235,21 @@ def catalog(rows):
 
 
 class ExportTest(Base):
+    def settings(self, parents, placeholder_folders=()):
+        with open(os.path.join(self.dir, "cliotheca_materials.json"), "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "parents": parents, "placeholder_folders": list(placeholder_folders)}, f)
+
     def export(self, *selected):
         self.unreal = fake_unreal(list(selected), self.dir)
         module = load("ue_export_materials.py", {"unreal": self.unreal})
         path = module.main()
         if path is None:
             return None
+        self.path = path
         with open(path, encoding="utf-8") as f:
-            return json.load(f)["materials"]
+            data = json.load(f)
+        self.warnings = data["warnings"]
+        return data["materials"]
 
     def test_instance_override_wins_over_parent(self):
         parent = Material("M_Master", {"Base Color Texture": Texture("T_Default", self.image("d.png"))})
@@ -274,34 +287,73 @@ class ExportTest(Base):
         self.assertEqual(out[0]["textures"], {})
         self.assertNotIn("source_info", out[1])
         self.assertNotIn("texture_files", out[1])
-        self.assertEqual(out[1]["parameters"], {"BaseColor": "/Game/Bad_B.Bad_B"})
+        self.assertEqual(len(self.warnings), 1)
 
     def test_png_once_for_texture_without_source(self):
         shared = Texture("T_S")
         out = self.export(Material("M_A", {"BaseColor": shared}), Material("M_B", {"BaseColor": shared}))
         self.assertEqual(self.unreal.exported, ["T_S"])
         for entry in out:
-            self.assertTrue(os.path.isfile(os.path.join(self.dir, "Cliotheca", entry["texture_files"]["base_color"])))
+            self.assertTrue(os.path.isfile(os.path.join(self.dir, "Saved", "Cliotheca", entry["texture_files"]["base_color"])))
 
-    def test_solid_color_when_switch_is_off(self):
+    def test_rule_with_texture_switch(self):
         parent = Material("M_P", {"Basecolor Texture": Texture("T_Dummy")}, scalar={"Tiling": 2.0},
-                          vector={"Basecolor": color(1, 1, 1, 1)}, static_switch={"Use Basecolor Texture": True})
-        solid = MaterialInstanceConstant("MI_Solid", parent, vector={"Basecolor": color(0.5, 0.25, 0, 1)},
-                                         static_switch={"Use Basecolor Texture": False})
+                          vector={"Tint": color(1, 1, 1, 1)}, static_switch={"Use Texture": True})
+        solid = MaterialInstanceConstant("MI_Solid", parent, vector={"Tint": color(0.5, 0.25, 0, 1)},
+                                         static_switch={"Use Texture": False})
+        self.assertNotIn("use_texture", self.export(solid)[0])  # 設定がなければ、スイッチの意味は分からない
+        self.settings({"/Game/M_P": {"texture": ["Basecolor Texture"], "color": ["Tint"], "texture_switch": "Use Texture"}})
         out = self.export(parent, solid)
         self.assertNotIn("use_texture", out[0])
         self.assertEqual(out[0]["scalars"], {"Tiling": 2.0})
         self.assertIs(out[1]["use_texture"], False)
         self.assertEqual(out[1]["base_color"], [0.5, 0.25, 0, 1])
 
-    def test_export_all_ignores_selection_and_uses_other_file(self):
-        fake = fake_unreal([], self.dir, [Material("M_A"), None, Material("M_B")])
-        module = load("ue_export_materials.py", {"unreal": fake})
-        with mock.patch.dict(os.environ, CLIOTHECA_EXPORT_ALL="1"):
-            path = module.main()
-        self.assertTrue(path.endswith("Cliotheca/all_materials.json"))
-        with open(path, encoding="utf-8") as f:
-            self.assertEqual([m["name"] for m in json.load(f)["materials"]], ["M_A", "M_B"])
+    def test_rule_with_placeholder_and_colors(self):
+        class Placeholder(Texture):
+            def get_path_name(self):
+                return "/Game/PLACEHOLDER/{0}.{0}".format(self.name)
+
+        pht, white, green = Placeholder("_PHT_Basecolor"), color(1, 1, 1, 1), color(0, 1, 0, 1)
+        parent = Material("MM_Foliage", {"Basecolor Texture": pht, "Trunk Basecolor": pht, "Blend": Texture("T_Grass_BC")},
+                          vector={"Leaf Color": white, "Grass Color": white})
+        bark = Texture("T_Bark", self.image("bark.png"))
+        self.settings({"/Game/MM_Foliage": {"texture": ["Trunk Basecolor"], "color": ["Leaf Color", "Grass Color"]}},
+                      ["/Game/PLACEHOLDER"])
+        out = self.export(
+            MaterialInstanceConstant("MI_Trunk", parent, {"Trunk Basecolor": bark}, vector={"Leaf Color": green}),
+            MaterialInstanceConstant("MI_Leaves", parent, vector={"Leaf Color": green, "Grass Color": color(0, 0, 1, 1)}),
+            MaterialInstanceConstant("MI_Grass", parent, vector={"Leaf Color": white, "Grass Color": green}), parent)
+        self.assertEqual(out[0]["textures"], {"base_color": "/Game/T_Bark.T_Bark"})
+        self.assertEqual([m.get("base_color") for m in out], [None, [0, 1, 0, 1], [0, 1, 0, 1], [1, 1, 1, 1]])
+        self.assertEqual(self.unreal.exported, [])
+
+    def test_settings_can_be_applied_again_without_ue(self):
+        source, other = self.image("a.png"), Texture("T_NoSource")
+        parent = Material("M_P", {"BaseColor": Texture("T_A", source), "Odd": Texture("T_B", source), "Other": other})
+        self.export(MaterialInstanceConstant("MI_A", parent))
+        settings = os.path.join(self.dir, "cliotheca_materials.json")
+
+        def apply(rule, parent="/Game/M_P"):
+            self.settings({parent: rule})
+            subprocess.run([sys.executable, os.path.join(ROOT, "resolve_materials.py"), self.path, settings], check=True)
+            with open(self.path, encoding="utf-8") as f:
+                data = json.load(f)
+            return data["materials"][0]["textures"].get("base_color"), data["warnings"]
+
+        self.assertEqual(apply({"texture": ["Odd"]}), ("/Game/T_B.T_B", []))
+        texture, warnings = apply({"texture": ["Other"]})  # 元ファイルのないものに変えたら、書き出し直しが必要
+        self.assertIn("ue_export_all.bat", warnings[0])
+        self.assertIn("Typo", apply({"texture": ["Typo"]})[1][0])
+        self.assertIn("/Game/M_X", apply({}, "/Game/M_X")[1][0])
+        with open(os.path.join(os.path.dirname(self.path), "parents.txt"), encoding="utf-8") as f:
+            self.assertIn('texture: "BaseColor", "Odd", "Other"', f.read())
+
+    def test_wrong_settings_keep_the_raw_data(self):
+        self.settings({"/Game/M_A": {"textures": ["BaseColor"]}})
+        with self.assertRaisesRegex(ValueError, "textures"):
+            self.export(Material("M_A", {"BaseColor": Texture("T_A")}))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "Saved", "Cliotheca", "materials_raw.json")))
 
     def test_nothing_selected(self):
         self.assertIsNone(self.export(Texture("T_A")))
@@ -369,6 +421,22 @@ class ImportTest(Base):
         self.module.import_entries(entries)
         self.assertEqual(self.cmds.attrs["M_New.baseColor"], (0.5, 0.25, 0))
         self.assertNotIn("M_Hand.color", self.cmds.attrs)
+
+    def test_texture_and_solid_color_can_be_switched(self):
+        def run(**material):
+            data = {"catalog_version": 1, "preview": {"texture_param": "base_color"},
+                    "materials": [dict(material, path="/Game/M_A")]}
+            self.module.import_entries(self.load_data(data))
+
+        texture = {"textures": {"base_color": "/Game/T.T"}, "source_info": {"base_color": {"first": self.image("a.png")}}}
+        run(**texture)
+        before = dict(self.cmds.nodes)
+        run(use_texture=False, base_color=[0, 1, 0, 1])
+        self.assertNotIn("M_A.baseColor", self.cmds.inputs)
+        self.assertEqual(self.cmds.attrs["M_A.baseColor"], (0, 1, 0))
+        run(**texture)
+        self.assertEqual(self.cmds.inputs["M_A.baseColor"], "M_A_BaseColor.outColor")
+        self.assertEqual(self.cmds.nodes, before)
 
     def test_arkitekt_catalog_with_exported_png(self):
         png = self.image("t.png")

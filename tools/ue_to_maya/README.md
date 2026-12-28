@@ -30,20 +30,55 @@ Maya 2025 以降（PySide6）で動く。
 ## UE を開かずに全マテリアルを書き出す（試作）
 UE を画面なしで裏で動かし、`/Game` 以下のマテリアルをすべて書き出す。Cliotheca に組み込む前に、かかる時間を測るためのもの。
 
-1. Python Editor Script Plugin を有効にしたプロジェクトで使う。`ue_export_all.bat`、`ue_export_all.ps1`、`ue_export_materials.py` を、パスに空白を含まない同じフォルダに置く
+1. Python Editor Script Plugin を有効にしたプロジェクトで使う。このフォルダのファイルをすべて、パスに空白を含まないフォルダに置く
 2. `.uproject` を `ue_export_all.bat` にドラッグする
 3. 終わると、マテリアルの数とかかった時間が表示される
 
 出力は `<UE プロジェクト>/Saved/Cliotheca/all_materials.json`、ログは同じ場所の `export_all.log`。
-プロジェクトのアセットは変更しない。UE が見つからないときは、PowerShell から `-Engine` で UE のフォルダを指定する。
+取ったままの情報は `all_materials_raw.json` に入る。プロジェクトのアセットは変更しない。UE が見つからないときは、PowerShell から `-Engine` で UE のフォルダを指定する。
 
 `all_materials.json` を Maya のウィンドウで開けば、必要なものだけを選んで作れる。
 
+## BaseColor に使うパラメータを指定する
+何も指定しなければ、よくあるパラメータ名（`BaseColor`、`Albedo` など）から自動で探す。それで合わない親マテリアルだけ、設定ファイルに書く。親マテリアルに書けば、そのインスタンスすべてに効く。
+
+1. 一度 `ue_export_all.bat` で書き出す。`Saved/Cliotheca/parents.txt` に、親マテリアルのパスと、使えるパラメータ名の一覧ができる
+2. `.uproject` と同じ場所に `cliotheca_materials.json` を作る（文字コードは UTF-8）
+
+```json
+{
+  "version": 1,
+  "placeholder_folders": ["/Game/Texture/Placeholder"],
+  "parents": {
+    "/Game/Material/M_Foliage": {
+      "texture": ["Trunk Basecolor"],
+      "color": ["Leaf Color", "Grass Color"]
+    },
+    "/Game/Material/M_Prop": {
+      "texture": ["Basecolor Texture"],
+      "color": ["Basecolor"],
+      "texture_switch": "Use Basecolor Texture"
+    }
+  }
+}
+```
+
+3. `.uproject` を `apply_settings.bat` にドラッグする。UE を動かさずに、`all_materials.json` を作り直す（UE に付属の Python を使う）
+4. Maya のウィンドウで「読み直す」を押す
+
+| 項目 | 意味 |
+| --- | --- |
+| `texture` | BaseColor のテクスチャのパラメータ名。先に書いたものを優先する |
+| `color` | テクスチャがないときに、単色として使う色のパラメータ名。親の既定値から変えてあるものを優先し、どれも変えていなければ 1 つ目を使う |
+| `texture_switch` | テクスチャを使うかどうかのスイッチの名前。オフのマテリアルは `color` の単色にする |
+| `placeholder_folders` | 仮テクスチャのフォルダ。この中のテクスチャは、ないものとして扱う |
+
+名前の間違いは、実行したときに「注意」として表示する。元ファイルが PC にないテクスチャを新しく選んだときは、PNG が必要なので `ue_export_all.bat` で書き出し直す。
+
 ## 動作
 - シェーダー（`standardSurface`）を UE のマテリアルと同名にする。シェーディンググループは `<シェーダー名>SG`
-- BaseColor は、テクスチャのパラメータ名、テクスチャ名の末尾の順に探す。候補は `ue_export_materials.py` の先頭で変えられる
+- BaseColor は、設定があればそれに従う。なければ、テクスチャのパラメータ名、テクスチャ名の末尾の順に探す
 - 元ファイルがこの PC にないテクスチャは、UE から JSON の隣の `textures/` に PNG で書き出して使う
-- テクスチャと単色をスイッチで切り替えるマテリアルは、スイッチがオフなら単色にする。スイッチと色のパラメータ名も `ue_export_materials.py` の先頭で変えられる
 - BaseColor や画像が見つからないときは、テクスチャなしで同名のシェーダーだけ作る
 - 同名のシェーダーがすでにあれば作り直さず、BaseColor の画像だけ差し替える。手で組んだノードがつながっているときは触らない
 - 次のものは作らずに知らせる

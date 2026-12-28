@@ -15,6 +15,7 @@ BUTTON_LABEL = "UE Materials"
 
 # 既存のシェーダーに BaseColor をつなぐときの入力名
 COLOR_ATTRS = ["baseColor", "color"]
+FILE_SUFFIX = "_BaseColor"  # このスクリプトが作る file ノードの名前の末尾
 
 # ウィンドウの一覧に出す状態
 HAS_FILE, SOLID, NO_FILE, NO_TEXTURE = "あり", "単色", "ファイルなし", "なし"
@@ -77,7 +78,9 @@ def set_base_color(shader, path):
     if source:
         node = source[0]
     else:
-        node = create_file_node(shader + "_BaseColor")
+        node = shader + FILE_SUFFIX
+        if not (cmds.objExists(node) and cmds.nodeType(node) == "file"):
+            node = create_file_node(node)
         cmds.connectAttr(node + ".outColor", plug, force=True)
     cmds.setAttr(node + ".fileTextureName", path, type="string")
     space = srgb_space()
@@ -87,12 +90,15 @@ def set_base_color(shader, path):
 
 
 def set_solid_color(shader, color):
-    """単色を入れる。何かがつながっているときは触らない。"""
+    """単色を入れる。このスクリプトが作った file ノードは外す。ほかのノードがつながっているときは触らない。"""
     for attr in COLOR_ATTRS:
         if cmds.attributeQuery(attr, node=shader, exists=True):
             plug = shader + "." + attr
-            if cmds.listConnections(plug, source=True, destination=False):
-                return False
+            source = cmds.listConnections(plug, source=True, destination=False)
+            if source:
+                if source[0] != shader + FILE_SUFFIX:
+                    return False
+                cmds.disconnectAttr(source[0] + ".outColor", plug)
             cmds.setAttr(plug, *color, type="double3")
             return True
     return False

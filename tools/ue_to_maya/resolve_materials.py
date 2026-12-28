@@ -1,0 +1,187 @@
+"""UE から取ったままの情報に設定を当てはめて、Maya と Arkitekt が読むカタログを作る（Python 標準機能だけ）。
+
+設定は <UE プロジェクト>/cliotheca_materials.json。親マテリアルごとに、BaseColor に使うパラメータ名を書く。
+書き方は README.md を参照。設定を変えたときは apply_settings.bat で作り直す（UE は動かない）。
+"""
+import json
+import os
+import re
+import sys
+
+CATALOG_VERSION = 1
+RAW_VERSION = 1
+SETTINGS_VERSION = 1
+SETTINGS_NAME = "cliotheca_materials.json"
+PARENTS_NAME = "parents.txt"
+BASE_COLOR_KEY = "base_color"  # カタログの中での BaseColor の名前。マテリアルごとのパラメータ名の違いをなくす
+TILING_PARAM = "Tiling"
+RULE_KEYS = {"texture", "color", "texture_switch"}
+
+# 設定のない親マテリアルで、BaseColor とみなすテクスチャのパラメータ名（先にあるものを優先）。
+# 比較するときは大文字小文字・空白・記号と、末尾の Texture / Tex / Map を無視する。
+BASE_COLOR_PARAMS = ["BaseColor", "Albedo", "Diffuse", "BC", "Color"]
+
+# それでも決まらないときに見る、テクスチャ名の末尾（先にあるものを優先）。
+BASE_COLOR_SUFFIXES = ["_BaseColor", "_BC", "_Albedo", "_Diffuse", "_Color", "_D"]
+
+
+def normalize(name):
+    key = re.sub(r"[^a-z0-9]", "", name.lower())
+    return re.sub(r"(texture|tex|map)$", "", key)
+
+
+# --- 設定 ---
+def strings(value, where):
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ValueError("{} は、名前を [\"...\"] の形で並べてください".format(where))
+    return value
+
+
+def load_settings(path):
+    if not os.path.isfile(path):
+        return {"parents": {}, "placeholder_folders": []}
+    with open(path, encoding="utf-8-sig") as f:
+        try:
+            data = json.load(f)
+        except ValueError as e:
+            raise ValueError("{} を読めません: {}".format(path, e))
+    if data.get("version") != SETTINGS_VERSION:
+        raise ValueError("{} の version は {} にしてください".format(path, SETTINGS_VERSION))
+    for parent, rule in data.get("parents", {}).items():
+        unknown = set(rule) - RULE_KEYS
+        if unknown:
+            raise ValueError("{} に知らない項目があります: {}".format(parent, ", ".join(sorted(unknown))))
+        strings(rule.get("texture", []), parent + " の texture")
+        strings(rule.get("color", []), parent + " の color")
+    folders = strings(data.get("placeholder_folders", []), "placeholder_folders")
+    return {"parents": data.get("parents", {}), "placeholder_folders": [f.rstrip("/") + "/" for f in folders]}
+
+
+def check_settings(raw, settings):
+    """設定に書いた名前が、実際にあるかを調べる。"""
+    warnings = []
+    for path, rule in settings["parents"].items():
+        parent = raw["parents"].get(path)
+        if parent is None:
+            warnings.append("設定の親マテリアルが見つかりません: " + path)
+            continue
+        wanted = [(n, "textures") for n in rule.get("texture", [])] + [(n, "vectors") for n in rule.get("color", [])]
+        if rule.get("texture_switch"):
+            wanted.append((rule["texture_switch"], "switches"))
+        warnings += ["{} に、設定のパラメータがありません: {}".format(path, name)
+                     for name, kind in wanted if name not in parent[kind]]
+    return warnings
+
+
+# --- BaseColor を決める ---
+def choose_color(material, parent, names):
+    """親の既定値から変えてある色のうち、先にあるもの。どれも変えていなければ、1 つ目の色。"""
+    names = [n for n in names if n in material["vectors"]]
+    changed = [n for n in names if material["vectors"][n] != parent["vectors"].get(n)]
+    return material["vectors"][(changed or names)[0]] if names else None
+
+
+def by_rule(material, parent, rule, usable):
+    if material["switches"].get(rule.get("texture_switch")) is not False:
+        for name in rule.get("texture", []):
+            if usable(material["textures"].get(name)):
+                return material["textures"][name], None
+    return None, choose_color(material, parent, rule.get("color", []))
+
+
+def by_name(material, parent, usable):
+    names = sorted(material["textures"])
+    for wanted in BASE_COLOR_PARAMS:
+        for name in names:
+            if normalize(name) == normalize(wanted) and usable(material["textures"][name]):
+                return material["textures"][name]
+    for textures in ([material["textures"][n] for n in names], parent["fixed_textures"]):
+        for suffix in BASE_COLOR_SUFFIXES:
+            for texture in textures:
+                if usable(texture) and texture.lower().endswith(suffix.lower()):
+                    return texture
+    return None
+
+
+def resolve(raw, settings):
+    """マテリアルごとの (テクスチャのパス, 色) を返す。色があるときは単色。"""
+    def usable(texture):
+        return bool(texture) and not texture.startswith(tuple(settings["placeholder_folders"]))
+
+    result = []
+    for material in raw["materials"]:
+        parent, rule = raw["parents"][material["parent"]], settings["parents"].get(material["parent"])
+        result.append(by_rule(material, parent, rule, usable) if rule else (by_name(material, parent, usable), None))
+    return result
+
+
+# --- 書き出し ---
+def build_catalog(raw, settings):
+    warnings, entries, missing = check_settings(raw, settings), [], set()
+    for material, (texture, color) in zip(raw["materials"], resolve(raw, settings)):
+        entry = {key: material[key] for key in ("path", "name", "class", "parent", "scalars", "vectors")}
+        entry["textures"] = {}
+        if color is not None:
+            entry.update(use_texture=False, base_color=color)
+        elif texture:
+            entry["textures"][BASE_COLOR_KEY] = texture
+            info = raw["textures"][texture]
+            if info.get("source"):
+                entry["source_info"] = {BASE_COLOR_KEY: {"first": info["source"]}}
+            elif info.get("png"):
+                entry["texture_files"] = {BASE_COLOR_KEY: info["png"]}
+            else:
+                missing.add(texture)
+        entries.append(entry)
+    warnings += ["画像がありません。ue_export_all.bat で UE から書き出し直してください: " + t for t in sorted(missing)]
+    # meshes（モデルのスロットごとの既定マテリアル）は Arkitekt の FBX ルートがないと作れないので、空にしておく
+    return {"catalog_version": CATALOG_VERSION, "seconds": raw["seconds"], "warnings": warnings,
+            "preview": {"texture_param": BASE_COLOR_KEY, "tiling_param": TILING_PARAM},
+            "materials": entries, "meshes": {}}
+
+
+def describe_parents(raw, settings):
+    """設定を書くための一覧。親マテリアルのパスと、指定できるパラメータ名を並べる。"""
+    counts = {}
+    for material, (texture, color) in zip(raw["materials"], resolve(raw, settings)):
+        count = counts.setdefault(material["parent"], [0, 0, 0])
+        count[0] += 1
+        count[1] += color is None and texture is not None
+        count[2] += color is not None
+    lines = ["親マテリアルと、設定（{}）に書けるパラメータ名の一覧".format(SETTINGS_NAME), ""]
+    for path, (total, textures, colors) in sorted(counts.items(), key=lambda item: (-item[1][0], item[0])):
+        parent = raw["parents"][path]
+        lines.append("{}{}".format(path, "（設定あり）" if path in settings["parents"] else ""))
+        lines.append("  マテリアル {} 個：テクスチャ {}、単色 {}、BaseColor なし {}".format(
+            total, textures, colors, total - textures - colors))
+        for label, kind in (("texture", "textures"), ("color", "vectors"), ("texture_switch", "switches")):
+            lines.append("  {}: {}".format(label, ", ".join(json.dumps(n, ensure_ascii=False) for n in parent[kind]) or "なし"))
+        lines.append("")
+    return "\n".join(lines)
+
+
+def write_text(path, text):
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(path + ".tmp", path)  # 途中で失敗しても、前の結果を壊さない
+
+
+def raw_path(catalog_path):
+    return re.sub(r"\.json$", "_raw.json", catalog_path)
+
+
+def apply_settings(catalog_path, settings_path):
+    """取ったままの情報を読み、設定を当てはめてカタログを書く。"""
+    with open(raw_path(catalog_path), encoding="utf-8") as f:
+        raw = json.load(f)
+    if raw.get("raw_version") != RAW_VERSION:
+        raise ValueError("対応していない形式です。UE から書き出し直してください: " + raw_path(catalog_path))
+    settings = load_settings(settings_path)
+    catalog = build_catalog(raw, settings)
+    write_text(os.path.join(os.path.dirname(catalog_path), PARENTS_NAME), describe_parents(raw, settings))
+    write_text(catalog_path, json.dumps(catalog, ensure_ascii=False, indent=2))
+    return catalog
+
+
+if __name__ == "__main__":
+    apply_settings(sys.argv[1], sys.argv[2])
