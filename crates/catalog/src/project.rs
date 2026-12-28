@@ -53,6 +53,33 @@ pub struct SharedConfig {
     pub ignore: Vec<String>,
     /// Environment variable that stands for the root in other programs, without `$`.
     pub variable: Option<String>,
+    /// How models are lit in their window.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub viewer_light: Option<ModelLight>,
+}
+
+/// Light around a model.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelLight {
+    /// A panorama: below the root with `/`, or a whole path if it is elsewhere.
+    pub image: Option<String>,
+    /// Degrees to the right.
+    pub turn: f32,
+    /// In stops.
+    pub brightness: f32,
+    /// The panorama is seen behind the model.
+    pub background: bool,
+}
+
+/// What cannot be understood here must not keep the project from being opened.
+fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ModelLight>, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    let light: Option<ModelLight> = serde_json::from_value(v).ok();
+    Ok(light.map(|l| {
+        let sane = |v: f32, r: std::ops::RangeInclusive<f32>| if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { 0.0 };
+        ModelLight { turn: sane(l.turn, 0.0..=360.0), brightness: sane(l.brightness, -4.0..=4.0), image: l.image.filter(|i| !i.is_empty()), ..l }
+    }))
 }
 
 pub fn valid_variable(s: &str) -> bool {
@@ -61,17 +88,28 @@ pub fn valid_variable(s: &str) -> bool {
 
 /// Changes the name and the variable in the shared file, making it if need be. Everything else in it stays.
 pub fn save_shared(root: &Path, name: Option<&str>, variable: Option<&str>) -> Result<SharedConfig> {
-    let file = root.join(SHARED);
     if variable.is_some_and(|v| !valid_variable(v)) {
         bail!("変数名に使えるのは半角の英数字と _ だけで、数字からは始められません");
     }
+    change_shared(root, [("name", name.map(Into::into)), ("variable", variable.map(Into::into))])
+}
+
+/// The same for the light around models.
+pub fn save_light(root: &Path, light: &ModelLight) -> Result<SharedConfig> {
+    // By way of text, or 0.1 is written as 0.10000000149011612.
+    let v = (*light != ModelLight::default()).then(|| serde_json::from_str(&serde_json::to_string(light)?)).transpose()?;
+    change_shared(root, [("viewer_light", v)])
+}
+
+fn change_shared<const N: usize>(root: &Path, what: [(&str, Option<serde_json::Value>); N]) -> Result<SharedConfig> {
+    let file = root.join(SHARED);
     if std::fs::metadata(&file).is_ok_and(|m| m.permissions().readonly()) {
         bail!("{} は読み取り専用です。バージョン管理で編集できるようにしてから、もう一度保存してください", file.display());
     }
     let mut all: serde_json::Map<String, serde_json::Value> = read_json(&file).context("共有設定のファイルが正しい形式ではないため、書き換えませんでした")?.unwrap_or_default();
-    for (key, v) in [("name", name), ("variable", variable)] {
+    for (key, v) in what {
         match v {
-            Some(v) => drop(all.insert(key.into(), v.into())),
+            Some(v) => drop(all.insert(key.into(), v)),
             None => drop(all.remove(key)),
         }
     }
@@ -488,11 +526,13 @@ pub struct Layout {
     pub window: Option<SavedWindow>,
     /// The window of a model.
     pub model: Option<SavedWindow>,
+    /// What the surface of models looks like there: `materials` or `slots`.
+    pub paint: Option<String>,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None, model: None }
+        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None, model: None, paint: None }
     }
 }
 
@@ -543,6 +583,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn light_in_the_shared_file() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(SHARED);
+        std::fs::write(&f, r#"{"name":"P","mine":{"a":[1,2]},"viewer_light":{"image":"T/s.hdr","turn":1e9,"brightness":"no"}}"#).unwrap();
+        let read = || read_json::<SharedConfig>(&f).unwrap().unwrap();
+        // Something is wrong with it: the rest counts all the same.
+        assert_eq!((read().name.as_deref(), read().viewer_light), (Some("P"), None));
+        let l = ModelLight { image: Some("T/s.hdr".into()), turn: 90.5, brightness: -1.5, background: true };
+        assert_eq!(save_light(d.path(), &l).unwrap().viewer_light, Some(l.clone()));
+        // Each keeps what the other wrote, and what neither knows.
+        assert_eq!(save_shared(d.path(), Some("Q"), None).unwrap().viewer_light, Some(l));
+        assert!(std::fs::read_to_string(&f).unwrap().contains("\"mine\""));
+        assert_eq!(save_light(d.path(), &ModelLight::default()).unwrap().viewer_light, None);
+        assert!(!std::fs::read_to_string(&f).unwrap().contains("viewer_light") && read().name.as_deref() == Some("Q"));
+        std::fs::write(&f, r#"{"viewer_light":{"turn":-20,"brightness":99,"image":"","new":1}}"#).unwrap();
+        assert_eq!(read().viewer_light, Some(ModelLight { brightness: 4.0, ..Default::default() }));
+    }
+
+    #[test]
     fn the_shared_file_keeps_what_others_wrote() {
         let d = tempfile::tempdir().unwrap();
         let f = d.path().join(SHARED);
@@ -555,7 +614,7 @@ mod tests {
         assert!(text.find("zeta").unwrap() < text.find("name").unwrap() && text.find("\"b\"").unwrap() < text.find("\"a\"").unwrap());
         // Not writable, or not what it should be: left alone.
         std::fs::write(&f, "{ broken").unwrap();
-        assert!(save_shared(d.path(), None, None).is_err());
+        assert!(save_shared(d.path(), None, None).is_err() && save_light(d.path(), &ModelLight::default()).is_err());
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "{ broken");
         std::fs::write(&f, "{}").unwrap();
         let mut p = std::fs::metadata(&f).unwrap().permissions();

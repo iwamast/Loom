@@ -119,6 +119,63 @@ fn tonemap(v: f32) -> u8 {
     (s * 255.0 + 0.5) as u8
 }
 
+/// Eight bits for each channel, with the longer side no longer than `max`. Light in floats is written as on screen.
+pub fn rgba(path: &Path, max: u32) -> Result<image::RgbaImage> {
+    let img = decode(path, true)?.img;
+    let img = match img {
+        DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
+            let i = img.into_rgba32f();
+            let screen = |v: f32| {
+                let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
+                raw(if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })
+            };
+            ImageBuffer::from_fn(i.width(), i.height(), |x, y| { let p = i.get_pixel(x, y).0; image::Rgba([screen(p[0]), screen(p[1]), screen(p[2]), raw(p[3])]) })
+        }
+        i => i.into_rgba8(),
+    };
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return Err(anyhow!("empty image"));
+    }
+    if w.max(h) <= max {
+        return Ok(img);
+    }
+    let s = max as f64 / w.max(h) as f64;
+    let to = (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1));
+    let v = resize(&img, (w, h), PixelType::U8x4, to)?;
+    ImageBuffer::from_raw(to.0, to.1, v).ok_or_else(|| anyhow!("bad size"))
+}
+
+/// Light from all around, in a picture twice as wide as high. Each of the sizes is made from the one before.
+pub fn panorama(path: &Path, widths: &[u32]) -> Result<Vec<image::Rgb32FImage>> {
+    use rayon::prelude::*;
+    let img = decode(path, false)?.img;
+    let (w, h) = (img.width(), img.height());
+    if !is_panorama(w, h) {
+        return Err(anyhow!("横と縦が 2:1 の画像ではありません（{w} × {h}）"));
+    }
+    let mut img = img.into_rgb32f();
+    // One broken pixel would spread into all of the light.
+    img.par_chunks_mut(1 << 16).for_each(|c| c.iter_mut().for_each(|v| *v = if v.is_finite() { v.clamp(0.0, 65000.0) } else { 0.0 }));
+    let mut out: Vec<image::Rgb32FImage> = vec![];
+    for &n in widths {
+        let from = out.last().unwrap_or(&img);
+        let (w, h) = from.dimensions();
+        let to = (n.min(w), (n / 2).min(h));
+        let v = if to == (w, h) { from.to_vec() } else { bytemuck::pod_collect_to_vec(&resize(bytemuck::cast_slice(from), (w, h), PixelType::F32x3, to)?) };
+        out.push(ImageBuffer::from_raw(to.0, to.1, v).ok_or_else(|| anyhow!("bad size"))?);
+        if out.len() == 1 {
+            img = Default::default();
+        }
+    }
+    Ok(out)
+}
+
+/// Twice as wide as high, give or take a pixel.
+pub fn is_panorama(w: u32, h: u32) -> bool {
+    h > 0 && w.abs_diff(h * 2) <= 2 + h / 100
+}
+
 /// Data textures (normals, displacement, masks) are shown as stored.
 fn raw(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8

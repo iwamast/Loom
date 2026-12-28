@@ -46,10 +46,37 @@ pub enum View {
     Side,
 }
 
+/// What the surface of a model looks like.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Paint {
+    /// The same grey everywhere.
+    #[default]
+    Clay,
+    /// Colours and pictures of its materials.
+    Materials,
+    /// A colour for each material, to tell them apart.
+    Slots,
+}
+
+/// Where the light comes from.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Light {
+    /// A panorama. Without one there is a plain light.
+    pub image: Option<PathBuf>,
+    /// Degrees to the right, seen from the front.
+    pub turn: f32,
+    /// Brightness in stops.
+    pub ev: f32,
+    /// The panorama is seen behind the model.
+    pub back: bool,
+}
+
 /// What the window of a model shows besides the model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
     pub look: Look,
+    pub paint: Paint,
+    pub light: Light,
     pub view: View,
     pub grid: bool,
     pub numbers: bool,
@@ -63,7 +90,7 @@ pub struct Stage {
 
 impl Default for Stage {
     fn default() -> Self {
-        Self { look: Look::Lit, view: View::Persp, grid: true, numbers: true, person: true, ground: 0x131313, ink: 0x6c6e74, font: "Segoe UI".into() }
+        Self { look: Look::Lit, paint: Paint::Clay, light: Light::default(), view: View::Persp, grid: true, numbers: true, person: true, ground: 0x131313, ink: 0x6c6e74, font: "Segoe UI".into() }
     }
 }
 
@@ -74,6 +101,9 @@ pub enum Cmd {
     /// `keep` leaves the camera alone (the same file was saved again).
     Open { seq: u64, path: PathBuf, keep: bool },
     Opts(Opts),
+    /// Pictures for `Info::textures`, those that were found. The model must have been shown already. What is not named
+    /// any more is thrown away.
+    Textures { seq: u64, files: Vec<Option<PathBuf>> },
     /// Fits the content into the window. The window of a model keeps the side it is seen from.
     Fit,
     /// One image pixel per screen pixel.
@@ -97,7 +127,19 @@ pub struct Info {
     pub uv_sets: u32,
     pub size: Option<[f32; 3]>,
     pub meters: bool,
+    /// Pictures that the materials name.
+    pub textures: Vec<Texture>,
 }
+
+/// A picture as a model names it: from the folder of the model, and on the computer where it was made.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Texture {
+    pub rel: String,
+    pub abs: String,
+}
+
+/// Size of the small picture of a panorama.
+pub const STRIP: (u32, u32) = (512, 256);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Event {
@@ -110,6 +152,13 @@ pub enum Event {
     Zoom(f32),
     /// The wheel changed how fast one flies, in metres per second.
     Speed(f32),
+    /// One of the pictures of the model with this number is there, or cannot be read.
+    Texture { seq: u64, n: usize, error: Option<String> },
+    /// The light was turned with the mouse, and stands at so many degrees.
+    Turned(f32),
+    /// The panorama is in use. `strip` has `STRIP` pixels of three bytes each, written with two digits for each byte.
+    Panorama { image: PathBuf, strip: String },
+    NoPanorama { image: PathBuf, error: String },
     #[serde(skip)]
     Exited,
 }

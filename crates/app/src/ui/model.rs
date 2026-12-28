@@ -1,9 +1,11 @@
 //! The window of a model: a frame of our own around what the `clio-viewer` process draws. Each window has a process of
 //! its own, which ends with it. Nothing can be drawn on top of the picture, so everything else sits around it.
+use super::light::{LightEvent, LightPanel, column_head, column_width, unread};
 use super::frame::{button, icon_button, text, window_button};
 use super::quick::dimensions;
 use super::*;
-use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Stage, View};
+use crate::pictures::{self, Found};
+use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Paint, Stage, View};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -15,6 +17,8 @@ const QUIET: Duration = Duration::from_millis(500);
 const PATIENCE: Duration = Duration::from_millis(150);
 const SIZE: (f32, f32) = (1200.0, 800.0);
 const HELP_W: f32 = 272.0;
+/// Longer names have room on the buttons of windows at least this wide.
+const LONG_FROM: f32 = 1100.0;
 
 /// What a window is told about a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +36,15 @@ enum Load {
     Failed(String),
     /// Looking at it would download it: that is for the user to say.
     Online,
+}
+
+/// A picture that the materials name.
+struct Skin {
+    name: String,
+    found: Found,
+    /// The viewer has said how it went, and why it cannot be read.
+    done: bool,
+    error: Option<String>,
 }
 
 pub(super) struct ModelWindow {
@@ -52,6 +65,15 @@ pub(super) struct ModelWindow {
     pub stage: Stage,
     sent: Option<Stage>,
     help: bool,
+    pub light: Entity<LightPanel>,
+    light_open: bool,
+    /// Only while the materials are shown.
+    skins: Vec<Skin>,
+    /// Files of the project with these names, and their keys.
+    near: Vec<Vec<(String, u64)>>,
+    skins_open: bool,
+    /// The last search for pictures.
+    search: u64,
     viewer: Option<Client>,
     _events: Option<Task<()>>,
     child: isize,
@@ -94,13 +116,19 @@ impl Main {
         }
         let (main, home) = (cx.entity().downgrade(), self.home);
         self.coming = Some((item.clone(), list.clone()));
+        let paint = match self.layout.paint.as_deref() {
+            Some("materials") => Paint::Materials,
+            Some("slots") => Paint::Slots,
+            _ => Paint::Clay,
+        };
+        let start = self.open.as_ref().map(|o| (paint, o.project.root.clone(), o.project.shared.viewer_light.clone().unwrap_or_default())).unwrap_or_default();
         let options = WindowOptions {
             window_bounds: Some(crate::place(self.layout.model, SIZE, cx)),
             window_min_size: Some(size(px(720.0), px(420.0))),
             titlebar: Some(TitlebarOptions { title: Some("Cliotheca".into()), appears_transparent: true, ..Default::default() }),
             ..Default::default()
         };
-        let opening = cx.open_window(options, move |window, cx| cx.new(|cx| ModelWindow::new(main, home, item, list, window, cx)));
+        let opening = cx.open_window(options, move |window, cx| cx.new(|cx| ModelWindow::new(main, home, item, list, start, window, cx)));
         cx.spawn(async move |this, cx| {
             let r = opening.await;
             let new = r.as_ref().ok().copied();
@@ -133,10 +161,27 @@ impl Main {
     /// Follows changes on disk.
     pub(super) fn sync_models(&mut self, cx: &mut Context<Self>) {
         for h in self.models.clone() {
-            let Ok(rel) = h.read_with(cx, |w, _| w.item.rel.clone()) else { continue };
-            let now = self.model_item(&rel);
-            let _ = h.update(cx, |w, window, cx| w.follow(now, window, cx));
+            let Ok((rel, names)) = h.read_with(cx, |w, _| (w.item.rel.clone(), w.names())) else { continue };
+            let (now, near) = (self.model_item(&rel), self.same_names(&names));
+            let _ = h.update(cx, |w, window, cx| w.follow(now, near, window, cx));
         }
+    }
+
+    /// Files of the project with each of these names, and their keys.
+    fn same_names(&self, names: &[String]) -> Vec<Vec<(String, u64)>> {
+        let mut v = vec![vec![]; names.len()];
+        if names.is_empty() {
+            return v;
+        }
+        for e in self.entries.values().filter(|e| e.kind != Kind::Dir) {
+            let n = e.name();
+            // Nearly all differ in length already, unless that changes with the case.
+            if !n.is_ascii() || names.iter().any(|x| x.len() == n.len()) {
+                let n = n.to_lowercase();
+                (0..names.len()).filter(|&i| names[i] == n).for_each(|i| v[i].push((e.rel.clone(), e.key)));
+            }
+        }
+        v
     }
 
     pub(super) fn redraw_models(&self, cx: &mut Context<Self>) {
@@ -167,7 +212,7 @@ impl Main {
 }
 
 impl ModelWindow {
-    fn new(main: WeakEntity<Main>, home: AnyWindowHandle, item: Item, list: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(main: WeakEntity<Main>, home: AnyWindowHandle, item: Item, list: Vec<String>, (paint, root, saved): (Paint, PathBuf, clio_catalog::ModelLight), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
             _ => 0,
@@ -184,8 +229,22 @@ impl ModelWindow {
             cx.defer(move |cx| drop(main.update(cx, |m, _| m.layout.model = Some(b))));
         })
         .detach();
+        let light = cx.new(|cx| LightPanel::new(main.clone(), root, saved, true, cx));
+        cx.subscribe(&light, |m, p, e, cx| {
+            match e {
+                LightEvent::Changed => {
+                    m.stage.light = p.read(cx).light();
+                    m.tell_stage();
+                }
+                LightEvent::Close => m.light_open = false,
+            }
+            cx.notify();
+        })
+        .detach();
+        let stage = Stage { paint, light: light.read(cx).light(), ..Default::default() };
         let mut w = Self {
-            main, home, focus, hwnd, item: item.clone(), list, load: Load::Waiting, info: None, again: false, note: None, stage: Stage::default(), sent: None, help: false,
+            light, light_open: false, skins: vec![], near: vec![], skins_open: false, search: 0,
+            main, home, focus, hwnd, item: item.clone(), list, load: Load::Waiting, info: None, again: false, note: None, stage, sent: None, help: false,
             viewer: None, _events: None, child: 0, placed: Default::default(), seq: 0, since: std::time::Instant::now(), asked: std::time::Instant::now(),
         };
         w.show(item, false, window, cx);
@@ -220,7 +279,7 @@ impl ModelWindow {
         self._events = Some(cx.spawn(async move |this, cx| {
             while let Some(e) = rx.next().await {
                 let r = this.update(cx, |m, cx| {
-                    m.event(e);
+                    m.hear(e, cx);
                     cx.notify();
                 });
                 if r.is_err() {
@@ -255,6 +314,8 @@ impl ModelWindow {
         self.item = item;
         if !self.again {
             (self.load, self.info) = (Load::Waiting, None);
+            (self.skins, self.near) = (vec![], vec![]);
+            self.search += 1;
         }
         if online {
             self.load = Load::Online;
@@ -275,6 +336,43 @@ impl ModelWindow {
             .detach();
         }
         cx.notify();
+    }
+
+    fn hear(&mut self, e: ViewerEvent, cx: &mut Context<Self>) {
+        match e {
+            ViewerEvent::Texture { seq, n, error } => {
+                if let Some(e) = &error {
+                    log(|| format!("texture {n} failed: {e}"));
+                }
+                let error = error.map(|e| unread(&e));
+                if let Some(s) = self.skins.get_mut(n).filter(|_| seq == self.seq) {
+                    (s.done, s.error) = (true, error);
+                    if self.skins.iter().all(|s| s.done || !matches!(s.found, Found::Here(_) | Found::Outside(_))) {
+                        log(|| format!("textures of {} in {} ms", self.item.rel, self.since.elapsed().as_millis()));
+                    }
+                }
+            }
+            ViewerEvent::Turned(deg) => {
+                // The viewer knows already.
+                self.stage.light.turn = deg;
+                if let Some(s) = &mut self.sent {
+                    s.light.turn = deg;
+                }
+                self.light.update(cx, |p, cx| p.turned(deg, cx));
+            }
+            ViewerEvent::Panorama { image, strip } => {
+                log(|| format!("panorama {}", image.display()));
+                self.light.update(cx, |p, cx| p.seen(image, &strip, cx));
+            }
+            ViewerEvent::NoPanorama { image, error } => self.light.update(cx, |p, cx| p.unseen(&image, error, cx)),
+            e => {
+                let new = matches!(e, ViewerEvent::Loaded { .. });
+                self.event(e);
+                if new {
+                    self.find_skins(cx);
+                }
+            }
+        }
     }
 
     fn event(&mut self, e: ViewerEvent) {
@@ -309,16 +407,84 @@ impl ModelWindow {
         }
     }
 
-    pub(super) fn follow(&mut self, now: Option<Item>, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow(&mut self, now: Option<Item>, near: Vec<Vec<(String, u64)>>, window: &mut Window, cx: &mut Context<Self>) {
         match now {
             Some(i) if i.key != self.item.key => self.show(i, true, window, cx),
             Some(i) if i.online != self.item.online && self.load == Load::Online => self.show(i, false, window, cx),
+            Some(_) if near != self.near => self.find_skins_in(near, cx),
             Some(_) => {}
             None => {
                 self.note = Some("このファイルは、元の場所に見つかりません".into());
                 cx.notify();
             }
         }
+    }
+
+    /// Names of the pictures that the materials are shown with.
+    fn names(&self) -> Vec<String> {
+        let shown = self.stage.paint == Paint::Materials && self.load == Load::Done;
+        self.info.iter().filter(|_| shown).flat_map(|i| &i.textures).map(|t| pictures::last(t).to_lowercase()).collect()
+    }
+
+    fn find_skins(&mut self, cx: &mut Context<Self>) {
+        let names = self.names();
+        let near = self.main.read_with(cx, |m, _| m.same_names(&names)).unwrap_or_default();
+        self.find_skins_in(near, cx);
+    }
+
+    /// Looks for the pictures of the materials, if they are to be seen, and has the viewer read them.
+    fn find_skins_in(&mut self, near: Vec<Vec<(String, u64)>>, cx: &mut Context<Self>) {
+        self.search += 1;
+        let Some(i) = self.info.as_ref().filter(|i| self.stage.paint == Paint::Materials && self.load == Load::Done && !i.textures.is_empty()) else {
+            (self.skins, self.near) = (vec![], vec![]);
+            return cx.notify();
+        };
+        let (search, seq, names) = (self.search, self.seq, i.textures.clone());
+        self.near = near.clone();
+        let root = self.light.read(cx).root().to_path_buf();
+        let (path, rel) = (self.item.path.clone(), self.item.rel.clone());
+        let job = cx.background_executor().spawn(async move {
+            let dir = rel.rsplit_once('/').map_or("", |r| r.0);
+            names.iter().zip(near).map(|(t, near)| {
+                let near: Vec<String> = near.into_iter().map(|n| n.0).collect();
+                Skin { name: pictures::last(t).into(), found: pictures::find(&root, &path, dir, t, &near), done: false, error: None }
+            }).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let skins = job.await;
+            let _ = this.update(cx, |m, cx| if (m.search, m.seq) == (search, seq) {
+                m.send(&Cmd::Textures { seq, files: skins.iter().map(|s| match &s.found {
+                    Found::Here(p) | Found::Outside(p) => Some(p.clone()),
+                    _ => None,
+                }).collect() });
+                m.skins = skins;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn paint(&mut self, p: Paint, cx: &mut Context<Self>) {
+        let p = if self.stage.paint == p { Paint::Clay } else { p };
+        self.change(|s| s.paint = p, cx);
+        self.find_skins(cx);
+        let _ = self.main.update(cx, |m, _| m.layout.paint = match p {
+            Paint::Clay => None,
+            Paint::Materials => Some("materials".into()),
+            Paint::Slots => Some("slots".into()),
+        });
+    }
+
+    /// What is wrong with pictures, with their names.
+    fn troubles(&self) -> Vec<(&'static str, Vec<String>)> {
+        let of = |f: &dyn Fn(&Skin) -> Option<String>| self.skins.iter().filter_map(f).collect::<Vec<_>>();
+        let all = vec![
+            ("見つからないテクスチャ", of(&|s| (s.found == Found::Missing).then(|| s.name.clone()))),
+            ("読めないテクスチャ", of(&|s| s.error.as_ref().map(|e| format!("{}（{e}）", s.name)))),
+            ("オンラインのみ", of(&|s| matches!(s.found, Found::Online(_)).then(|| s.name.clone()))),
+            ("プロジェクト外", of(&|s| if let Found::Outside(p) = &s.found { Some(p.display().to_string()) } else { None })),
+        ];
+        all.into_iter().filter(|t| !t.1.is_empty()).collect()
     }
 
     fn change(&mut self, f: impl FnOnce(&mut Stage), cx: &mut Context<Self>) {
@@ -393,7 +559,7 @@ impl ModelWindow {
             .child(window_button("close", WindowControlArea::Close, t.close))
     }
 
-    fn tools(&self, cx: &mut Context<Self>) -> Div {
+    fn tools(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let (t, st) = (th(), &self.stage);
         let on = |b: Stateful<Div>, active: bool| b.when(active, |b| b.bg(rgb(t.selected)).border_color(rgb(t.accent)));
         // These say nothing about UVs laid out flat.
@@ -403,6 +569,10 @@ impl ModelWindow {
         for (n, (look, label)) in [(Look::Lit, "Lit"), (Look::Wire, "Wire"), (Look::Uv, "UV")].into_iter().enumerate() {
             looks = looks.child(on(button(("look", n), label), st.look == look).on_click(cx.listener(move |m, _, _, cx| m.change(|s| s.look = look, cx))));
         }
+        let long = f32::from(window.viewport_size().width) / t.scale >= LONG_FROM;
+        let paints = row()
+            .child(on(button("materials", "マテリアル").debug_selector(|| "materials".into()), st.paint == Paint::Materials).on_click(cx.listener(|m, _, _, cx| m.paint(Paint::Materials, cx))))
+            .child(on(button("slots", if long { "マテリアルごとに色分け" } else { "色分け" }).debug_selector(|| "slots".into()), st.paint == Paint::Slots).on_click(cx.listener(|m, _, _, cx| m.paint(Paint::Slots, cx))));
         let mut views = row();
         for (n, (view, label)) in [(View::Persp, "パース"), (View::Top, "上"), (View::Front, "前"), (View::Side, "横")].into_iter().enumerate() {
             views = views.child(on(button(("view", n), label), st.view == view).on_click(cx.listener(move |m, _, _, cx| m.change(|s| s.view = view, cx))));
@@ -420,6 +590,7 @@ impl ModelWindow {
         // A second row where one is too narrow for it all.
         div().flex_none().min_h(s(36.0)).flex().flex_wrap().items_center().gap_x(s(14.0)).gap_y(s(4.0)).px(s(8.0)).py(s(4.0)).bg(t.sheer(t.side, 0.0)).border_b_1().border_color(rgb(t.edge))
             .child(looks)
+            .child(paints.when(!solid, |d| d.opacity(0.4)))
             .child(views.when(!solid, |d| d.opacity(0.4)))
             .child(shown.when(!solid, |d| d.opacity(0.4)))
             .child(button("focus", "フォーカス（F）").on_click(cx.listener(|m, _, _, _| m.send(&Cmd::Fit))))
@@ -427,10 +598,14 @@ impl ModelWindow {
             .children(place.map(|p| div().flex_none().pr(s(4.0)).text_size(s(t.size_small)).quiet(t.dim).child(p)))
             .child(arrow("before", "back", -1, cx))
             .child(arrow("after", "forward", 1, cx))
+            .child(on(button("light", "環境光").debug_selector(|| "light".into()), self.light_open && !self.help).on_click(cx.listener(|m, _, _, cx| {
+                (m.light_open, m.help) = (!m.light_open || m.help, false);
+                cx.notify();
+            })))
             .child(on(button("help", "？"), self.help).on_click(cx.listener(|m, _, _, cx| m.toggle_help(cx)))))
     }
 
-    fn facts(&self) -> Div {
+    fn facts(&self, cx: &mut Context<Self>) -> Div {
         let t = th();
         let mut v: Vec<(&str, String)> = vec![];
         if let Some(i) = &self.info {
@@ -442,10 +617,19 @@ impl ModelWindow {
             ];
         }
         let note = if self.again { Some("読み直しています…".to_string()) } else if self.stage.look == Look::Uv && self.info.as_ref().is_some_and(|i| i.uv_sets == 0) { Some("このモデルには UV がありません".into()) } else { self.note.clone() };
+        let here: Vec<bool> = self.skins.iter().filter(|s| matches!(s.found, Found::Here(_) | Found::Outside(_))).map(|s| s.done).collect();
+        let reading = here.contains(&false).then(|| format!("テクスチャを読み込み中 {} / {}", here.iter().filter(|d| **d).count(), here.len()));
         let part = |(k, v): (&'static str, String)| div().flex_none().flex().gap(s(6.0)).child(div().quiet(t.faint).child(k)).child(div().text_color(rgb(t.item)).child(v));
         // A second row where one is too narrow for it all.
         div().flex_none().min_h(s(26.0)).flex().flex_wrap().items_center().gap_x(s(16.0)).gap_y(s(1.0)).px(s(12.0)).py(s(4.0)).bg(t.sheer(t.window, 0.0)).border_t_1().border_color(rgb(t.edge)).text_size(s(t.size_small))
             .children(v.into_iter().map(part))
+            .children(self.troubles().into_iter().enumerate().map(|(n, (what, v))| {
+                div().id(("trouble", n)).flex_none().cursor_pointer().text_color(rgb(t.warn)).hover(|d| d.text_color(rgb(t.item))).child(format!("{what} {}", v.len())).on_click(cx.listener(|m, _, _, cx| {
+                    (m.skins_open, m.help) = (!m.skins_open || m.help, false);
+                    cx.notify();
+                }))
+            }))
+            .children(reading.map(|n| div().flex_none().quiet(t.faint).child(n)))
             .children(note.map(|n| div().flex_none().text_color(rgb(t.warn)).child(n)))
     }
 
@@ -458,12 +642,35 @@ impl ModelWindow {
         };
         div().w(s(HELP_W)).flex_none().h_full().border_l_1().border_color(rgb(t.edge)).bg(t.sheer(t.side, 0.0)).child(
             div().id("model-help").size_full().overflow_y_scroll().flex().flex_col().gap(s(12.0)).p(s(12.0)).text_size(s(t.size_small))
-                .child(part("視点", &[("左ドラッグ", "回転"), ("Alt＋左ドラッグ", "パン"), ("中ドラッグ", "パン"), ("ホイール", "カーソルの方へズーム"), ("Alt＋右ドラッグ", "ズーム"), ("F", "モデルにフォーカス")]))
+                .child(part("視点", &[("左ドラッグ", "回転"), ("Alt＋左ドラッグ", "パン"), ("中ドラッグ", "パン"), ("ホイール", "カーソルの方へズーム"), ("Alt＋右ドラッグ", "ズーム"), ("Shift＋右ドラッグ", "環境光を回す"), ("F", "モデルにフォーカス")]))
                 .child(part("飛んで見る", &[("右ドラッグ", "見回す"), ("右を押しながら\nW A S D", "前・左・後ろ・右へ"), ("Q E", "下・上へ"), ("ホイール", "速さを変える")]))
                 .child(part("表示", &[("1  2  3", "Lit・Wire・UV"), ("4  5  6  7", "パース・上・前・横"), ("G", "グリッド"), ("N", "グリッドの数値"), ("H", "人型（180 cm）")]))
                 .child(part("ファイル", &[("← →", "前後のモデル"), ("Esc", "閉じる")]))
                 .child(div().quiet(t.faint).child("上・前・横では回転できないので、左と右のドラッグもパンになります。数値の単位は m です。")),
         )
+    }
+
+    /// Beside the picture: one thing below the other.
+    fn column(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        if self.help {
+            return Some(self.help_panel());
+        }
+        let t = th();
+        let troubles = self.troubles();
+        let names = (self.skins_open && !troubles.is_empty()).then(|| {
+            div().flex_none().p(s(10.0)).flex().flex_col().gap(s(8.0)).text_size(s(t.size_small)).when(self.light_open, |d| d.border_t_1().border_color(rgb(t.edge)))
+                .child(column_head("テクスチャ", "names-close", cx.listener(|m, _, _, cx| {
+                    m.skins_open = false;
+                    cx.notify();
+                })))
+                .children(troubles.into_iter().map(|(what, v)| div().flex().flex_col().gap(s(2.0)).child(div().text_color(rgb(t.warn)).child(format!("{what} {}", v.len()))).children(v.into_iter().map(|n| div().text_color(rgb(t.item)).child(n)))))
+        });
+        if !self.light_open && names.is_none() {
+            return None;
+        }
+        Some(div().w(s(column_width(window))).flex_none().h_full().border_l_1().border_color(rgb(t.edge)).bg(t.sheer(t.side, 0.0)).child(
+            div().id("model-column").size_full().overflow_y_scroll().flex().flex_col().children(self.light_open.then(|| self.light.clone())).children(names),
+        ))
     }
 
     fn message(&self, cx: &mut Context<Self>) -> Option<Div> {
@@ -511,9 +718,9 @@ impl Render for ModelWindow {
             }))
             .on_key_down(cx.listener(|m, e, w, cx| m.key(e, w, cx)))
             .child(self.title(window))
-            .child(self.tools(cx))
-            .child(div().flex_1().min_h_0().flex().child(view).children(self.help.then(|| self.help_panel())))
-            .child(self.facts())
+            .child(self.tools(window, cx))
+            .child(div().flex_1().min_h_0().flex().child(view).children(self.column(window, cx)))
+            .child(self.facts(cx))
     }
 }
 
@@ -521,6 +728,28 @@ impl Render for ModelWindow {
 impl ModelWindow {
     pub fn loaded(&mut self, info: Info) {
         self.event(ViewerEvent::Loaded { seq: self.seq, info });
+    }
+
+    pub fn hears(&mut self, e: impl FnOnce(u64) -> ViewerEvent, cx: &mut Context<Self>) {
+        self.hear(e(self.seq), cx);
+    }
+
+    /// The files that the viewer was told to read.
+    pub fn files(&self) -> Vec<Option<PathBuf>> {
+        self.skins.iter().map(|s| match &s.found {
+            Found::Here(p) | Found::Outside(p) => Some(p.clone()),
+            _ => None,
+        }).collect()
+    }
+
+    /// The click that opened it is long over.
+    pub fn awake(&mut self) {
+        self.asked -= QUIET;
+    }
+
+    /// What is said about pictures.
+    pub fn lacks(&self) -> Vec<(&'static str, Vec<String>)> {
+        self.troubles()
     }
 
     pub fn failed(&mut self, error: &str) {

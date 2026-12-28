@@ -7,6 +7,8 @@ struct Look {
     ink: vec4<f32>,
     // Wire on, first corner sets, unused.
     wire: vec4<f32>,
+    // Where the plain light stands beside the eye; w: how bright.
+    light: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> look: Look;
 
@@ -25,7 +27,8 @@ fn unpack(v: u32) -> vec3<f32> {
     return n;
 }
 fn corner(i: u32) -> vec3<f32> { return vec3(f32(i % 3u == 0u), f32(i % 3u == 1u), f32(i % 3u == 2u)); }
-@vertex fn mesh_vs(c: Corner, m: Place, @builtin(vertex_index) i: u32) -> V {
+@vertex fn mesh_vs(c: Corner, m: Place, @builtin(vertex_index) i: u32) -> V { return turned(c, m, i); }
+fn turned(c: Corner, m: Place, i: u32) -> V {
     var o: V;
     let p = vec4(c.pos, 1.0);
     o.p = vec3(dot(m.x, p), dot(m.y, p), dot(m.z, p)) - look.origin.xyz;
@@ -51,13 +54,17 @@ fn edge(bary: vec3<f32>, edges: u32, from_px: f32, to_px: f32, room_px: f32, lea
     let l = (1.0 - smoothstep(vec3(from_px), vec3(to_px), bary / per_px)) * real * mix(vec3(least), vec3(1.0), room);
     return max(l.x, max(l.y, l.z));
 }
+/// The light when there is no panorama.
+fn plain(n: vec3<f32>, v: vec3<f32>) -> f32 {
+    let key = max(dot(n, normalize(v + look.light.xyz)), 0.0);
+    let sky = 0.5 + 0.5 * n.y;
+    return (0.12 + 0.18 * sky + 0.75 * key) * look.light.w;
+}
 @fragment fn mesh_fs(i: V) -> @location(0) vec4<f32> {
     let v = select(normalize(-i.p), look.back.xyz, look.back.w > 0.5);
     var n = normalize(i.n);
     if (dot(n, v) < 0.0) { n = -n; }
-    let key = max(dot(n, normalize(v + vec3(0.4, 0.7, 0.0))), 0.0);
-    let sky = 0.5 + 0.5 * n.y;
-    var c = encode(i.tint.rgb * (0.12 + 0.18 * sky + 0.75 * key));
+    var c = encode(i.tint.rgb * plain(n, v));
     c = mix(c, vec3(0.05, 0.09, 0.13), look.wire.x * i.tint.w * 0.85 * edge(i.bary, i.edges, 0.4, 1.4, 9.0, 0.15));
     return vec4(c, 1.0);
 }

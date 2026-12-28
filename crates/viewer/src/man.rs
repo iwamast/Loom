@@ -4,7 +4,6 @@
 //! `CLIO_PERSON=<model.fbx> cargo test -p clio-viewer make_person -- --ignored --nocapture`
 //! It is scaled to the height below, stands on the ground and looks towards +Z. The model itself is not needed later.
 use clio_media::model::Corner;
-use glam::Vec3;
 use std::sync::LazyLock;
 
 pub const HEIGHT: f32 = 1.8;
@@ -30,6 +29,7 @@ pub fn build() -> Vec<Corner> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec3;
 
     fn bounds(v: impl Iterator<Item = Vec3>) -> (Vec3, Vec3) {
         v.fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p), b.max(p)))

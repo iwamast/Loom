@@ -3,12 +3,14 @@ use crate::camera::Flat;
 use crate::gpu::{self, DEPTH, Gpu, SAMPLES, Targets};
 use crate::grid;
 use crate::man;
-use crate::orbit::{Orbit, Sight};
+use crate::orbit::{FOV, Orbit, Sight};
+use crate::skin::{Dress, EnvU, Extra, Panorama};
 use anyhow::{Result, bail};
-use clio_media::model::{Corner, Model};
-use clio_viewer::{Look, Stage, View};
+use clio_media::model::{Corner, Material, Model};
+use clio_viewer::{Look, Paint, Stage, View};
 use glam::{Mat4, Vec2, Vec3};
 use std::ops::Range;
+use std::sync::OnceLock;
 use wgpu::util::DeviceExt;
 
 const CLAY: [f32; 3] = [0.62, 0.60, 0.57];
@@ -29,6 +31,8 @@ pub struct Pipes {
     /// With mip levels, and blurred less where text lies flat.
     smooth: wgpu::Sampler,
     person: (wgpu::Buffer, u32),
+    /// Made when it is needed.
+    extra: OnceLock<Extra>,
 }
 
 /// The letters in the font of the app.
@@ -47,11 +51,18 @@ pub struct GpuModel {
     places: wgpu::Buffer,
     /// Corners and places of each mesh.
     draws: Vec<(Range<u32>, Range<u32>)>,
+    /// The same for each material, which comes first.
+    by_material: Vec<(Option<u32>, Range<u32>, Range<u32>)>,
+    pub materials: Vec<Material>,
     pub min: Vec3,
     pub max: Vec3,
 }
 
 impl GpuModel {
+    pub fn has_uvs(&self) -> bool {
+        self.uvs.is_some()
+    }
+
     pub fn center(&self) -> Vec3 {
         (self.min + self.max) * 0.5
     }
@@ -82,6 +93,7 @@ struct LookU {
     back: [f32; 4],
     ink: [f32; 4],
     wire: [f32; 4],
+    light: [f32; 4],
 }
 
 #[repr(C)]
@@ -176,6 +188,7 @@ impl Pipes {
                 anisotropy_clamp: 8,
                 ..Default::default()
             }),
+            extra: OnceLock::new(),
             person: (d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&v), usage: wgpu::BufferUsages::VERTEX }), v.len() as u32),
         }
     }
@@ -189,17 +202,29 @@ pub fn upload(g: &Gpu, m: &Model) -> Result<GpuModel> {
     let scope = g.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let corners = g.vertices(bytemuck::cast_slice(&m.corners));
     let uvs = (!m.uvs.is_empty()).then(|| g.vertices(bytemuck::cast_slice(&m.uvs)));
-    let (mut all, mut draws) = (vec![], vec![]);
+    let (mut all, mut draws, mut by_material) = (vec![], vec![], vec![]);
     for (i, mesh) in m.meshes.iter().enumerate().filter(|(_, m)| m.count > 0) {
         let first = all.len() as u32;
-        all.extend(m.parts.iter().filter(|p| p.mesh as usize == i).map(|p| place(p.world, CLAY, true)));
+        let parts = || m.parts.iter().filter(|p| p.mesh as usize == i);
+        all.extend(parts().map(|p| place(p.world, CLAY, true)));
         draws.push((mesh.first..mesh.first + mesh.count, first..all.len() as u32));
+        for g in &mesh.groups {
+            let mut at = first;
+            // Neighbours with the same material are drawn together.
+            let ids: Vec<_> = parts().map(|p| p.materials.get(g.slot as usize).copied()).collect();
+            for same in ids.chunk_by(|a, b| a == b) {
+                let to = at + same.len() as u32;
+                by_material.push((same[0], mesh.first + g.first..mesh.first + g.first + g.count, at..to));
+                at = to;
+            }
+        }
     }
+    by_material.sort_by_key(|d: &(Option<u32>, _, _)| d.0);
     let places = g.vertices(bytemuck::cast_slice(&all));
     if let Some(e) = pollster::block_on(scope.pop()) {
         bail!("GPU のメモリが足りません: {e}");
     }
-    Ok(GpuModel { corners, uvs, places, draws, min: m.min, max: m.max })
+    Ok(GpuModel { corners, uvs, places, draws, by_material, materials: m.materials.clone(), min: m.min, max: m.max })
 }
 
 impl Letters {
@@ -274,6 +299,10 @@ pub struct Scene<'a> {
     pub cam: Orbit,
     pub uv: Flat,
     pub stage: &'a Stage,
+    /// If the paint needs it.
+    pub dress: Option<&'a Dress>,
+    /// If it is there already.
+    pub sky: Option<&'a Panorama>,
 }
 
 fn look_u(s: &Sight, cam: &Orbit, st: &Stage) -> LookU {
@@ -284,7 +313,15 @@ fn look_u(s: &Sight, cam: &Orbit, st: &Stage) -> LookU {
         back: cam.axes()[2].extend(cam.flat() as u32 as f32).into(),
         ink: [ink[0], ink[1], ink[2], 1.0],
         wire: [(st.look == Look::Wire) as u32 as f32, 0.0, 0.0, 0.0],
+        light: plain_light(st),
     }
+}
+
+/// What belongs to a panorama does not count for the plain light, which then only helps to see edges or colours.
+fn plain_light(st: &Stage) -> [f32; 4] {
+    let l = &st.light;
+    let (turn, ev) = if l.image.is_none() { (l.turn.to_radians(), l.ev) } else { (0.0, 0.0) };
+    [0.4 * turn.cos(), 0.7, 0.4 * turn.sin(), ev.exp2()]
 }
 
 /// The middle of what is drawn of the grid, how far it goes, and how far a flat view puts it back.
@@ -335,6 +372,10 @@ fn letters(f: &Letters, labels: &[grid::Label], h: f32, push: Vec3) -> Vec<Lette
 }
 
 impl Pipes {
+    pub fn extra(&self, g: &Gpu) -> &Extra {
+        self.extra.get_or_init(|| Extra::new(g))
+    }
+
     fn model(&self, pass: &mut wgpu::RenderPass, m: &GpuModel) {
         pass.set_vertex_buffer(0, m.corners.slice(..));
         pass.set_vertex_buffer(1, m.places.slice(..));
@@ -360,6 +401,17 @@ impl Pipes {
         let whole = |binding, b| wgpu::BindGroupEntry { binding, resource: wgpu::Buffer::as_entire_binding(b) };
         let mesh = bind(&self.mesh, &[whole(0, &look)]);
         let (gu, push) = grid_u(&s.cam, size, m.radius(), reach);
+        // A panorama lights where that helps to see the shape: not between lines, or colours that are only signs.
+        let lit = s.sky.is_some() && s.stage.look == Look::Lit && s.stage.paint != Paint::Slots;
+        let rich = s.dress.filter(|_| lit || s.stage.paint != Paint::Clay);
+        let around = (rich.is_some() || s.sky.is_some()).then(|| {
+            let [r, u, b] = s.cam.axes();
+            let half = (FOV * 0.5).tan();
+            // Behind a flat view, too, it is seen as by an eye: one direction alone would be one colour.
+            let env = EnvU { right: (r * half * size.0 as f32 / size.1.max(1) as f32).extend(0.0).into(), up: (u * half).extend(0.0).into(), back: b.extend(0.0).into(), more: [s.stage.light.turn / 360.0, s.stage.light.ev.exp2(), lit as u32 as f32, 0.0] };
+            let x = self.extra(g);
+            (x, rich.map(|d| (d, x.around(g, &x.mat, Some(&look), &env, s.sky))), s.sky.filter(|_| s.stage.light.back).map(|p| x.around(g, &x.sky, None, &env, Some(p))))
+        });
         let grid_b = g.uniform(bytemuck::bytes_of(&gu));
         let grid = bind(&self.grid, &[whole(0, &look), whole(1, &grid_b)]);
         let numbers = if s.stage.grid && s.stage.numbers { grid::labels(&s.cam, &Sight { origin: sight.origin - push, ..sight }, size, |t| s.letters.width(t)) } else { vec![] };
@@ -373,9 +425,36 @@ impl Pipes {
         let numbers_b = (!numbers.is_empty()).then(|| g.buffer(bytemuck::cast_slice(&numbers), wgpu::BufferUsages::VERTEX));
         {
             let mut pass = gpu::begin(&mut enc, &t.msaa, Some(view), Some((&t.depth, 0.0)), bg);
-            pass.set_pipeline(&self.mesh);
-            pass.set_bind_group(0, &mesh, &[]);
-            self.model(&mut pass, m);
+            if let Some((x, _, Some(sky))) = &around {
+                pass.set_pipeline(&x.sky);
+                pass.set_bind_group(0, sky, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if let Some((x, Some((dress, env)), _)) = &around {
+                pass.set_pipeline(&x.mat);
+                pass.set_bind_group(0, env, &[]);
+                // Without UVs there are no pictures either, and it does not matter what is read there.
+                pass.set_vertex_buffer(2, m.uvs.as_ref().unwrap_or(&m.corners).slice(..));
+                if s.stage.paint == Paint::Clay {
+                    pass.set_bind_group(1, dress.of(None), &[]);
+                    self.model(&mut pass, m);
+                } else {
+                    pass.set_vertex_buffer(0, m.corners.slice(..));
+                    pass.set_vertex_buffer(1, m.places.slice(..));
+                    for same in m.by_material.chunk_by(|a, b| a.0 == b.0) {
+                        pass.set_bind_group(1, dress.of(same[0].0), &[]);
+                        for d in same {
+                            pass.draw(d.1.clone(), d.2.clone());
+                        }
+                    }
+                }
+                pass.set_bind_group(1, dress.of(None), &[]);
+                pass.set_vertex_buffer(2, self.person.0.slice(..));
+            } else {
+                pass.set_pipeline(&self.mesh);
+                pass.set_bind_group(0, &mesh, &[]);
+                self.model(&mut pass, m);
+            }
             if let Some(p) = &person {
                 pass.set_vertex_buffer(0, self.person.0.slice(..));
                 pass.set_vertex_buffer(1, p.slice(..));
@@ -455,7 +534,7 @@ mod tests {
         let m = upload(&g, &cube(d.path(), Vec3::new(0.0, 0.5, 0.0), 0.5)).unwrap();
         let shot = |cam: Orbit, stage: &Stage| {
             let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage });
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage, dress: None, sky: None });
             read(&g, &t)
         };
         let bare = Stage { grid: false, person: false, ..Default::default() };
@@ -469,7 +548,7 @@ mod tests {
             assert!(changed(&Stage { person: false, ..Default::default() }) > changed(&Stage { person: false, numbers: false, ..Default::default() }) + 20, "{view:?}");
             assert!(changed(&Stage { grid: false, ..Default::default() }) > 500, "{view:?}");
             // The middle is on the cube; a corner of the picture is not.
-            let scene = |cam| Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &bare };
+            let scene = |cam| Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &bare, dress: None, sky: None };
             let p = pipes.pick(&g, SIZE, &scene(cam), Vec2::new(320.0, 200.0)).unwrap();
             let q = p - m.center();
             assert!((q.abs().max_element() - 0.5).abs() < 2e-3, "{view:?} {p}");
@@ -493,7 +572,7 @@ mod tests {
             cam.frame(m.center(), m.radius(), SIZE);
             let shot = |stage: &Stage| {
                 let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-                pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage });
+                pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage, dress: None, sky: None });
                 read(&g, &t)
             };
             let bare = Stage { grid: false, person: false, ..Default::default() };
@@ -515,7 +594,7 @@ mod tests {
         let shot = |view, dist| {
             let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
             let cam = Orbit { view, dist, yaw: 0.6, pitch: 0.35, ..Default::default() };
-            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Stage { person: false, ..Default::default() } });
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Stage { person: false, ..Default::default() }, dress: None, sky: None });
             read(&g, &t)
         };
         for view in [View::Persp, View::Top, View::Front, View::Side] {
@@ -524,6 +603,153 @@ mod tests {
                 let other = a.iter().zip(&b).filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 12)).count();
                 assert!(other < 20, "{view:?} {dist}: {other} pixels");
             }
+        }
+    }
+
+    /// Black, with a bright spot at a share of the width and height.
+    fn spot(to: &std::path::Path, u: f32, v: f32, c: [f32; 3]) {
+        let img = image::Rgb32FImage::from_fn(512, 256, |x, y| {
+            let (dx, dy) = (x as f32 / 512.0 - u, (y as f32 / 256.0 - v) * 0.5);
+            image::Rgb(if dx * dx + dy * dy < 0.0016 { c } else { [0.02; 3] })
+        });
+        let mut f = std::io::BufWriter::new(std::fs::File::create(to).unwrap());
+        image::codecs::hdr::HdrEncoder::new(&mut f).encode(img.pixels().copied().collect::<Vec<_>>().as_slice(), 512, 256).unwrap();
+    }
+
+    /// Where the light is: behind the model, on it, and in it, turned or not, all in the same direction.
+    #[test]
+    fn panorama_from_one_side() {
+        let g = Gpu::new().unwrap();
+        let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
+        let d = tempfile::tempdir().unwrap();
+        let m = upload(&g, &cube(d.path(), Vec3::ZERO, 0.5)).unwrap();
+        let f = d.path().join("s.hdr");
+        // To the right of what is behind the model from the front, that is at +X.
+        spot(&f, 0.75, 0.5, [60.0, 30.0, 0.0]);
+        let (sky, strip) = crate::skin::panorama(&g, &f).unwrap();
+        let px = |x: usize| strip[(128 * 512 + x) * 3];
+        assert!(px(384) > 200 && px(128) < 60 && px(256) < 60, "{} {} {}", px(384), px(128), px(256));
+        let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &[], Paint::Clay);
+        let shot = |yaw: f32, turn: f32, ev: f32, back: bool| {
+            let stage = Stage { grid: false, person: false, light: clio_viewer::Light { image: Some(f.clone()), turn, ev, back }, ..Default::default() };
+            let mut cam = Orbit { yaw, pitch: 0.0, ..Default::default() };
+            cam.frame(Vec3::ZERO, 1.2, SIZE);
+            let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky: Some(&sky) });
+            read(&g, &t)
+        };
+        let at = |p: &[[u8; 4]], x: usize, y: usize| p[y * 640 + x][0] as i32;
+        // Seen from +X the lit side is in the middle, and the far side of the sky is dark.
+        use std::f32::consts::FRAC_PI_2 as Q;
+        let (lit, dark) = (shot(Q, 0.0, 0.0, true), shot(-Q, 0.0, 0.0, true));
+        assert!(at(&lit, 320, 200) > at(&dark, 320, 200) + 60, "{} {}", at(&lit, 320, 200), at(&dark, 320, 200));
+        // From -X one looks at the spot, which the cube hides in the middle, but not once it is turned a little.
+        assert!((0..640).all(|x| at(&lit, x, 60) < 60));
+        let seen = |p: &[[u8; 4]]| { let v: Vec<usize> = (0..640).filter(|&x| at(p, x, 200) > 240).collect(); (v.first().copied(), v.last().copied()) };
+        let (l, r) = (seen(&shot(-Q, -25.0, 0.0, true)), seen(&shot(-Q, 25.0, 0.0, true)));
+        assert!(l.1.unwrap() < 320 && r.0.unwrap() > 320, "{l:?} {r:?}"); // more degrees: to the right
+        // A quarter turn to the right, from the right side: that is behind the eye that looks from the front.
+        let (a, b) = (shot(0.0, 90.0, 0.0, false), shot(Q, 0.0, 0.0, false));
+        assert!(at(&a, 320, 200).abs_diff(at(&b, 320, 200)) < 3 && at(&a, 320, 200) > at(&shot(0.0, 0.0, 0.0, false), 320, 200) + 60);
+        // Not seen behind it if not wanted, and brighter by stops.
+        assert_eq!(at(&a, 5, 5), 0x13);
+        assert!(at(&shot(0.0, 90.0, -2.0, false), 320, 200) + 40 < at(&a, 320, 200));
+        // Not a panorama, broken, and not there.
+        std::fs::write(d.path().join("b.hdr"), b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 9").unwrap();
+        image::RgbImage::new(64, 64).save(d.path().join("c.png")).unwrap_or(());
+        assert!(["b.hdr", "none.hdr"].iter().all(|n| crate::skin::panorama(&g, &d.path().join(n)).is_err()));
+    }
+
+    /// Two quads side by side: one with a picture whose left half can be seen through, one with a colour.
+    #[test]
+    fn materials_and_slots() {
+        let g = Gpu::new().unwrap();
+        let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m.obj");
+        std::fs::write(&p, "mtllib m.mtl\nv -1 0 0\nv 0 0 0\nv 0 1 0\nv -1 1 0\nv 1 0 0\nv 1 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl a\nf 1/1 2/2 3/3 4/4\nusemtl b\nf 2/1 5/2 6/3 3/4\n").unwrap();
+        std::fs::write(d.path().join("m.mtl"), "newmtl a\nmap_Kd a.png\nmap_d a.png\nnewmtl b\nKd 0 0 1\n").unwrap();
+        // Red above, green below.
+        let img = image::RgbaImage::from_fn(64, 64, |x, y| image::Rgba([if y < 32 { 255 } else { 0 }, if y < 32 { 0 } else { 255 }, 0, if x < 32 { 0 } else { 255 }]));
+        let mut f = std::io::BufWriter::new(std::fs::File::create(d.path().join("a.png")).unwrap());
+        image::ImageEncoder::write_image(image::codecs::png::PngEncoder::new(&mut f), &img, 64, 64, image::ExtendedColorType::Rgba8).unwrap();
+        drop(f);
+        let model = clio_media::model::load(&p).unwrap();
+        let m = upload(&g, &model).unwrap();
+        let skin = || vec![Some(std::sync::Arc::new(crate::skin::load(&g, &d.path().join("a.png")).unwrap()))];
+        let shot = |paint: Paint, skins: &[Option<std::sync::Arc<crate::skin::Skin>>]| {
+            let stage = Stage { grid: false, person: false, paint, view: View::Front, ..Default::default() };
+            let mut cam = Orbit { view: View::Front, ..Default::default() };
+            cam.frame(m.center(), m.radius(), SIZE);
+            let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), skins, paint);
+            let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky: None });
+            let p = read(&g, &t);
+            // Left and right half of the first quad above, its right half below, and the second.
+            [(180, 150), (290, 150), (290, 250), (420, 200)].map(|(x, y)| { let c = p[y * 640 + x]; [c[0], c[1], c[2]] })
+        };
+        let v = shot(Paint::Materials, &skin());
+        assert!(v[0] == [0x13; 3] && v[1][0] > 150 && v[1][1] < 10 && v[2][1] > 150 && v[2][0] < 10 && v[3][2] > 150 && v[3][0] < 10, "{v:?}");
+        // Until the picture is there, or if it never comes: grey, and nothing is cut.
+        let v = shot(Paint::Materials, &[None]);
+        assert!(v[0] == v[1] && v[0][0].abs_diff(v[0][2]) < 16 && v[0][0] > 100 && v[3][2] > 150, "{v:?}");
+        let v = shot(Paint::Slots, &[]);
+        assert!(v[0] == v[1] && v[1] == v[2] && (0..3).any(|i| v[2][i].abs_diff(v[3][i]) > 60), "{v:?}");
+        assert_eq!(v, shot(Paint::Slots, &skin()));
+        // Without a paint it is what it always was.
+        let c = shot(Paint::Clay, &skin());
+        assert!(c[0] == c[3] && c[0][0] > 100);
+    }
+
+    /// `CLIO_SKINS`: a model, a folder in which to look for its pictures by name, a panorama, and a folder for pictures of it, with | between them.
+    #[test]
+    #[ignore]
+    fn painted() {
+        let v = std::env::var("CLIO_SKINS").unwrap();
+        let [file, root, pano, out] = v.split('|').collect::<Vec<_>>()[..] else { panic!() };
+        fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() { walk(&p, out) } else { out.push(p) }
+            }
+        }
+        let mut all = vec![];
+        walk(root.as_ref(), &mut all);
+        let g = Gpu::new().unwrap();
+        let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Inter"));
+        let model = clio_media::model::load(file.as_ref()).unwrap();
+        let t = std::time::Instant::now();
+        let skins: Vec<_> = model.textures.iter().map(|n| {
+            let name = n.abs.rsplit(['/', '\\']).next().unwrap().to_lowercase();
+            let p = all.iter().find(|p| p.file_name().unwrap().to_string_lossy().to_lowercase() == name)?;
+            Some(std::sync::Arc::new(crate::skin::load(&g, p).unwrap()))
+        }).collect();
+        println!("{} of {} pictures in {} ms", skins.iter().flatten().count(), skins.len(), t.elapsed().as_millis());
+        let m = upload(&g, &model).unwrap();
+        let t = std::time::Instant::now();
+        let sky = crate::skin::panorama(&g, pano.as_ref()).unwrap().0;
+        println!("panorama in {} ms", t.elapsed().as_millis());
+        let t = std::time::Instant::now();
+        pipes.extra(&g);
+        println!("pipelines in {} ms", t.elapsed().as_millis());
+        let size = (1280, 800);
+        for (i, (paint, look, light, turn)) in [(Paint::Clay, Look::Lit, false, 0.0), (Paint::Materials, Look::Lit, false, 0.0), (Paint::Slots, Look::Lit, false, 0.0), (Paint::Materials, Look::Wire, false, 0.0), (Paint::Clay, Look::Lit, true, 0.0), (Paint::Materials, Look::Lit, true, 0.0), (Paint::Materials, Look::Lit, true, 120.0), (Paint::Slots, Look::Lit, true, 0.0)].into_iter().enumerate() {
+            let mut cam = Orbit::default();
+            cam.frame(m.center(), m.radius(), size);
+            cam.zoom(1.3, m.center());
+            let stage = Stage { paint, look, light: clio_viewer::Light { image: light.then(|| pano.into()), turn, ev: 0.0, back: true }, ..Default::default() };
+            let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &skins, paint);
+            let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            let (mut targets, mut v) = (None, vec![]);
+            for _ in 0..40 {
+                let at = std::time::Instant::now();
+                pipes.draw(&g, &t.create_view(&Default::default()), size, &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky: light.then_some(&sky) });
+                g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                v.push(at.elapsed().as_secs_f32() * 1000.0);
+            }
+            v.sort_by(f32::total_cmp);
+            println!("{paint:?} {look:?} panorama {light}: {:.2} ms", v[20]);
+            save(&g, &t, format!("{out}/{i}.bmp"));
         }
     }
 
@@ -547,7 +773,7 @@ mod tests {
                 let t = std::time::Instant::now();
                 cam.rotate(Vec2::new(3.0, 0.0));
                 let stage = Stage { person: false, ..Default::default() };
-                pipes.draw(&g, &to.create_view(&Default::default()), (1920, 1080), &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage });
+                pipes.draw(&g, &to.create_view(&Default::default()), (1920, 1080), &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None });
                 g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 v.push(t.elapsed().as_secs_f32() * 1000.0);
             }
@@ -573,7 +799,7 @@ mod tests {
                 for _ in 0..30 {
                     let t = std::time::Instant::now();
                     cam.rotate(Vec2::new(8.0, 0.0));
-                    pipes.draw(&g, &to.create_view(&Default::default()), size, &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage });
+                    pipes.draw(&g, &to.create_view(&Default::default()), size, &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None });
                     g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     v.push(t.elapsed().as_secs_f32() * 1000.0);
                 }
@@ -598,7 +824,7 @@ mod tests {
             for (j, view) in [View::Persp, View::Top, View::Front, View::Side].into_iter().enumerate() {
                 let cam = Orbit { view, dist: dist.parse().unwrap(), ..Default::default() };
                 let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-                pipes.draw(&g, &t.create_view(&Default::default()), size, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Default::default() });
+                pipes.draw(&g, &t.create_view(&Default::default()), size, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Default::default(), dress: None, sky: None });
                 save(&g, &t, format!("{out}/{}.bmp", i * 4 + j));
             }
         }
@@ -610,7 +836,7 @@ mod tests {
             cam.frame(m.center(), m.radius(), size);
             cam.zoom(zoom, m.center().with_y(m.min.y));
             let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-            pipes.draw(&g, &t.create_view(&Default::default()), size, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Stage { look, ..Default::default() } });
+            pipes.draw(&g, &t.create_view(&Default::default()), size, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Stage { look, ..Default::default() }, dress: None, sky: None });
             save(&g, &t, format!("{out}/{i}.bmp"));
         }
     }
