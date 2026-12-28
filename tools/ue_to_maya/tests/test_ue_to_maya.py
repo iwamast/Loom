@@ -21,6 +21,8 @@ def load(filename, modules):
 
 # --- UE の代役 ---------------------------------------------------------------
 class Asset:
+    t3d = None  # ノードのつながり。None なら読み出しに失敗する
+
     def __init__(self, name):
         self.name = name
 
@@ -118,7 +120,7 @@ def color(*rgba):
     return types.SimpleNamespace(**dict(zip("rgba", rgba)))
 
 
-def fake_unreal(selected, project, everything=()):
+def fake_unreal(selected, project, everything=(), loadable=()):
     u = types.ModuleType("unreal")
     u.MaterialInterface, u.MaterialInstanceConstant = MaterialInterface, MaterialInstanceConstant
     u.MaterialEditingLibrary = MaterialEditingLibrary
@@ -136,7 +138,14 @@ def fake_unreal(selected, project, everything=()):
     u.TopLevelAssetPath = lambda *a: a
     u.exported = []
 
+    u.load_asset = lambda path: next((a for a in loadable if path in (a.get_path_name(), a.get_path_name().split(".")[0])), None)
+
     def run_task(task):
+        if task.filename.endswith(".t3d"):
+            if task.object.t3d:
+                with open(task.filename, "w", encoding="utf-16") as f:
+                    f.write(task.object.t3d)
+            return
         u.exported.append(task.object.name)
         if not task.object.name.startswith("Bad"):
             open(task.filename, "w").close()
@@ -250,13 +259,13 @@ def catalog(rows):
          "source_info": {"base_color": {"first": file}}} for n, folder, file in rows]}
 
 
-class ExportTest(Base):
+class ExportBase(Base):
     def settings(self, parents, placeholder_folders=()):
         with open(os.path.join(self.dir, "cliotheca_materials.json"), "w", encoding="utf-8") as f:
             json.dump({"version": 1, "parents": parents, "placeholder_folders": list(placeholder_folders)}, f)
 
-    def export(self, *selected):
-        self.unreal = fake_unreal(list(selected), self.dir)
+    def export(self, *selected, loadable=()):
+        self.unreal = fake_unreal(list(selected), self.dir, loadable=loadable)
         module = load("ue_export_materials.py", {"unreal": self.unreal})
         path = module.main()
         if path is None:
@@ -267,6 +276,8 @@ class ExportTest(Base):
         self.warnings = data["warnings"]
         return data["materials"]
 
+
+class ExportTest(ExportBase):
     def test_instance_override_wins_over_parent(self):
         parent = Material("M_Master", {"Base Color Texture": Texture("T_Default", self.image("d.png"))})
         rock = self.image("rock.png")
@@ -391,6 +402,103 @@ class ExportTest(Base):
 
     def test_nothing_selected(self):
         self.assertIsNone(self.export(Texture("T_A")))
+
+
+def t3d(asset, root=(), top=(), **nodes):
+    """UE の T3D と同じ書き方の文字を作る。nodes は 名前=(種類, {項目: 値})。値が (ノード, 出力番号) ならつながり。"""
+    def link(value):
+        if not isinstance(value, tuple):
+            return value
+        name, index = value
+        ref = "\"/Script/Engine.MaterialExpression{}'{}:{}'\"".format(nodes[name][0], asset.name, name)
+        return "(Expression={}{})".format(ref, ",OutputIndex={}".format(index) if index else "")
+    editor = [asset.name + "EditorOnlyData", "Material", {k: v for k, v in dict(root).items()}]
+    out = ["Begin Object Class=/Script/Engine.Material Name=\"{0}\" ExportPath=\"/Script/Engine.Material'/Game/{0}.{0}'\"".format(asset.name)]
+    out += ['   Begin Object Class=/Script/Engine.MaterialEditorOnlyData Name="{}"'.format(editor[0]), "   End Object"]
+    out += ['   Begin Object Class=/Script/Engine.MaterialExpression{} Name="{}"\n   End Object'.format(kind, name)
+            for name, (kind, _) in nodes.items()]
+    for name, values in [(name, values) for name, (_, values) in nodes.items()] + [(editor[0], editor[2])]:
+        out += ['   Begin Object Name="{}"'.format(name)]
+        out += ["      {}={}".format(k, link(v)) for k, v in values.items()] + ["   End Object"]
+    asset.t3d = "\r\n".join(out + ["   {}={}".format(k, v) for k, v in dict(top).items()] + ["End Object", ""])
+
+
+def tex(name):
+    return "TextureSampleParameter2D", {"ParameterName": '"{}"'.format(name)}
+
+
+def switch(name, a, b):
+    return "StaticSwitchParameter", {"A": (a, 0), "B": (b, 0), "ParameterName": '"{}"'.format(name)}
+
+
+class GraphTest(ExportBase):
+    """つながりをたどって、実際に使われるものを選ぶ。"""
+    def picked(self, *selected, loadable=()):
+        return [(m["textures"].get("base_color", "").split(".")[-1] or None, m.get("base_color"))
+                for m in self.export(*selected, loadable=loadable)]
+
+    def test_switch_value_of_each_instance_decides(self):
+        parent = Material("M_P", {n: Texture("T_" + n) for n in ("BaseColor", "Leaf", "Normal")},
+                          vector={"Grass Color": color(0, 1, 0, 1)}, static_switch={"Plants": False, "Grass (False == Leaves)": False})
+        t3d(parent, {"BaseColor": ("S1", 0), "Normal": ("N", 0)}, S1=switch("Plants", "S2", "Mul"),
+            S2=switch("Grass (False == Leaves)", "V", "R"), R=("Reroute", {"Input": ("L", 0)}), L=tex("Leaf"), T=tex("BaseColor"),
+            Mul=("Multiply", {"A": ("T", 0), "B": ("N", 1)}), N=tex("Normal"),
+            V=("VectorParameter", {"ParameterName": '"Grass Color"', "DefaultValue": "(R=0,G=1)"}))
+        def instance(**values):
+            return MaterialInstanceConstant("MI", parent, static_switch={"Plants": values["p"], "Grass (False == Leaves)": values["g"]})
+        self.assertEqual(self.picked(instance(p=False, g=True), instance(p=True, g=False), instance(p=True, g=True)),
+                         [("T_BaseColor", None), ("T_Leaf", None), (None, [0, 1, 0, 1])])
+
+    def test_setting_wins_over_graph(self):
+        m = Material("M_P", {"A": Texture("T_A"), "B": Texture("T_B")})
+        t3d(m, {"BaseColor": ("A", 0)}, A=tex("A"), B=tex("B"))
+        self.assertEqual(self.picked(m), [("T_A", None)])
+        self.settings({"/Game/M_P": {"texture": ["B"]}})
+        self.assertEqual(self.picked(m), [("T_B", None)])
+
+    def test_masks_and_uv_are_not_base_color(self):
+        m = Material("M_P", {n: Texture("T_" + n) for n in ("Mask", "Flow", "Rock", "BaseColor")})
+        t3d(m, {"BaseColor": ("Lerp", 0)}, M=tex("Mask"), F=tex("Flow"), U=tex("BaseColor"),
+            Lerp=("LinearInterpolate", {"A": ("Mul", 0), "B": ("K", 0), "Alpha": ("M", 0)}), K=("Constant3Vector", {}),
+            Mul=("Multiply", {"A": ("M", 1), "B": ("R", 0)}),
+            R=("TextureSampleParameter2D", {"ParameterName": '"Rock"', "Coordinates": ("F", 0)}))
+        self.assertEqual(self.picked(m), [("T_Rock", None)])  # つながっていない BaseColor は選ばない
+
+    def test_function_named_reroute_and_texture_without_parameter(self):
+        function, fixed = Asset("MF_Tint"), Texture("T_Fixed")
+        t3d(function, I=("FunctionInput", {"Id": "AA"}), J=("FunctionInput", {"Id": "BB"}),
+            O=("FunctionOutput", {"A": ("I", 0), "Id": "CC"}), P=("FunctionOutput", {"A": ("S", 0), "Id": "DD"}),
+            S=("StaticSwitch", {"A": ("I", 0), "B": ("K", 0), "Value": ("J", 0)}), K=("Constant3Vector", {}))
+        m = Material("M_P", {"Other": Texture("T_Other")}, static_switch={"On": True})
+        t3d(m, {"BaseColor": ("U", 0)}, D=("NamedRerouteDeclaration", {"Input": ("C", 1), "Name": '"Color"'}),
+            U=("NamedRerouteUsage", {"Declaration": "\"/Script/Engine.MaterialExpressionNamedRerouteDeclaration'M_P:D'\""}),
+            C=("MaterialFunctionCall", {
+                "MaterialFunction": "\"/Script/Engine.MaterialFunction'/Game/MF_Tint.MF_Tint'\"",
+                "FunctionInputs(0)": '(ExpressionInputId=AA,Input=(Expression="/Script/Engine.X\'M_P:T\'",InputName="In"))',
+                "FunctionInputs(1)": '(ExpressionInputId=BB,Input=(Expression="/Script/Engine.X\'M_P:B\'"))',
+                "FunctionOutputs(0)": '(ExpressionOutputId=CC,Output=(OutputName="A"))',
+                "FunctionOutputs(1)": '(ExpressionOutputId=DD,Output=(OutputName="B"))'}),
+            T=("TextureSample", {"Texture": "\"/Script/Engine.Texture2D'/Game/T_Fixed.T_Fixed'\""}),
+            B=("StaticBoolParameter", {"ParameterName": '"On"'}))
+        off = MaterialInstanceConstant("MI", m, static_switch={"On": False})
+        self.assertEqual(self.picked(m, off, loadable=[function, fixed]), [("T_Fixed", None), (None, None)])
+        self.assertEqual(self.picked(m), [(None, None)])  # 関数を読めないときも止まらない
+
+    def test_material_attributes_and_unlit(self):
+        guid = "69B8D33616ED4D499AA497292F050F7A"
+        params = {n: Texture("T_" + n) for n in ("A", "B", "BaseColor")}
+        attributes, unlit = Material("M_A", params), Material("M_U", params)
+        t3d(attributes, {"MaterialAttributes": ("Set", 0)}, {"bUseMaterialAttributes": "True"},
+            Set=("SetMaterialAttributes", {"Inputs(0)": ("Make", 0), "Inputs(1)": ("B", 0), "Inputs(2)": ("A", 0),
+                                           "AttributeSetTypes(0)": "FFFF", "AttributeSetTypes(1)": guid}),
+            Make=("MakeMaterialAttributes", {"BaseColor": ("B", 0)}), A=tex("A"), B=tex("B"))
+        t3d(unlit, {"BaseColor": ("B", 0), "EmissiveColor": ("A", 0)}, {"ShadingModel": "MSM_Unlit"}, A=tex("A"), B=tex("B"))
+        self.assertEqual(self.picked(attributes, unlit), [("T_A", None), ("T_A", None)])
+
+    def test_unreadable_part_falls_back_to_names(self):
+        m = Material("M_L", {"BaseColor": Texture("T_BaseColor")})
+        t3d(m, {"MaterialAttributes": ("L", 0)}, {"bUseMaterialAttributes": "True"}, L=("MaterialAttributeLayers", {}))
+        self.assertEqual(self.picked(m), [("T_BaseColor", None)])
 
 
 class ImportTest(Base):

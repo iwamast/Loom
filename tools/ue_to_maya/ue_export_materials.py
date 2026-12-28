@@ -18,8 +18,10 @@ import unreal
 _folder = os.environ.get("CLIOTHECA_TOOL_DIR") or os.path.dirname(os.path.abspath(__file__))
 if _folder not in sys.path:
     sys.path.insert(0, _folder)
+import material_graph  # noqa: E402
 import resolve_materials  # noqa: E402
 
+importlib.reload(material_graph)
 importlib.reload(resolve_materials)  # UE を開いたまま更新しても、新しい方を使う
 
 
@@ -63,9 +65,41 @@ def export_png(texture, folder):
     return relative if os.path.isfile(path) else None
 
 
-def collect(materials):
+def read_graph(asset, folder):
+    """マテリアル（関数）のノードのつながり。読めなければ None。"""
+    path = os.path.join(folder, "_graph.t3d").replace("\\", "/")
+    task = unreal.AssetExportTask()
+    task.object, task.filename = asset, path
+    task.automated, task.prompt, task.replace_identical = True, False, True
+    try:
+        unreal.Exporter.run_asset_export_task(task)
+        with open(path, "rb") as f:
+            data = f.read()
+        utf16 = data.startswith((b"\xff\xfe", b"\xfe\xff"))
+        return material_graph.parse_t3d(data.decode("utf-16" if utf16 else "utf-8-sig", errors="replace"))
+    except Exception as error:  # つながりを読めなくても、名前で選べる
+        unreal.log_warning("ノードのつながりを読めませんでした: {}（{}）".format(asset.get_path_name(), error))
+        return None
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+
+
+def collect_graph(asset, folder, graphs):
+    """asset と、その中で使われているマテリアル関数のつながりを graphs に加える。"""
+    path = package_path(asset)
+    if path in graphs:
+        return
+    graphs[path] = read_graph(asset, folder)
+    for function in material_graph.functions(graphs[path]) if graphs[path] else []:
+        loaded = unreal.load_asset(function)
+        if loaded:
+            collect_graph(loaded, folder, graphs)
+
+
+def collect(materials, folder):
     """マテリアルの情報をそのまま集める。(情報, {パス: テクスチャ}) を返す。"""
-    textures, parents, entries = {}, {}, []
+    textures, parents, entries, graphs = {}, {}, [], {}
 
     def reference(texture):
         if texture is None:
@@ -88,10 +122,15 @@ def collect(materials):
             used = [reference(t) for t in unreal.MaterialEditingLibrary.get_used_textures(base) if t]
             defaults = parents[parent]["textures"].values()
             parents[parent]["fixed_textures"] = [t for t in used if t not in defaults]
+            collect_graph(base, folder, graphs)
         entries.append(dict(values(material), path=package_path(material), name=material.get_name(),
                             parent=parent, **{"class": type(material).__name__}))
+    for graph in filter(None, graphs.values()):  # パラメータになっていないテクスチャも、BaseColor に選ばれることがある
+        for path in material_graph.textures(graph):
+            if path not in textures:
+                reference(unreal.load_asset(path))
     info = {path: {"source": source_file(texture)} for path, texture in textures.items()}
-    return {"parents": parents, "textures": info, "materials": entries}, textures
+    return {"parents": parents, "textures": info, "materials": entries, "graphs": graphs}, textures
 
 
 def mesh_slots(mesh):
@@ -116,7 +155,7 @@ def collect_meshes():
 def export(path, materials, started, with_meshes=False):
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
-    raw, textures = collect(materials)
+    raw, textures = collect(materials, folder)
 
     def write_raw():
         data = dict(raw_version=resolve_materials.RAW_VERSION, seconds=round(time.time() - started, 1), **raw)

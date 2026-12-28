@@ -8,6 +8,8 @@ import os
 import re
 import sys
 
+import material_graph
+
 CATALOG_VERSION = 1
 RAW_VERSION = 1
 SETTINGS_VERSION = 1
@@ -17,7 +19,8 @@ BASE_COLOR_KEY = "base_color"  # カタログの中での BaseColor の名前。
 TILING_PARAM = "Tiling"
 RULE_KEYS = {"texture", "color", "texture_switch"}
 
-# 設定のない親マテリアルで、BaseColor とみなすテクスチャのパラメータ名（先にあるものを優先）。
+# 設定のない親マテリアルでは、つながりをたどって決める（by_graph）。いくつも混ざるときと、つながりを
+# 読めないときは、BaseColor とみなすテクスチャのパラメータ名で選ぶ（先にあるものを優先）。
 # 比較するときは大文字小文字・空白・記号と、末尾の Texture / Tex / Map を無視する。
 BASE_COLOR_PARAMS = ["BaseColor", "Albedo", "Diffuse", "BC", "Color"]
 
@@ -89,6 +92,29 @@ def by_rule(material, parent, rule, usable):
     return None, choose_color(material, parent, rule.get("color", []))
 
 
+def by_graph(raw, material, parent, usable):
+    """スイッチの値に従って、実際に BaseColor につながるものを探す。
+
+    (テクスチャ, 色, 決まったか) を返す。つながりを読めなかったときは、決まらないことがある。
+    """
+    found, complete = material_graph.trace(raw.get("graphs", {}), material)
+    colored, single, colors = {}, {}, []  # single は、R だけなど 1 色分だけ使うもの（マスクのことが多い）
+    for kind, name, default, color in found:
+        if kind == "vector":
+            colors += [name] if color else []
+            continue
+        texture = material["textures"].get(name, default)
+        if usable(texture) and texture in raw["textures"]:
+            (colored if color else single).setdefault(name or texture, texture)
+    if colored:  # いくつも混ざるときは、BaseColor らしい名前のもの、なければ最初につながるもの
+        return by_name(dict(material, textures=colored), {"fixed_textures": []}, usable) or \
+            next(iter(colored.values())), None, True
+    color = choose_color(material, parent, list(dict.fromkeys(colors)))
+    if color is not None:
+        return None, color, complete
+    return next(iter(single.values()), None), None, complete
+
+
 def by_name(material, parent, usable):
     names = sorted(material["textures"])
     for wanted in BASE_COLOR_PARAMS:
@@ -111,7 +137,12 @@ def resolve(raw, settings):
     result = []
     for material in raw["materials"]:
         parent, rule = raw["parents"][material["parent"]], settings["parents"].get(material["parent"])
-        result.append(by_rule(material, parent, rule, usable) if rule else (by_name(material, parent, usable), None))
+        if rule:
+            result.append(by_rule(material, parent, rule, usable))
+            continue
+        texture, color, decided = by_graph(raw, material, parent, usable)
+        named = None if decided else by_name(material, parent, usable)
+        result.append((named, None) if named else (texture, color))
     return result
 
 
