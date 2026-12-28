@@ -84,6 +84,19 @@ class MaterialEditingLibrary:
         return m.used
 
 
+class StaticMesh(Asset):
+    """slots は (スロット名, 取り込み時の名前, マテリアル)。None なら読み込みに失敗する。"""
+    def __init__(self, name, slots):
+        super().__init__(name)
+        self.slots = slots
+
+    def get_editor_property(self, name):
+        assert name == "static_materials"
+        return [types.SimpleNamespace(material_slot_name=slot, material_interface=material,
+                                      get_editor_property=lambda _, imported=imported: imported)
+                for slot, imported, material in self.slots]
+
+
 def add_getters(kind):
     """scalar などの取得関数。インスタンス用と親用を取り違えたら失敗する。"""
     def getter(cls):
@@ -112,9 +125,12 @@ def fake_unreal(selected, project, everything=()):
     u.EditorUtilityLibrary = types.SimpleNamespace(get_selected_assets=lambda: selected)
     u.Paths = types.SimpleNamespace(project_saved_dir=lambda: os.path.join(project, "Saved"),
                                     project_dir=lambda: project, convert_relative_path_to_full=lambda p: p)
-    assets = [types.SimpleNamespace(package_name="/Game/" + str(i), get_asset=lambda a=a: a)
-              for i, a in enumerate(everything)]
-    registry = types.SimpleNamespace(search_all_assets=lambda sync: None, get_assets=lambda f: assets)
+    def get_assets(asset_filter):
+        wanted = {path[1] for path in asset_filter["class_paths"]}
+        return [types.SimpleNamespace(package_name=a.get_path_name().split(".")[0] if a else "/Game/Broken",
+                                      get_asset=lambda a=a: a)
+                for a in everything if a is None or type(a).__name__ in wanted]
+    registry = types.SimpleNamespace(search_all_assets=lambda sync: None, get_assets=get_assets)
     u.AssetRegistryHelpers = types.SimpleNamespace(get_asset_registry=lambda: registry)
     u.ARFilter = lambda **k: k
     u.TopLevelAssetPath = lambda *a: a
@@ -355,6 +371,23 @@ class ExportTest(Base):
         with self.assertRaisesRegex(ValueError, "textures"):
             self.export(Material("M_A", {"BaseColor": Texture("T_A")}))
         self.assertTrue(os.path.isfile(os.path.join(self.dir, "Saved", "Cliotheca", "materials_raw.json")))
+
+    def test_ue_meshes_with_all_materials_only(self):
+        wood = Material("M_Wood")
+        fake = fake_unreal([wood], self.dir, [wood, StaticMesh("SM_Bad", None),
+                                              StaticMesh("SM_A", [("Wood", "Wood_1", wood), ("Metal", "Metal", None)])])
+        module = load("ue_export_materials.py", {"unreal": fake})
+        with mock.patch.dict(os.environ, CLIOTHECA_EXPORT_ALL="1"):
+            path = module.main()
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["ue_meshes"], {"/Game/SM_A": [
+            {"slot": "Wood", "imported": "Wood_1", "default": "/Game/M_Wood"},
+            {"slot": "Metal", "imported": "Metal", "default": None}]})
+        self.assertEqual([m["path"] for m in data["materials"]], ["/Game/M_Wood"])
+        self.assertEqual(data["meshes"], {})
+        with open(module.main(), encoding="utf-8") as f:
+            self.assertNotIn("ue_meshes", json.load(f))
 
     def test_nothing_selected(self):
         self.assertIsNone(self.export(Texture("T_A")))

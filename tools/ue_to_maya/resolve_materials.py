@@ -135,10 +135,13 @@ def build_catalog(raw, settings):
         entries.append(entry)
     warnings += ["画像がありません。ue_export_all.bat で UE から書き出し直してください: " + t for t in sorted(missing)]
     warnings += ["PNG に書き出せない種類のテクスチャなので、名前だけ作ります: " + t for t in sorted(failed)]
-    # meshes（モデルのスロットごとの既定マテリアル）は Arkitekt の FBX ルートがないと作れないので、空にしておく
-    return {"catalog_version": CATALOG_VERSION, "seconds": raw["seconds"], "warnings": warnings,
+    # meshes は Arkitekt のモジュール ID で引く表で、FBX ルートがないと作れないので空にしておく。
+    # 代わりに、UE のパスで引く ue_meshes を渡す（選んだものだけを書き出したときは付かない）
+    catalog = {"catalog_version": CATALOG_VERSION, "seconds": raw["seconds"], "warnings": warnings,
             "preview": {"texture_param": BASE_COLOR_KEY, "tiling_param": TILING_PARAM},
             "materials": entries, "meshes": {}}
+    catalog.update({key: raw[key] for key in ("ue_meshes", "mesh_seconds") if key in raw})
+    return catalog
 
 
 def describe_parents(raw, settings):

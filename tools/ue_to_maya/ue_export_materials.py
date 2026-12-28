@@ -94,7 +94,26 @@ def collect(materials):
     return {"parents": parents, "textures": info, "materials": entries}, textures
 
 
-def export(path, materials, started):
+def mesh_slots(mesh):
+    """スロットの一覧（UE のマテリアル番号の順）。default は割り当て済みのマテリアルのパスで、なければ None。"""
+    return [{"slot": str(m.material_slot_name),
+             "imported": str(m.get_editor_property("imported_material_slot_name")),
+             "default": package_path(m.material_interface) if m.material_interface else None}
+            for m in mesh.get_editor_property("static_materials")]
+
+
+def collect_meshes():
+    """/Game 以下の StaticMesh を 1 つずつ読み込み、{パス: スロットの一覧} を返す。"""
+    meshes = {}
+    for path, mesh in load_assets("StaticMesh"):
+        try:
+            meshes[path] = mesh_slots(mesh)
+        except Exception as error:  # 1 個の失敗で、全体を止めない
+            unreal.log_warning("メッシュのスロットを読めませんでした: {}（{}）".format(path, error))
+    return meshes
+
+
+def export(path, materials, started, with_meshes=False):
     folder = os.path.dirname(path)
     os.makedirs(folder, exist_ok=True)
     raw, textures = collect(materials)
@@ -110,6 +129,11 @@ def export(path, materials, started):
     for key in sorted({t for t, color in resolve_materials.resolve(raw, settings) if t and color is None}):
         if not raw["textures"][key]["source"]:
             raw["textures"][key]["png"] = export_png(textures[key], folder)
+    if with_meshes:
+        write_raw()
+        mesh_started = time.time()
+        raw["ue_meshes"] = collect_meshes()
+        raw["mesh_seconds"] = round(time.time() - mesh_started, 1)
     write_raw()
     catalog = resolve_materials.apply_settings(path, settings_path)
     for text in catalog["warnings"]:
@@ -128,18 +152,18 @@ def selected_materials():
             if isinstance(a, unreal.MaterialInterface)]
 
 
-def all_materials():
-    """/Game 以下のマテリアルとマテリアルインスタンスを 1 つずつ読み込んで返す。"""
+def load_assets(*class_names):
+    """/Game 以下の、指定した種類のアセットを 1 つずつ読み込んで (パス, アセット) を返す。"""
     registry = unreal.AssetRegistryHelpers.get_asset_registry()
     registry.search_all_assets(True)  # 画面なしの起動では、一覧がまだできていないことがある
     assets = registry.get_assets(unreal.ARFilter(
         package_paths=["/Game"], recursive_paths=True,
         class_paths=[unreal.TopLevelAssetPath("/Script/Engine", name)
-                     for name in ("Material", "MaterialInstanceConstant")]))
+                     for name in class_names]))
     for asset in sorted(assets, key=lambda a: str(a.package_name)):
-        material = asset.get_asset()
-        if material:
-            yield material
+        loaded = asset.get_asset()
+        if loaded:
+            yield str(asset.package_name), loaded
         else:
             unreal.log_warning("読み込めませんでした: {}".format(asset.package_name))
 
@@ -147,7 +171,8 @@ def all_materials():
 def main():
     started = time.time()
     if os.environ.get("CLIOTHECA_EXPORT_ALL") == "1":
-        return export(output_path("all_materials.json"), all_materials(), started)
+        materials = (asset for _, asset in load_assets("Material", "MaterialInstanceConstant"))
+        return export(output_path("all_materials.json"), materials, started, with_meshes=True)
     materials = selected_materials()
     if not materials:
         unreal.log_error("マテリアルかマテリアルインスタンスを、コンテンツブラウザで選んでから実行してください")
