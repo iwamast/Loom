@@ -11,7 +11,7 @@ use super::*;
 use clio_catalog::SortKey;
 
 const PAD: f32 = 8.0;
-const GAP: f32 = 6.0;
+pub(super) const GAP: f32 = 6.0;
 /// Below the picture: strip, name and one more line.
 const LABEL_H: f32 = 43.0;
 /// Each further line of a long name, and how many there can be in all.
@@ -26,7 +26,7 @@ const BETWEEN: f32 = 16.0;
 /// A head changes places with a wide neighbour once the mouse is this far over it, not only at its middle.
 const REACH: f32 = 40.0;
 /// Pictures up to this size (in device pixels) use the small version of a thumbnail.
-const SMALL: f32 = 128.0;
+pub(super) const SMALL: f32 = 128.0;
 
 fn size_of(side: Pixels) -> Size<Pixels> {
     size(side, side)
@@ -188,7 +188,7 @@ impl Main {
 
     /// Asks for pictures of what is on screen in all panes, then one screen further in both directions.
     pub(super) fn request(&mut self, window: &mut Window) {
-        let asks = std::mem::take(&mut self.asks);
+        let (asks, base) = (std::mem::take(&mut self.asks), std::mem::take(&mut self.ue.asks));
         let Some(o) = &self.open else { return };
         let (mut near, mut far, mut seen, mut missing) = (vec![], vec![], vec![], 0);
         // Pictures of folders outside are made for what is on screen only.
@@ -234,6 +234,19 @@ impl Main {
                 near.push(want(e, false));
             }
         }
+        for (rel, big) in base {
+            let Some(e) = self.entry(&rel) else { continue };
+            if e.thumb == ThumbState::Pending {
+                missing += 1;
+                if outside(&rel) && !away.iter().any(|a| a.rel == rel) {
+                    away.push(e);
+                }
+                seen.push(rel);
+            } else if e.thumb == ThumbState::Ready && !self.images.has((e.key, big)) {
+                missing += 1;
+                near.push(want(e, big));
+            }
+        }
         let sent = (seen, away.iter().map(|e| (e.rel.clone(), e.key)).collect::<Vec<_>>());
         let n = sent.0.len();
         if self.sent_visible != sent {
@@ -251,9 +264,12 @@ impl Main {
 
     /// Lines that the longest name needs in tiles of this width. All rows are equally high, so it counts for all of them.
     pub(super) fn name_lines(&self, p: usize, w: f32, window: &Window) -> usize {
+        Self::lines_of(self.tabs.pane(p).items.iter().map(|rel| rel.rsplit('/').next().unwrap_or(rel)), w, window)
+    }
+
+    pub(super) fn lines_of<'a>(names: impl Iterator<Item = &'a str>, w: f32, window: &Window) -> usize {
         let mut longest = (0, "");
-        for rel in self.tabs.pane(p).items.iter() {
-            let name = rel.rsplit('/').next().unwrap_or(rel);
+        for name in names {
             // A letter takes half a wide one for each of its bytes at most.
             if name.len() > longest.0 {
                 longest = longest.max((widths::letters(name), name));

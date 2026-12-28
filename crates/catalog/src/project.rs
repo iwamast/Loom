@@ -56,6 +56,9 @@ pub struct SharedConfig {
     /// How models are lit in their window.
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub viewer_light: Option<ModelLight>,
+    /// The project of Unreal Engine whose materials are shown: below the root with `/`, or a whole path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ue_project: Option<String>,
 }
 
 /// Light around a model.
@@ -101,20 +104,33 @@ pub fn save_light(root: &Path, light: &ModelLight) -> Result<SharedConfig> {
     change_shared(root, [("viewer_light", v)])
 }
 
+/// The same for the project of Unreal Engine.
+pub fn save_ue_project(root: &Path, path: Option<&str>) -> Result<SharedConfig> {
+    change_shared(root, [("ue_project", path.map(Into::into))])
+}
+
 fn change_shared<const N: usize>(root: &Path, what: [(&str, Option<serde_json::Value>); N]) -> Result<SharedConfig> {
     let file = root.join(SHARED);
-    if std::fs::metadata(&file).is_ok_and(|m| m.permissions().readonly()) {
+    change_json(&file, |all| {
+        for (key, v) in what {
+            match v {
+                Some(v) => drop(all.insert(key.into(), v)),
+                None => drop(all.remove(key)),
+            }
+        }
+        Ok(())
+    })?;
+    Ok(read_json(&file)?.unwrap_or_default())
+}
+
+/// Changes something in a file that others write, too, making it if need be. Everything else in it stays.
+pub fn change_json(file: &Path, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>) -> Result<()> {
+    if std::fs::metadata(file).is_ok_and(|m| m.permissions().readonly()) {
         bail!("{} は読み取り専用です。バージョン管理で編集できるようにしてから、もう一度保存してください", file.display());
     }
-    let mut all: serde_json::Map<String, serde_json::Value> = read_json(&file).context("共有設定のファイルが正しい形式ではないため、書き換えませんでした")?.unwrap_or_default();
-    for (key, v) in what {
-        match v {
-            Some(v) => drop(all.insert(key.into(), v)),
-            None => drop(all.remove(key)),
-        }
-    }
-    write_json(&file, &all).with_context(|| format!("{} に書き込めません", file.display()))?;
-    Ok(read_json(&file)?.unwrap_or_default())
+    let mut all = read_json(file).context("ファイルが正しい形式ではないため、書き換えませんでした")?.unwrap_or_default();
+    f(&mut all)?;
+    write_json(file, &all).with_context(|| format!("{} に書き込めません", file.display()))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -233,6 +249,28 @@ pub struct Prefs {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shelves: Vec<ShelfPane>,
     pub shelf_part: usize,
+    #[serde(skip_serializing_if = "is_first")]
+    pub ue: UePref,
+}
+
+fn is_first(p: &UePref) -> bool {
+    *p == UePref::default()
+}
+
+/// The tab with the materials of Unreal Engine.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UePref {
+    pub tile_size: f32,
+    /// Seconds that taking them needed the last time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub took: Option<f32>,
+}
+
+impl Default for UePref {
+    fn default() -> Self {
+        Self { tile_size: 108.0, took: None }
+    }
 }
 
 /// One part of the shelf: what is open there. What is on the shelves is kept elsewhere.

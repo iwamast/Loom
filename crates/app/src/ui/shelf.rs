@@ -613,7 +613,8 @@ impl Main {
         self.tidy_splits();
         let (open, here) = (self.shelf_open(), self.shelf.focus.is_focused(window));
         let all: Vec<ShelfItem> = if open { (0..self.parts()).filter_map(|p| self.shelves.tab(self.shown_shelf(p)?)).flat_map(|t| t.items.clone()).collect() } else { vec![] };
-        self.look_for_links(all.into_iter().map(|i| i.place.path));
+        let more = self.material_files();
+        self.look_for_links(all.into_iter().map(|i| i.place.path).chain(more));
         let widths = self.part_widths(window);
         let mut row = div().flex_none().mx(s(MARGIN)).mt(s(MARGIN)).h(s(STRIP + if open { self.body_h() } else { 0.0 })).flex()
             .child(div().absolute().size_0().track_focus(&self.shelf.focus));

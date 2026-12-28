@@ -217,11 +217,14 @@ impl Main {
         if self.setup_front() {
             return self.close_setup(cx);
         }
+        if self.ue_front() {
+            return self.close_materials(cx);
+        }
         self.close_one(self.tabs.tab().id, cx);
     }
 
     fn close_one(&mut self, id: usize, cx: &mut Context<Self>) {
-        let front = self.setup_front();
+        let (front, ue) = (self.setup_front(), self.ue_front());
         self.change_tabs(|m| {
             let last = m.tabs.list.len() == 1;
             m.tabs.close(id);
@@ -232,6 +235,7 @@ impl Main {
         if let Some(x) = &mut self.setup {
             x.front = front;
         }
+        self.ue.front = ue;
     }
 
     pub(super) fn new_tab(&mut self, cx: &mut Context<Self>) {
@@ -273,7 +277,7 @@ impl Main {
     }
 
     pub(super) fn apart(&mut self, id: usize, cx: &mut Context<Self>) {
-        if !self.setup_front() && self.tabs.list.iter().any(|t| t.id == id && t.panes.len() > 1) {
+        if !self.files_hidden() && self.tabs.list.iter().any(|t| t.id == id && t.panes.len() > 1) {
             self.change_tabs(|m| _ = m.tabs.apart(id), cx);
         }
     }
@@ -286,6 +290,7 @@ impl Main {
 
     /// Moves the held tab along with the mouse. Over the panes it can be let go to become one of them.
     pub(super) fn drag_tab(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let front = self.files_hidden();
         let Some(h) = &mut self.tab_held else { return };
         if !h.moved && (at.x - h.from.x).abs().max((at.y - h.from.y).abs()) < px(5.0) {
             return;
@@ -295,7 +300,6 @@ impl Main {
         if h.pane {
             return cx.notify();
         }
-        let front = self.setup.as_ref().is_some_and(|x| x.front);
         let panes = self.panes_at.get();
         h.side = Side::of(panes, at).filter(|_| !front && self.tabs.can_join(id));
         cx.notify();
@@ -337,7 +341,7 @@ impl Main {
             return self.change_tabs(|m| _ = m.tabs.join(h.id, vertical, first), cx);
         }
         // Only a click brings it to the front: the one in front may be what it is dragged to.
-        if let Some(i) = self.tabs.list.iter().position(|t| t.id == h.id).filter(|i| !h.moved && (*i != self.tabs.at || self.setup_front())) {
+        if let Some(i) = self.tabs.list.iter().position(|t| t.id == h.id).filter(|i| !h.moved && (*i != self.tabs.at || self.files_hidden())) {
             self.change_tabs(|m| m.tabs.at = i, cx);
         }
     }
@@ -381,7 +385,7 @@ impl Main {
         let dirs: Vec<&str> = self.tabs.list.iter().flat_map(|t| &t.panes).map(|v| if places::coll_of(&v.p.folder).is_some() { "" } else { v.p.folder.as_str() }).collect();
         let mut above = parents(&dirs, &self.place_name("")).into_iter();
         let tabs: Vec<_> = self.tabs.list.iter().enumerate().map(|(i, tab)| {
-            let (id, on) = (tab.id, i == self.tabs.at && !self.setup_front());
+            let (id, on) = (tab.id, i == self.tabs.at && !self.files_hidden());
             let parts = tab.panes.iter().enumerate().map(|(j, v)| {
                 let name = self.place_name(&v.p.folder);
                 let above = above.next().filter(|a| !a.is_empty());
@@ -440,30 +444,34 @@ impl Main {
         }).collect();
         let add = div().id("add-tab").flex_none().w(s(28.0)).h(s(30.0)).flex().items_center().justify_center().rounded_t(s(4.0)).group(LIT).hover(|x| x.bg(rgb(t.side)))
             .tooltip(tip(self.set.keys.hint("タブを追加", "new-tab"))).child(icon("plus", 13.0, t.dim)).on_click(cx.listener(|m, _, _, cx| m.new_tab(cx)));
-        let setup = self.setup.as_ref().map(|x| {
-            let on = x.front;
-            div().id("setup-tab").map(tab_size).flex().items_center().gap(s(5.0)).pl(s(10.0)).pr(s(3.0)).rounded_t(s(4.0)).text_size(s(t.size_list)).text_color(rgb(if on { t.strong } else { t.dim })).cursor_pointer()
-                .when(on, |d| d.bg(rgb(t.tab))).when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.side)).text_color(rgb(t.dim_on))))
-                .child(icon("gear", 13.0, if on { t.dim_on } else { t.dim })).child(text("設定").flex_1().min_w_0())
-                .child(
-                    div().id("close-setup").size(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).group(LIT).hover(|x| x.bg(rgb(t.hover))).child(icon("close", 9.0, if on { t.faint_on } else { t.faint }))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|m, _, _, cx| m.close_setup(cx))),
-                )
-                .on_mouse_down(MouseButton::Left, cx.listener(|m, _, w, cx| m.open_setup(None, w, cx)))
-        });
+        let setup = self.setup.as_ref().map(|x| x.front).map(|on| own_tab("setup-tab", "gear", "設定", on, cx.listener(|m, _, _, cx| m.close_setup(cx))).on_mouse_down(MouseButton::Left, cx.listener(|m, _, w, cx| m.open_setup(None, w, cx))));
+        let ue = (self.ue.open && self.open.is_some()).then(|| own_tab("ue-tab", "sphere", "UE マテリアル", self.ue_front(), cx.listener(|m, _, _, cx| m.close_materials(cx))).on_mouse_down(MouseButton::Left, cx.listener(|m, _, w, cx| m.open_materials(w, cx))));
         let open = self.open.is_some();
         let tabs = if open { tabs } else { vec![] };
         // Said outright: from long names the row would reckon a width that its tabs do not take, and leave a gap.
         let wide = tabs.len() as f32 * (TAB_W + 2.0) - 2.0;
         div().flex_none().w_full().h(s(TABS_H)).pt(s(4.0)).px(s(6.0)).flex().gap(s(2.0))
             .child(div().id("tabs").flex_basis(s(wide.max(0.0))).flex_grow_0().flex_shrink(1.0).min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs))
+            .children(ue)
             .children(setup)
             .children(open.then_some(add))
     }
 }
 
 const TAB_W: f32 = 200.0;
+
+/// A tab that shows no folder. It stays right of the others.
+fn own_tab(id: &'static str, sign: &'static str, name: &'static str, on: bool, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let t = th();
+    div().id(id).map(tab_size).flex().items_center().gap(s(5.0)).pl(s(10.0)).pr(s(3.0)).rounded_t(s(4.0)).text_size(s(t.size_list)).text_color(rgb(if on { t.strong } else { t.dim })).cursor_pointer()
+        .when(on, |d| d.bg(rgb(t.tab))).when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.side)).text_color(rgb(t.dim_on))))
+        .child(icon(sign, 13.0, if on { t.dim_on } else { t.dim })).child(text(name).flex_1().min_w_0())
+        .child(
+            div().id("close-own").size(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).group(LIT).hover(|x| x.bg(rgb(t.hover))).child(icon("close", 9.0, if on { t.faint_on } else { t.faint }))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(close),
+        )
+}
 
 /// All tabs are as wide as each other, and get narrower when there are many.
 fn tab_size(d: Stateful<Div>) -> Stateful<Div> {

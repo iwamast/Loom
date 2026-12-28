@@ -3389,3 +3389,79 @@ fn long_names_of_tiles_go_on_below(cx: &mut TestAppContext) {
     u.go("D");
     assert_eq!(lines(&mut u), 1);
 }
+
+/// A project of Unreal below the root, as the scripts leave it.
+fn unreal(root: &Path) {
+    let a = root.join("Tex/a.png").to_string_lossy().replace('\\', "/");
+    let of = |path: &str, name: &str, options: serde_json::Value| serde_json::json!({"path": format!("{path}/{name}"), "name": name, "parent": "/Game/M/MM", "base_color_by": "auto", "textures": {}, "base_color_options": options});
+    let color = |name: &str, first: bool| serde_json::json!({"parameter": name, "color": [0.0, 1.0, 0.0, 1.0], "mask": false, "initial": first, "selected": first});
+    let list = serde_json::json!({"catalog_version": 1, "materials": [
+        of("/Game/M/Prop", "MI_Wood", serde_json::json!([{"parameter": "Base", "texture": "/Game/T/A.A", "mask": false, "initial": true, "selected": true, "source": a}, color("Tint", false)])),
+        of("/Game/M/Prop", "MI_Leaf", serde_json::json!([color("Leaf", true), color("Tip", false)])),
+        of("/Game/M/Bld", "MI_Wall", serde_json::json!([{"parameter": "Base", "texture": "/Game/T/W.W", "mask": false, "initial": true, "selected": true}])),
+        of("/Game/M/Bld", "MI_None", serde_json::json!([]))]});
+    put(&root.join("UE/Saved/Cliotheca/all_materials.json"), &list.to_string());
+    put(&root.join("UE/Saved/Cliotheca/all_materials_raw.json"), r#"{"raw_version":1,"textures":{"/Game/T/A.A":{},"/Game/T/Dummy/W.W":{}}}"#);
+}
+
+fn click(u: &mut Ui, what: &'static str) {
+    let at = u.cx.debug_bounds(what).unwrap_or_else(|| panic!("{what} is not drawn")).center();
+    u.cx.simulate_click(at, Modifiers::default());
+    u.settle();
+}
+
+#[gpui::test]
+fn materials_of_unreal(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["Tex/a.png", "UE/P.uproject"]);
+    unreal(&u.root.clone());
+    let rules = u.root.join("UE").join(crate::ue::SETTINGS);
+    put(&rules, r#"{"version":1,"parents":{"/Game/M/MM":{"texture":["Keep"]}}}"#);
+    // The only one in the project is found by itself, and nothing is written for that.
+    click(&mut u, "open-ue");
+    u.until("read", |m| m.ue_front() && m.ue.shown.len() == 4);
+    assert!(!u.root.join(clio_catalog::SHARED).exists());
+    let names = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.ue.shown.iter().map(|i| m.ue.list.as_ref().unwrap().materials[*i].name.clone()).collect::<Vec<_>>());
+    assert_eq!(names(&mut u), ["MI_Leaf", "MI_None", "MI_Wall", "MI_Wood"]);
+    for (chip, want) in [("ue-only-1", "MI_Wood"), ("ue-only-2", "MI_Leaf"), ("ue-only-3", "MI_Wall"), ("ue-only-4", "MI_None"), ("ue-only-5", "MI_Leaf")] {
+        click(&mut u, chip);
+        assert_eq!(names(&mut u), [want]);
+    }
+    click(&mut u, "ue-only-0");
+    // The search box is one of its own.
+    u.keys("ctrl-f");
+    u.cx.simulate_input("wo, wall");
+    u.settle();
+    assert_eq!(names(&mut u), ["MI_Wall", "MI_Wood"]);
+    assert!(u.main.read_with(u.cx, |m, _| m.tabs.cur().query.text.is_empty()));
+    u.keys("escape escape");
+    assert_eq!(names(&mut u).len(), 4);
+    // By key to the last one, and another colour for it.
+    u.keys("end");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.ue.at.clone()).as_deref(), Some("/Game/M/Prop/MI_Wood"));
+    let text = |_: &Ui| fs::read_to_string(&rules).unwrap();
+    assert!(u.cx.debug_bounds("ue-auto").is_none());
+    click(&mut u, "ue-base-1");
+    assert!(text(&u).contains("\"Tint\"") && text(&u).contains("Keep"));
+    click(&mut u, "ue-auto");
+    assert!(!text(&u).contains("Tint") && text(&u).contains("Keep"));
+    // Choosing the automatic one says nothing more than that.
+    click(&mut u, "ue-base-1");
+    click(&mut u, "ue-base-0");
+    assert!(!text(&u).contains("materials"));
+    // Stand-ins go into the same file.
+    u.main.update(u.cx, |m, cx| m.set_placeholder("/Game/T/Dummy", true, cx));
+    assert!(text(&u).contains("/Game/T/Dummy") && text(&u).contains("Keep"));
+    // Files come to the front again with a folder; the tab stays until it is closed.
+    u.go("Tex");
+    assert!(u.main.read_with(u.cx, |m, _| m.ue.open && !m.ue_front()));
+    click(&mut u, "open-ue");
+    u.keys("ctrl-w");
+    assert!(u.main.read_with(u.cx, |m, _| !m.ue.open && m.tabs.list.len() == 1));
+    // Another one is remembered for everybody.
+    put(&u.root.join("Other/Q.uproject"), "{}");
+    let q = u.root.join("Other/Q.uproject");
+    click(&mut u, "open-ue");
+    u.main.update(u.cx, |m, cx| m.use_uproject(&q, cx));
+    u.until("empty", |m| m.ue.uproject.as_ref() == Some(&q) && m.ue.list.is_none());
+    assert!(fs::read_to_string(u.root.join(clio_catalog::SHARED)).unwrap().contains("Other/Q.uproject"));
+}

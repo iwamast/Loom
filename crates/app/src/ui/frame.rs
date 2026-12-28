@@ -319,7 +319,7 @@ impl Main {
                 div().flex_none().flex().items_center().gap(s(6.0)).pl(s(12.0)).pr(s(16.0)).child(icon("logo", 20.0, t.logo))
                     .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child("Cliotheca")),
             )
-            .child(div().flex_1().min_w_0().flex().justify_center().children(self.open.is_some().then(|| self.search_box(window, cx))))
+            .child(div().flex_1().min_w_0().flex().justify_center().children(self.open.is_some().then(|| if self.ue_front() { self.materials_search(window, cx) } else { self.search_box(window, cx) })))
             .child(div().w(s(16.0)).flex_none())
             .children((f32::from(window.viewport_size().width) / t.scale >= LABEL_FROM).then(|| div().flex_none().pr(s(8.0)).text_size(s(t.size_list)).quiet(t.dim).child("プロジェクト")))
             .child(project)
@@ -412,6 +412,8 @@ impl Render for Main {
             self.homeless_view(&why, cx)
         } else if setup {
             div().size_full().flex().flex_col().child(self.tab_strip(cx)).child(self.setup_view(window, cx))
+        } else if self.ue_front() {
+            div().size_full().flex().flex_col().child(self.tab_strip(cx)).child(self.materials_view(window, cx))
         } else if self.open.is_none() {
             let strip = self.setup.is_some().then(|| self.tab_strip(cx));
             div().size_full().flex().flex_col().children(strip).child(div().flex_1().min_h_0().child(self.welcome(cx)))
@@ -430,7 +432,7 @@ impl Render for Main {
             m.request(w)
         }), |_, _, _, _| {}).absolute().size_0();
         let wide = self.details_shown(window);
-        let details = (!setup).then(|| if wide { self.details(details_w, window, cx).into_any_element() } else { self.details_strip(cx).into_any_element() });
+        let details = (!setup).then(|| if wide && self.ue_front() { self.material_details(details_w, window, cx).into_any_element() } else if wide { self.details(details_w, window, cx).into_any_element() } else { self.details_strip(cx).into_any_element() });
         self.help.on(Layer::Quick);
         let quick = self.quick.is_open().then(|| self.quick_panel(window, cx));
         self.help.on(Layer::Dialog);

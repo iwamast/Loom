@@ -37,10 +37,7 @@ impl Main {
 
     pub(super) fn details(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = th();
-        let head = band("詳細").mx(s(6.0)).mt(s(6.0)).pl(s(12.0)).pr(s(4.0)).h(s(30.0))
-            .child(icon_button("fold", "fold", "右にたたむ", false).on_click(cx.listener(|m, _, _, cx| m.fold_details(false, cx))));
-        let panel = div().id("details-panel").w(s(width)).flex_none().h_full().overflow_y_scroll().bg(rgb(t.aside)).border_1().border_color(rgb(t.pane_edge));
-        let panel = panel.rounded(s(t.r_panel)).flex().flex_col().text_size(s(t.size_list)).child(head);
+        let panel = head_of_details(width, cx);
         let copy = button("copy", "パスをコピー").tooltip(tip(self.set.keys.hint("選択したもののパスをコピー", "copy-path"))).flex_1().justify_center().h(s(28.0)).on_click(cx.listener(|m, _, _, cx| m.copy_paths(&m.selection(), cx)));
         if self.tabs.cur().selected.len() > 1 {
             let sum = self.tabs.cur().selected.iter().filter_map(|r| self.entry(r)).map(|e| e.size).sum();
@@ -96,6 +93,15 @@ impl Main {
             .child(tags)
             .child(div().flex_none().flex().flex_wrap().gap(s(6.0)).p(s(12.0)).children(open).child(copy).child(reveal))
     }
+}
+
+/// The panel with nothing but its title.
+pub(super) fn head_of_details(width: f32, cx: &mut Context<Main>) -> Stateful<Div> {
+    let t = th();
+    let head = band("詳細").mx(s(6.0)).mt(s(6.0)).pl(s(12.0)).pr(s(4.0)).h(s(30.0))
+        .child(icon_button("fold", "fold", "右にたたむ", false).on_click(cx.listener(|m, _, _, cx| m.fold_details(false, cx))));
+    let panel = div().id("details-panel").w(s(width)).flex_none().h_full().overflow_y_scroll().bg(rgb(t.aside)).border_1().border_color(rgb(t.pane_edge));
+    panel.rounded(s(t.r_panel)).flex().flex_col().text_size(s(t.size_list)).child(head)
 }
 
 pub(super) fn kind_name(e: &Entry) -> String {
