@@ -90,7 +90,23 @@ Normal と ORM は未対応（将来の候補）。JSON の `textures` に項目
 
 ## JSON の形式
 Arkitekt のマテリアルカタログ（`catalog_version` 1）に合わせてある。Maya のウィンドウは、Arkitekt が書き出した `catalog.json` も読める。
-Arkitekt でも読めるが、モデルのスロットごとの既定マテリアル（`meshes`）は空なので、Arkitekt で使うには Arkitekt 側の対応が必要。
+`meshes` は Arkitekt のモジュール ID で引く表なので空にし、代わりに UE のパスで引く `ue_meshes` を付ける。Arkitekt で使うには Arkitekt 側の対応が必要。
+
+```json
+"ue_meshes": {
+  "/Game/Environment/Mesh/SM_Barrel": [
+    {"slot": "MI_Prop_Barrel", "imported": "MI_Prop_Barrel", "default": "/Game/Environment/Material/Prop/MI_Prop_Barrel"},
+    {"slot": "Metal", "imported": "Metal", "default": null}
+  ]
+},
+"mesh_seconds": 12.3
+```
+
+- キーはメッシュのパッケージパス。`default` もパッケージパスで、`materials` の `path` と同じ書き方（`.アセット名` は付かない）
+- 値はスロットの一覧で、UE のマテリアル番号の順。`slot` は今のスロット名、`imported` は取り込んだときのスロット名
+- `default` は、何も割り当てていなければ `null`。`/Engine/...` など、`materials` にないマテリアルのこともある
+- `/Game` 以下のすべての StaticMesh が対象。`ue_export_all.bat` で書き出したときだけ付き、コンテンツブラウザで選んで書き出したときはキー自体がない
+
 以前の形式（`version` 1）の JSON は読めない。UE からもう一度書き出す。
 
 ## テスト

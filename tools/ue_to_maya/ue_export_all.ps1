@@ -68,7 +68,8 @@ $found = @($data.materials | Where-Object { $_.source_info.base_color.first }).C
 $png = @($data.materials | Where-Object { $_.texture_files.base_color }).Count
 $solid = @($data.materials | Where-Object { $_.use_texture -eq $false }).Count
 Write-Host ("マテリアル {0} 個（BaseColor：元ファイルあり {1} 個、PNG に書き出し {2} 個、単色 {3} 個）" -f @($data.materials).Count, $found, $png, $solid)
-if (-not $ApplyOnly) { Write-Host ("全体 {0:N1} 秒（うち書き出し {1:N1} 秒、残りは UE の起動と終了）" -f $total, $data.seconds) }
+if (-not $ApplyOnly) { Write-Host ("全体 {0:N1} 秒（うちマテリアルとメッシュの書き出し {1:N1} 秒、残りは UE の起動と終了）" -f $total, $data.seconds) }
+if ($null -ne $data.ue_meshes) { Write-Host ("メッシュ {0} 個（読み込み {1:N1} 秒）" -f @($data.ue_meshes.PSObject.Properties).Count, $data.mesh_seconds) }
 foreach ($warning in $data.warnings) { Write-Host "注意：$warning" -ForegroundColor Yellow }
 Write-Host "出力: $out"
 Write-Host "親マテリアルとパラメータ名の一覧: $(Join-Path (Split-Path -Parent $out) 'parents.txt')"
