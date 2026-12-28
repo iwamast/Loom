@@ -27,7 +27,12 @@ pub struct MeshData {
     /// Counted only on request.
     pub uv_sets: u32,
     pub materials: u32,
+    /// Frames in a second, and the animations.
+    pub clips: (f64, Vec<Clip>),
 }
+
+/// Name, first and last frame.
+pub type Clip = (String, i32, i32);
 
 fn finish(mut verts: Vec<Vertex>, parts: usize, vertices: usize, meters: bool) -> Result<MeshData> {
     if verts.is_empty() {
@@ -47,7 +52,7 @@ fn finish(mut verts: Vec<Vertex>, parts: usize, vertices: usize, meters: bool) -
     if !(min.is_finite() && max.is_finite()) {
         bail!("non-finite positions");
     }
-    Ok(MeshData { verts, min, max, parts: parts as u32, vertices: vertices as u64, meters, uvs: vec![], uv_sets: 0, materials: 0 })
+    Ok(MeshData { verts, min, max, parts: parts as u32, vertices: vertices as u64, meters, uvs: vec![], uv_sets: 0, materials: 0, clips: Default::default() })
 }
 
 /// `more` also reads UVs and counts materials.
@@ -123,6 +128,23 @@ fn load_obj(path: &Path, more: bool) -> Result<MeshData> {
     Ok(MeshData { uv_sets: any as u32, uvs, materials, ..finish(verts, parts, vertices, false)? })
 }
 
+/// Known without reading any curve. Those that hold none are left out.
+fn clips_of(s: &ufbx::Scene) -> (f64, Vec<Clip>) {
+    let fps = Some(s.settings.frames_per_second).filter(|f| f.is_finite() && *f > 0.0).unwrap_or(24.0);
+    let whole = |t: f64| (t * fps).round() as i32;
+    let has = |t: &ufbx::AnimStack| t.time_end > t.time_begin && t.layers.iter().flat_map(|l| &l.anim_values).any(|v| v.curves.iter().any(|c| c.is_some()));
+    (fps, s.anim_stacks.iter().filter(|t| has(t)).map(|t| (t.element.name.to_string(), whole(t.time_begin), whole(t.time_end))).collect())
+}
+
+/// Of a file that has no triangles.
+pub fn clips(path: &Path) -> Result<(f64, Vec<Clip>)> {
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx")) {
+        bail!("no animation");
+    }
+    let opts = ufbx::LoadOpts { ignore_animation: true, ignore_geometry: true, ignore_embedded: true, ..Default::default() };
+    Ok(clips_of(&*ufbx::load_memory(&std::fs::read(path)?, opts).map_err(|e| anyhow!("ufbx: {}", e.description))?))
+}
+
 fn load_fbx(path: &Path, more: bool) -> Result<MeshData> {
     let opts = ufbx::LoadOpts {
         target_axes: ufbx::CoordinateAxes::right_handed_y_up(),
@@ -138,6 +160,7 @@ fn load_fbx(path: &Path, more: bool) -> Result<MeshData> {
     let mut tri = vec![];
     let (mut parts, mut vertices) = (0, 0);
     let (mut uvs, mut uv_sets, mut materials) = (vec![], 0, std::collections::HashSet::new());
+    let mended = crate::anim::mended(&scene);
     for node in &scene.nodes {
         let Some(mesh) = &node.mesh else { continue };
         if !node.visible {
@@ -147,7 +170,7 @@ fn load_fbx(path: &Path, more: bool) -> Result<MeshData> {
         vertices += mesh.num_vertices;
         uv_sets = uv_sets.max(mesh.uv_sets.len());
         materials.extend(node.materials.iter().map(|m| m.element.element_id));
-        let to_world = &node.geometry_to_world;
+        let to_world = &crate::anim::placed(node, &mended);
         let nrm_m = ufbx::matrix_for_normals(to_world);
         for &face in &mesh.faces {
             let n = ufbx::triangulate_face_vec(&mut tri, mesh, face) as usize;
@@ -169,7 +192,7 @@ fn load_fbx(path: &Path, more: bool) -> Result<MeshData> {
         }
     }
     let uvs = if uv_sets > 0 { uvs.into_iter().map(|v| [v.x as f32, v.y as f32]).collect() } else { vec![] };
-    Ok(MeshData { uvs, uv_sets: uv_sets as u32, materials: materials.len() as u32, ..finish(verts, parts, vertices, true)? })
+    Ok(MeshData { uvs, uv_sets: uv_sets as u32, materials: materials.len() as u32, clips: clips_of(&scene), ..finish(verts, parts, vertices, true)? })
 }
 
 #[cfg(test)]

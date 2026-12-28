@@ -81,6 +81,11 @@ pub struct Stage {
     pub grid: bool,
     pub numbers: bool,
     pub person: bool,
+    pub bones: bool,
+    /// The animation begins again after its end.
+    pub loops: bool,
+    /// 1 is as fast as it is meant.
+    pub speed: f32,
     /// 0xRRGGBB: behind everything, and of the lines.
     pub ground: u32,
     pub ink: u32,
@@ -90,7 +95,7 @@ pub struct Stage {
 
 impl Default for Stage {
     fn default() -> Self {
-        Self { look: Look::Lit, paint: Paint::Clay, light: Light::default(), view: View::Persp, grid: true, numbers: true, person: true, ground: 0x131313, ink: 0x6c6e74, font: "Segoe UI".into() }
+        Self { look: Look::Lit, paint: Paint::Clay, light: Light::default(), view: View::Persp, grid: true, numbers: true, person: true, bones: false, loops: true, speed: 1.0, ground: 0x131313, ink: 0x6c6e74, font: "Segoe UI".into() }
     }
 }
 
@@ -110,6 +115,19 @@ pub enum Cmd {
     ActualSize,
     /// Forgets the content and frees its memory.
     Close,
+    /// The animation of a model: whether it runs, which one, and from which frame on (else from where it is).
+    /// `turn` counts these up.
+    Play { turn: u64, on: bool, take: usize, from: Option<i32> },
+}
+
+/// An animation, in frames with the numbers of the file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Take {
+    pub name: String,
+    pub start: i32,
+    pub end: i32,
+    /// The first and the last frame between which anything changes.
+    pub moves: (i32, i32),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -129,6 +147,11 @@ pub struct Info {
     pub meters: bool,
     /// Pictures that the materials name.
     pub textures: Vec<Texture>,
+    pub bones: u32,
+    /// Those in which anything moves.
+    pub takes: Vec<Take>,
+    /// Frames in a second.
+    pub fps: f64,
 }
 
 /// A picture as a model names it: from the folder of the model, and on the computer where it was made.
@@ -147,13 +170,16 @@ pub enum Event {
     Ready { hwnd: isize },
     /// Drawn and ready to be shown.
     Loaded { seq: u64, info: Info },
-    Failed { seq: u64, error: String, busy: bool },
+    /// `info`: what is known about it anyway.
+    Failed { seq: u64, error: String, busy: bool, info: Option<Info> },
     /// Screen pixels per image pixel.
     Zoom(f32),
     /// The wheel changed how fast one flies, in metres per second.
     Speed(f32),
     /// One of the pictures of the model with this number is there, or cannot be read.
     Texture { seq: u64, n: usize, error: Option<String> },
+    /// Which frame is seen, and whether it goes on from there. `turn`: of the last `Cmd::Play`.
+    Frame { seq: u64, turn: u64, take: usize, frame: i32, on: bool },
     /// The light was turned with the mouse, and stands at so many degrees.
     Turned(f32),
     /// The panorama is in use. `strip` has `STRIP` pixels of three bytes each, written with two digits for each byte.

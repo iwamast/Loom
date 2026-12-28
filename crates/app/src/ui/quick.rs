@@ -31,6 +31,8 @@ struct Item {
     /// Request number; replies to older ones are ignored.
     seq: u64,
     load: Load,
+    /// Known although it cannot be shown.
+    facts: Option<Info>,
 }
 
 #[derive(Default)]
@@ -110,17 +112,18 @@ impl Main {
                     q.show(true);
                 }
             }
-            ViewerEvent::Failed { seq, error, busy } => {
+            ViewerEvent::Failed { seq, error, busy, info } => {
                 if let Some(i) = q.item.as_mut().filter(|i| i.seq == seq) {
                     log(|| format!("quick look {} failed: {error}", i.rel));
                     // When the other program finishes writing, the change itself opens the file again.
+                    i.facts = info;
                     i.load = Load::Failed(if busy { "ほかのアプリが書き込み中です".into() } else { error });
                     q.show(false);
                 }
             }
             ViewerEvent::Zoom(z) => q.zoom = z,
             // Only in a window for models.
-            ViewerEvent::Speed(_) | ViewerEvent::Texture { .. } | ViewerEvent::Turned(_) | ViewerEvent::Panorama { .. } | ViewerEvent::NoPanorama { .. } => {}
+            ViewerEvent::Speed(_) | ViewerEvent::Texture { .. } | ViewerEvent::Turned(_) | ViewerEvent::Frame { .. } | ViewerEvent::Panorama { .. } | ViewerEvent::NoPanorama { .. } => {}
             ViewerEvent::Exited => {
                 log(|| "viewer exited".into());
                 (q.viewer, q.hwnd) = (None, 0);
@@ -177,7 +180,7 @@ impl Main {
             })
             .detach();
         }
-        self.quick.item = Some(Item { rel: e.rel, key: e.key, seq, load });
+        self.quick.item = Some(Item { rel: e.rel, key: e.key, seq, load, facts: None });
         cx.notify();
     }
 
@@ -275,7 +278,7 @@ impl Main {
         let Some((rel, message, info)) = self.quick.item.as_ref().map(|i| match &i.load {
             Load::Waiting => (i.rel.clone(), Some(("読み込み中…".to_string(), false)), None),
             Load::Done(info) => (i.rel.clone(), None, Some(info.clone())),
-            Load::Failed(_) => (i.rel.clone(), Some((NO_PREVIEW.to_string(), true)), None),
+            Load::Failed(_) => (i.rel.clone(), Some((NO_PREVIEW.to_string(), true)), i.facts.clone()),
             Load::Online => (i.rel.clone(), Some(("オンラインのみのファイルかもしれません。表示するとダウンロードします".to_string(), false)), None),
         }) else {
             return div().into_any_element();
@@ -447,10 +450,14 @@ impl Main {
                 rows.push(("寸法", dimensions(s, i.meters)));
             }
         }
+        if let Some(t) = i.takes.first() {
+            let first = super::play::length(t, i.fps);
+            rows.push(("アニメーション", if i.takes.len() > 1 { format!("{} 本。最初は {first}", i.takes.len()) } else { first }));
+        }
         rows.push(("サイズ", listing::file_size(e.size)));
         rows.push(("更新日時", local_time(e.mtime)));
         let rows = rows.into_iter().map(|(k, v)| {
-            div().flex().gap(s(8.0)).child(div().w(s(70.0)).flex_none().quiet(t.faint).child(k))
+            div().flex().gap(s(8.0)).child(div().w(s(84.0)).flex_none().quiet(t.faint).child(k))
                 .child(div().flex_1().min_w_0().pt(s(1.0)).font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(v))
         });
         let help: &[&str] = match e.kind {

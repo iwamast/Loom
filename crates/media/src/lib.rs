@@ -1,4 +1,5 @@
 //! Reading textures and meshes, shared by the thumbnail worker and the viewer.
+pub mod anim;
 pub mod mesh;
 pub mod model;
 pub mod tex;

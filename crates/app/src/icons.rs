@@ -44,6 +44,11 @@ const ICONS: &[(&str, &str, &str)] = &[
     ("minimize", "1.6", r#"<path d="M4 12h16"/>"#),
     ("maximize", "1.6", r#"<rect x="4.500" y="4.500" width="15" height="15"/>"#),
     ("restore", "1.6", r#"<rect x="4" y="8" width="12" height="12"/><path d="M8 8V4h12v12h-4"/>"#),
+    ("play", "0", r#"<path fill="black" d="M7 4l13 8-13 8z"/>"#),
+    ("pause", "0", r#"<path fill="black" d="M6 4h4.5v16H6zM13.500 4H18v16h-4.500z"/>"#),
+    ("frame-back", "0", r#"<path fill="black" d="M5 5h2.500v14H5zM19 5v14L9 12z"/>"#),
+    ("frame-next", "0", r#"<path fill="black" d="M16.500 5H19v14h-2.500zM5 5l10 7-10 7z"/>"#),
+    ("loop", "2", r#"<path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3"/>"#),
     ("right", "2.5", r#"<path d="M9 5l7 7-7 7"/>"#),
     ("down", "2.5", r#"<path d="M5 9l7 7 7-7"/>"#),
 ];

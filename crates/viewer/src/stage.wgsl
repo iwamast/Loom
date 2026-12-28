@@ -5,7 +5,7 @@ struct Look {
     // Towards the eye in a flat view; w: whether it is one.
     back: vec4<f32>,
     ink: vec4<f32>,
-    // Wire on, first corner sets, unused.
+    // Wire on, then the size of the picture, unused.
     wire: vec4<f32>,
     // Where the plain light stands beside the eye; w: how bright.
     light: vec4<f32>,
@@ -145,6 +145,37 @@ struct T { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @loca
     let a = textureSample(letters, letters_s, i.uv).r * i.a;
     if (a < 0.004) { discard; }
     return vec4(look.ink.rgb * 2.2, a);
+}
+
+// Bones: over everything, as thick from afar as from near.
+struct S { @builtin(position) clip: vec4<f32>, @location(0) @interpolate(linear) at: vec2<f32>, @location(1) @interpolate(flat) ends: vec4<f32>, @location(2) @interpolate(flat) half: f32 };
+@vertex fn stick_vs(@location(0) a: vec3<f32>, @location(1) b: vec3<f32>, @location(2) half: f32, @builtin(vertex_index) i: u32) -> S {
+    var p = look.clip * vec4(a - look.origin.xyz, 1.0);
+    var q = look.clip * vec4(b - look.origin.xyz, 1.0);
+    let near = 1e-4;
+    var o: S;
+    if (max(p.w, q.w) < near) { return o; }
+    // Only what is in front of the eye.
+    if (p.w < near) { p = mix(p, q, (near - p.w) / (q.w - p.w)); }
+    if (q.w < near) { q = mix(q, p, (near - q.w) / (p.w - q.w)); }
+    let size = look.wire.yz;
+    let s = vec2(0.5, -0.5) * p.xy / p.w * size;
+    let e = vec2(0.5, -0.5) * q.xy / q.w * size;
+    let l = distance(s, e);
+    let along = select(vec2(1.0, 0.0), (e - s) / max(l, 1e-6), l > 1e-3);
+    let c = array(vec2(-1., -1.), vec2(1., -1.), vec2(1., 1.), vec2(-1., -1.), vec2(1., 1.), vec2(-1., 1.))[i];
+    o.at = select(s, e, c.x > 0.0) + (along * c.x + vec2(-along.y, along.x) * c.y) * (half + 1.0);
+    // As near as can be: nothing hides it.
+    o.clip = vec4(o.at * vec2(2.0, -2.0) / size, 1.0, 1.0);
+    o.ends = vec4(s, e);
+    o.half = half;
+    return o;
+}
+@fragment fn stick_fs(i: S) -> @location(0) vec4<f32> {
+    let l = i.ends.zw - i.ends.xy;
+    let d = i.at - i.ends.xy;
+    let away = length(d - l * clamp(dot(d, l) / max(dot(l, l), 1e-9), 0.0, 1.0));
+    return vec4(0.941, 0.784, 0.376, 1.0 - smoothstep(i.half - 0.5, i.half + 0.5, away));
 }
 
 struct Uv { at: vec2<f32>, view: vec2<f32>, zoom: f32, unit: f32 };

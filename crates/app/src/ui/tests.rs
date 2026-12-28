@@ -3389,3 +3389,69 @@ fn long_names_of_tiles_go_on_below(cx: &mut TestAppContext) {
     u.go("D");
     assert_eq!(lines(&mut u), 1);
 }
+
+#[gpui::test]
+fn animations_of_the_model_window(cx: &mut TestAppContext) {
+    use clio_viewer::{Event as E, Info, Take};
+    let mut u = ui(cx, &["a.fbx", "b.fbx"]);
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    let take = |name: &str, start, end, moves| Take { name: name.into(), start, end, moves };
+    let info = |takes: Vec<Take>, bones| Info { triangles: 12, takes, bones, fps: 30.0, ..Default::default() };
+    let now = |u: &mut Ui| in_model(u, |w, _, _| (w.playing.on, w.playing.take, w.playing.frame));
+    let has = |u: &mut Ui, id| {
+        let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+        VisualTestContext::from_window(h.into(), u.cx).debug_bounds(id).is_some()
+    };
+    // Nothing moves: no bar, and no keys for it.
+    let come = |u: &mut Ui, i: Info| in_model(u, |w, _, cx| w.hears(|seq| E::Loaded { seq, info: i }, cx));
+    come(&mut u, info(vec![], 0));
+    press_there(&mut u, "space .");
+    assert_eq!((now(&mut u), has(&mut u, "play")), ((false, 0, 0), false));
+    click_model(&mut u, "bones");
+    assert!(!in_model(&mut u, |w, _, _| w.stage.bones));
+
+    press_there(&mut u, "right");
+    come(&mut u, info(vec![take("Idle", 101, 141, (101, 120))], 7));
+    assert_eq!((now(&mut u), has(&mut u, "play"), has(&mut u, "take")), ((false, 0, 101), true, false));
+    press_there(&mut u, "space");
+    assert_eq!(now(&mut u), (true, 0, 101));
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Frame { seq, turn: 1, take: 0, frame: 110, on: true }, cx));
+    // One frame on: it stops there. What the viewer said before it heard of that does not count.
+    press_there(&mut u, ".");
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Frame { seq, turn: 1, take: 0, frame: 112, on: true }, cx));
+    assert_eq!(now(&mut u), (false, 0, 111));
+    press_there(&mut u, ", ,");
+    assert_eq!(now(&mut u), (false, 0, 109));
+    // The middle of the track; then the arrows still go to the next model.
+    click_model(&mut u, "frames");
+    assert_eq!(now(&mut u), (false, 0, 121));
+    // A button that was pressed before does not take the key away.
+    click_model(&mut u, "loop");
+    click_model(&mut u, "speed-0");
+    click_model(&mut u, "bones");
+    press_there(&mut u, "space");
+    assert_eq!(now(&mut u), (true, 0, 121));
+    assert_eq!(in_model(&mut u, |w, _, _| (w.stage.loops, w.stage.speed, w.stage.bones)), (false, 0.25, true));
+    assert_eq!(u.main.read_with(u.cx, |m, _| (m.layout.loops, m.layout.speed, m.layout.bones)), (false, 0.25, true));
+
+    // Saved again: the viewer tells what it kept.
+    in_model(&mut u, |w, window, cx| w.show(w.item.clone(), true, window, cx));
+    come(&mut u, info(vec![take("Idle", 101, 141, (101, 120)), take("Run", 0, 20, (0, 20))], 7));
+    assert_eq!(now(&mut u), (true, 0, 121));
+    // Another one from the list begins at its beginning and goes on playing.
+    click_model(&mut u, "take");
+    click_model(&mut u, "take-1");
+    assert_eq!(now(&mut u), (true, 1, 0));
+    click_model(&mut u, "play");
+    assert_eq!(now(&mut u), (false, 1, 0));
+
+    press_there(&mut u, "left");
+    assert_eq!(in_model(&mut u, |w, _, _| w.item.rel.clone()), "a.fbx");
+    // Nothing but bones: they are seen, whatever was chosen, and that stays as it was.
+    in_model(&mut u, |w, _, cx| w.keep(|s| s.bones = false, cx));
+    come(&mut u, Info { triangles: 0, ..info(vec![take("Idle", 0, 80, (0, 80))], 112) });
+    assert_eq!(now(&mut u), (false, 0, 0));
+    click_model(&mut u, "bones");
+    assert!(!in_model(&mut u, |w, _, _| w.stage.bones));
+}

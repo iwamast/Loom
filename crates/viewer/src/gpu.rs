@@ -21,6 +21,7 @@ const UV_UNIT: f32 = 2048.0;
 pub const UV_ROOM: f32 = UV_UNIT * 1.08;
 
 pub struct Gpu {
+    bend: std::sync::OnceLock<wgpu::ComputePipeline>,
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
@@ -156,6 +157,7 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits: wgpu::Limits {
                 max_buffer_size: has.max_buffer_size,
+                max_storage_buffer_binding_size: has.max_storage_buffer_binding_size,
                 max_texture_dimension_2d: has.max_texture_dimension_2d,
                 ..Default::default()
             },
@@ -242,6 +244,7 @@ impl Gpu {
             mip16,
             smooth: sampler(wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear),
             sharp: sampler(wgpu::FilterMode::Nearest, wgpu::MipmapFilterMode::Nearest),
+            bend: Default::default(),
             instance,
             adapter,
             device,
@@ -336,7 +339,13 @@ impl Gpu {
 
     /// In steps, so that no second copy of everything is needed on the way.
     pub fn vertices(&self, bytes: &[u8]) -> wgpu::Buffer {
-        let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+        self.keep(bytes, wgpu::BufferUsages::VERTEX)
+    }
+
+    pub fn keep(&self, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        let usage = usage | wgpu::BufferUsages::COPY_DST;
+        #[cfg(test)]
+        let usage = usage | wgpu::BufferUsages::COPY_SRC;
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: bytes.len() as u64, usage, mapped_at_creation: false });
         for (i, c) in bytes.chunks(STEP).enumerate() {
             self.queue.write_buffer(&buf, (i * STEP) as u64, c);
@@ -345,8 +354,24 @@ impl Gpu {
         buf
     }
 
+    /// Made with the first model that needs it.
+    pub fn bend(&self) -> &wgpu::ComputePipeline {
+        self.bend.get_or_init(|| {
+            let module = &self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("bend.wgsl").into()) });
+            #[cfg(test)]
+            for m in pollster::block_on(module.get_compilation_info()).messages {
+                panic!("{m:?}");
+            }
+            self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module, entry_point: Some("bend"), compilation_options: Default::default(), cache: None })
+        })
+    }
+
     pub fn targets<'a>(&self, size: (u32, u32), targets: &'a mut Option<Targets>) -> &'a Targets {
         if targets.as_ref().is_none_or(|t| t.size != size) {
+            // The old ones first, or their memory would stay beside that of the new ones.
+            if targets.take().is_some() {
+                self.settle();
+            }
             let att = wgpu::TextureUsages::RENDER_ATTACHMENT;
             let make = |f| self.texture(size, f, 1, SAMPLES, att).create_view(&Default::default());
             *targets = Some(Targets { size, msaa: make(self.format), depth: make(DEPTH) });

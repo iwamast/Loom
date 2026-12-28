@@ -7,15 +7,17 @@ mod controls;
 mod gpu;
 mod grid;
 mod man;
+mod motion;
 mod orbit;
 mod skin;
 mod stage;
 
 use camera::{Camera, Flat};
-use clio_viewer::{Cmd, Event, Info, Look, Opts, Paint, STRIP, Stage, Texture};
+use clio_viewer::{Cmd, Event, Info, Look, Opts, Paint, STRIP, Stage, Take, Texture};
 use controls::{Button, Drag, With};
 use glam::{Vec2, Vec3};
 use gpu::{Content, Gpu};
+use motion::{Play, Reel};
 use orbit::Orbit;
 use skin::{Panorama, Skin};
 use raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
@@ -26,7 +28,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{CreateSolidBrush, ScreenToClient, ValidateRect};
+use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmFlush, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, MONITOR_DEFAULTTONULL, MonitorFromPoint, ScreenToClient, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_MENU, VK_SHIFT};
@@ -64,6 +67,11 @@ struct State {
     sky: Option<(PathBuf, Arc<Panorama>)>,
     want_sky: Option<PathBuf>,
     turned: bool,
+    play: Play,
+    /// When it was last moved on.
+    played: Option<std::time::Instant>,
+    /// Around what moves, as it is now.
+    around: Option<(Vec3, Vec3)>,
 }
 
 /// Pictures on the surface of the model that is shown.
@@ -100,8 +108,14 @@ impl State {
 
     fn frame(&mut self) {
         if let Some(Content::Model(m)) = self.shown.as_deref().map(|s| &s.content) {
-            self.orbit.frame(m.center(), m.radius(), self.size);
+            let (min, max) = self.around.unwrap_or((m.min, m.max));
+            self.orbit.frame((min + max) * 0.5, ((max - min).length() * 0.5).max(1e-5), self.size);
         }
+    }
+
+    /// Whether the animation runs where one can see it.
+    fn plays(&self) -> bool {
+        self.play.on && !UNSEEN.load(Relaxed) && self.size.0 > 0 && self.size.1 > 0 && self.shown.as_ref().is_some_and(|s| !s.info.takes.is_empty())
     }
 
     /// Size of the whole (possibly tiled) image and of the window, if a texture is shown.
@@ -180,6 +194,16 @@ fn command(c: Cmd) {
         Cmd::Fit => change(|s| {
             (s.cam, s.flat, s.uv) = Default::default();
             s.frame();
+        }),
+        Cmd::Play { turn, on, take, from } => change(|s| {
+            let Some(t) = s.shown.as_ref().and_then(|x| x.info.takes.get(take)).cloned() else { return };
+            if !s.play.on {
+                s.played = None;
+            }
+            let at = from.map_or(if s.play.take == take { s.play.frame } else { t.start as f64 }, f64::from).clamp(t.start as f64, t.end as f64);
+            // From the end it can only go on from the beginning.
+            let frame = if !on { at.round() } else if at >= t.end as f64 { t.start as f64 } else { at };
+            s.play = Play { turn, on, take, frame };
         }),
         Cmd::ActualSize => change(|s| s.flat.zoom = Some(1.0)),
         Cmd::Close => change(|s| {
@@ -287,11 +311,17 @@ fn load_sky(image: PathBuf) {
     }
 }
 
+fn clip(c: clio_media::mesh::Clip) -> Take {
+    Take { name: c.0, start: c.1, end: c.2, moves: (c.1, c.2) }
+}
+
 fn load(path: &Path, stage: bool) -> anyhow::Result<(Info, Content)> {
     // Asked for after decoding: the drawing thread starts the GPU at the same time.
     let ready = || gpu().map_err(anyhow::Error::msg);
     if stage {
-        let m = clio_media::model::load(path)?;
+        let mut m = clio_media::model::load(path)?;
+        let rig = m.rig.take();
+        let takes: Vec<Take> = rig.iter().flat_map(|r| &r.takes).map(|t| Take { name: t.name.clone(), start: t.start, end: t.end, moves: t.moves }).collect();
         let info = Info {
             triangles: m.triangles,
             vertices: m.vertices,
@@ -301,9 +331,12 @@ fn load(path: &Path, stage: bool) -> anyhow::Result<(Info, Content)> {
             size: Some((m.max - m.min).into()),
             meters: m.meters,
             textures: m.textures.iter().map(|t| Texture { rel: t.rel.clone(), abs: t.abs.clone() }).collect(),
+            bones: rig.as_ref().map_or(0, |r| r.bones.len() as u32),
+            fps: rig.as_ref().map_or(0.0, |r| r.fps),
+            takes,
             ..Default::default()
         };
-        return Ok((info, Content::Model(stage::upload(ready()?, &m)?)));
+        return Ok((info, Content::Model(stage::upload(ready()?, &m, rig)?)));
     }
     if clio_media::is_mesh(path) {
         let m = clio_media::mesh::load(path, true)?;
@@ -315,6 +348,8 @@ fn load(path: &Path, stage: bool) -> anyhow::Result<(Info, Content)> {
             uv_sets: m.uv_sets,
             size: Some((m.max - m.min).into()),
             meters: m.meters,
+            fps: m.clips.0,
+            takes: m.clips.1.iter().cloned().map(clip).collect(),
             ..Default::default()
         };
         return Ok((info, Content::Mesh(ready()?.upload_mesh(&m)?)));
@@ -352,6 +387,12 @@ fn load_loop() {
                         s.skins.kept.clear();
                     }
                     s.skins.count += 1;
+                    let old = s.shown.take();
+                    match old.filter(|_| keep) {
+                        Some(o) => s.play.keep(&o.info.takes, &info.takes),
+                        None => s.play = Play { turn: s.play.turn, frame: info.takes.first().map_or(0.0, |t| t.start as f64), ..Default::default() },
+                    }
+                    s.around = None;
                     s.shown = Some(Arc::new(Shown { seq, info, content }));
                     if !keep {
                         (s.cam, s.flat, s.uv) = Default::default();
@@ -365,9 +406,41 @@ fn load_loop() {
                 if !(keep && stage) {
                     change(|s| s.shown = None);
                 }
-                send(&Event::Failed { seq, busy: clio_media::is_busy(&e), error: format!("{e:#}") });
+                // A file with nothing but bones still has a length.
+                let clips = if stage { None } else { clio_media::mesh::clips(&path).ok().filter(|c| !c.1.is_empty()) };
+                let (error, info) = match clips {
+                    Some((fps, takes)) => ("骨だけのファイルです。動きは 3D ビューア（Enter）で見られます".into(), Some(Info { takes: takes.into_iter().map(clip).collect(), fps, ..Default::default() })),
+                    None => (format!("{e:#}"), None),
+                };
+                send(&Event::Failed { seq, busy: clio_media::is_busy(&e), error, info });
             }
         }
+    }
+}
+
+/// Whether nothing of the window can be seen: minimized, on another desktop, or wholly behind others. Windows does not
+/// tell a window inside of another one about that.
+fn hidden(hwnd: isize) -> bool {
+    let h = HWND(hwnd as *mut _);
+    unsafe {
+        let root = GetAncestor(h, GA_ROOT);
+        if IsIconic(root).as_bool() || !IsWindowVisible(h).as_bool() {
+            return true;
+        }
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(root, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
+        let mut r = RECT::default();
+        if cloaked != 0 || GetWindowRect(h, &mut r).is_err() {
+            return cloaked != 0;
+        }
+        // One may look through a layered window.
+        let covers = |w: HWND| !w.is_invalid() && w != root && GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_LAYERED.0 == 0;
+        let at = |a: i32, b: i32, k: i32| a + (b - a - 1) * k / 6;
+        (0..49).all(|i| {
+            let p = POINT { x: at(r.left, r.right, i % 7), y: at(r.top, r.bottom, i / 7) };
+            // Beyond all screens there is nothing.
+            MonitorFromPoint(p, MONITOR_DEFAULTTONULL).is_invalid() || covers(GetAncestor(WindowFromPoint(p), GA_ROOT))
+        })
     }
 }
 
@@ -386,10 +459,27 @@ fn draw_loop(hwnd: isize) {
     let (mut pipes, mut letters) = (None, None::<stage::Letters>);
     // For which model, state of its pictures, and paint it was made.
     let mut dress = None::<((u64, u64, Paint), skin::Dress)>;
+    let mut reel = Reel::default();
+    // What was said last about the frame, and when.
+    let mut told_frame = ((0u64, 0u64, 0usize, 0i32, false), std::time::Instant::now());
+    let (mut looked, pause) = (std::time::Instant::now(), std::time::Duration::from_millis(200));
     loop {
-        let (cam, flat, uv, opts, size, shown, zoom, staged, skins, turned) = {
+        // An animation that nobody sees stands still until somebody does.
+        if looked.elapsed() > pause && S.state.lock().unwrap().plays() {
+            while hidden(hwnd) {
+                let mut s = S.state.lock().unwrap();
+                s.played = None;
+                s = S.draw.wait_timeout(s, pause).unwrap().0;
+                if s.dirty || !s.plays() {
+                    break;
+                }
+            }
+            looked = std::time::Instant::now();
+        }
+        let (cam, flat, uv, opts, size, shown, zoom, staged, skins, turned, play) = {
             let mut s = S.state.lock().unwrap();
-            while !s.dirty {
+            while !s.dirty && !s.plays() {
+                s.played = None;
                 let Some(since) = s.fly else {
                     s = S.draw.wait(s).unwrap();
                     continue;
@@ -406,8 +496,19 @@ fn draw_loop(hwnd: isize) {
                 }
             }
             s.dirty = false;
+            if s.fly.is_some() && s.plays() {
+                let (to, since) = (keys(), s.fly.replace(std::time::Instant::now()).unwrap());
+                s.orbit.fly(to, since.elapsed().as_secs_f32().min(0.1));
+            }
+            if s.plays() {
+                let now = std::time::Instant::now();
+                let past = s.played.replace(now).map_or(0.0, |t| (now - t).as_secs_f64());
+                let (speed, loops) = s.stage.as_ref().map_or((1.0, true), |t| (t.speed as f64, t.loops));
+                let shown = s.shown.clone().unwrap();
+                s.play.go(past, &shown.info.takes, shown.info.fps, speed, loops);
+            }
             let zoom = s.image().map(|(i, v)| s.flat.scale(i, v));
-            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom, s.stage.clone().map(|t| (t, s.orbit, s.zoom.take(), s.sky.as_ref().map(|k| k.1.clone()))), (s.skins.count, s.skins.all.clone()), std::mem::take(&mut s.turned))
+            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom, s.stage.clone().map(|t| (t, s.orbit, s.zoom.take(), s.sky.as_ref().map(|k| k.1.clone()))), (s.skins.count, s.skins.all.clone()), std::mem::take(&mut s.turned), s.play)
         };
         if size.0 == 0 || size.1 == 0 {
             continue;
@@ -419,6 +520,16 @@ fn draw_loop(hwnd: isize) {
             c.desired_maximum_frame_latency = 1;
             surface.configure(&g.device, &c);
             configured = size;
+        }
+        if let Some((x, m, r)) = shown.as_ref().and_then(|x| if let Content::Model(m) = &x.content { Some((x, m, &m.motion.as_ref()?.rig)) } else { None }) {
+            // If a frame cannot be worked out, the last one stays.
+            if reel.turn(x.seq, r, play.take, play.frame).unwrap_or(false) {
+                m.put(g, &reel.pose);
+                let mut s = S.state.lock().unwrap();
+                if s.shown.as_ref().is_some_and(|y| y.seq == x.seq) {
+                    s.around = Some(motion::around(&reel.pose));
+                }
+            }
         }
         use wgpu::CurrentSurfaceTexture as C;
         match surface.get_current_texture() {
@@ -440,7 +551,7 @@ fn draw_loop(hwnd: isize) {
                         } else if dress.as_ref().is_none_or(|d| d.0 != key) {
                             dress = Some((key, p.extra(g).dress(g, &m.materials, m.has_uvs(), &skins.1, st.paint)));
                         }
-                        let mut scene = stage::Scene { model: m, letters: letters.as_ref().unwrap(), cam: *cam, uv, stage: st, dress: dress.as_ref().map(|d| &d.1), sky: sky.as_deref() };
+                        let mut scene = stage::Scene { model: m, letters: letters.as_ref().unwrap(), cam: *cam, uv, stage: st, dress: dress.as_ref().map(|d| &d.1), sky: sky.as_deref(), pose: m.motion.is_some().then_some(&reel.pose) };
                         if let Some((f, at)) = wheel {
                             let on = p.pick(g, size, &scene, *at);
                             let mut s = S.state.lock().unwrap();
@@ -454,6 +565,10 @@ fn draw_loop(hwnd: isize) {
                 }
                 g.queue.present(t);
                 let _ = g.device.poll(wgpu::PollType::wait_indefinitely());
+                // Not faster than anybody could see.
+                if play.on && unsafe { DwmFlush() }.is_err() {
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
             }
             C::Occluded => UNSEEN.store(true, Relaxed), // drawn again when it becomes visible
             _ => {
@@ -472,6 +587,12 @@ fn draw_loop(hwnd: isize) {
                 if told != s.seq {
                     told = s.seq;
                     send(&Event::Loaded { seq: s.seq, info: s.info.clone() });
+                }
+                // Nobody can read more than so many numbers in a second.
+                let now = (s.seq, play.turn, play.take, play.frame.floor() as i32, play.on);
+                if !s.info.takes.is_empty() && told_frame.0 != now && (!play.on || told_frame.0.4 != play.on || told_frame.1.elapsed().as_millis() >= 30) {
+                    told_frame = (now, std::time::Instant::now());
+                    send(&Event::Frame { seq: s.seq, turn: play.turn, take: play.take, frame: now.3, on: play.on });
                 }
                 if let Some(z) = zoom.filter(|z| *z != told_zoom) {
                     told_zoom = z;
