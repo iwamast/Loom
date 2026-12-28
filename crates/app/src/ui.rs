@@ -20,6 +20,7 @@ mod opening;
 mod pane;
 mod picker;
 mod places;
+mod play;
 mod model;
 mod quick;
 mod setup;

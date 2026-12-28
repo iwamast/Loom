@@ -1,7 +1,8 @@
 //! The window of a model: a frame of our own around what the `clio-viewer` process draws. Each window has a process of
 //! its own, which ends with it. Nothing can be drawn on top of the picture, so everything else sits around it.
 use super::light::{LightEvent, LightPanel, column_head, column_width, unread};
-use super::frame::{button, icon_button, text, window_button};
+use super::frame::{button, icon_button, text, tip, window_button};
+use super::play::Playing;
 use super::quick::dimensions;
 use super::*;
 use crate::pictures::{self, Found};
@@ -57,7 +58,7 @@ pub(super) struct ModelWindow {
     /// The models that were in the list it was opened from.
     pub list: Vec<String>,
     load: Load,
-    info: Option<Info>,
+    pub info: Option<Info>,
     /// The same file is read once more; what is seen of it stays.
     again: bool,
     /// Said until the next model.
@@ -67,6 +68,7 @@ pub(super) struct ModelWindow {
     help: bool,
     pub light: Entity<LightPanel>,
     light_open: bool,
+    pub playing: Playing,
     /// Only while the materials are shown.
     skins: Vec<Skin>,
     /// Files of the project with these names, and their keys.
@@ -121,7 +123,9 @@ impl Main {
             Some("slots") => Paint::Slots,
             _ => Paint::Clay,
         };
-        let start = self.open.as_ref().map(|o| (paint, o.project.root.clone(), o.project.shared.viewer_light.clone().unwrap_or_default())).unwrap_or_default();
+        let l = &self.layout;
+        let look = Stage { paint, bones: l.bones, loops: l.loops, speed: l.speed, ..Default::default() };
+        let start = self.open.as_ref().map(|o| (look.clone(), o.project.root.clone(), o.project.shared.viewer_light.clone().unwrap_or_default())).unwrap_or_default();
         let options = WindowOptions {
             window_bounds: Some(crate::place(self.layout.model, SIZE, cx)),
             window_min_size: Some(size(px(720.0), px(420.0))),
@@ -212,7 +216,7 @@ impl Main {
 }
 
 impl ModelWindow {
-    fn new(main: WeakEntity<Main>, home: AnyWindowHandle, item: Item, list: Vec<String>, (paint, root, saved): (Paint, PathBuf, clio_catalog::ModelLight), window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(main: WeakEntity<Main>, home: AnyWindowHandle, item: Item, list: Vec<String>, (look, root, saved): (Stage, PathBuf, clio_catalog::ModelLight), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
             _ => 0,
@@ -241,9 +245,9 @@ impl ModelWindow {
             cx.notify();
         })
         .detach();
-        let stage = Stage { paint, light: light.read(cx).light(), ..Default::default() };
+        let stage = Stage { light: light.read(cx).light(), ..look };
         let mut w = Self {
-            light, light_open: false, skins: vec![], near: vec![], skins_open: false, search: 0,
+            light, light_open: false, playing: Default::default(), skins: vec![], near: vec![], skins_open: false, search: 0,
             main, home, focus, hwnd, item: item.clone(), list, load: Load::Waiting, info: None, again: false, note: None, stage, sent: None, help: false,
             viewer: None, _events: None, child: 0, placed: Default::default(), seq: 0, since: std::time::Instant::now(), asked: std::time::Instant::now(),
         };
@@ -258,7 +262,7 @@ impl ModelWindow {
         }
     }
 
-    fn send(&mut self, c: &Cmd) {
+    pub(super) fn send(&mut self, c: &Cmd) {
         if let Some(Err(e)) = self.viewer.as_mut().map(|v| v.send(c)) {
             log(|| format!("model viewer: {e:#}")); // an Exited event follows
         }
@@ -352,6 +356,9 @@ impl ModelWindow {
                     }
                 }
             }
+            ViewerEvent::Frame { seq, .. } => if seq == self.seq {
+                self.frame_seen(e);
+            },
             ViewerEvent::Turned(deg) => {
                 // The viewer knows already.
                 self.stage.light.turn = deg;
@@ -383,10 +390,12 @@ impl ModelWindow {
             }
             ViewerEvent::Loaded { seq, info } if seq == self.seq => {
                 log(|| format!("model {} in {} ms", self.item.rel, self.since.elapsed().as_millis()));
-                (self.load, self.info, self.again) = (Load::Done, Some(info), false);
+                self.info = Some(info);
+                self.takes_came(self.again);
+                (self.load, self.again) = (Load::Done, false);
                 self.visible(true);
             }
-            ViewerEvent::Failed { seq, error, busy } if seq == self.seq => {
+            ViewerEvent::Failed { seq, error, busy, .. } if seq == self.seq => {
                 log(|| format!("model {} failed: {error}", self.item.rel));
                 // When the other program finishes writing, the change itself opens the file again.
                 let why = if busy { "ほかのアプリが書き込み中です".to_string() } else { error };
@@ -487,6 +496,27 @@ impl ModelWindow {
         all.into_iter().filter(|t| !t.1.is_empty()).collect()
     }
 
+    /// Like `change`, for what stays so the next time.
+    pub(super) fn keep(&mut self, f: impl FnOnce(&mut Stage), cx: &mut Context<Self>) {
+        self.change(f, cx);
+        let st = &self.stage;
+        let (loops, speed, bones) = (st.loops, st.speed, st.bones);
+        let _ = self.main.update(cx, |m, _| (m.layout.loops, m.layout.speed, m.layout.bones) = (loops, speed, bones));
+    }
+
+    pub(super) fn done(&self) -> bool {
+        self.load == Load::Done
+    }
+
+    pub(super) fn helping(&self) -> bool {
+        self.help
+    }
+
+    pub(super) fn list_takes(&mut self, cx: &mut Context<Self>) {
+        (self.playing.listed, self.help) = (!self.playing.listed || self.help, false);
+        cx.notify();
+    }
+
     fn change(&mut self, f: impl FnOnce(&mut Stage), cx: &mut Context<Self>) {
         f(&mut self.stage);
         self.tell_stage();
@@ -524,7 +554,10 @@ impl ModelWindow {
         match k.key.as_str() {
             "left" => self.step(-1, window, cx),
             "right" => self.step(1, window, cx),
+            "," => self.frame_by(-1, cx),
+            "." => self.frame_by(1, cx),
             _ if e.is_held => {}
+            "space" => self.play_or_stop(cx),
             "escape" if self.help => self.toggle_help(cx),
             "escape" => window.remove_window(),
             "f1" => self.toggle_help(cx),
@@ -580,7 +613,13 @@ impl ModelWindow {
         let shown = row()
             .child(on(button("grid", "グリッド"), st.grid).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.grid = !s.grid, cx))))
             .child(on(button("numbers", "数値"), st.numbers && st.grid).when(!st.grid, |b| b.opacity(0.4)).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.numbers = !s.numbers, cx))))
-            .child(on(button("person", "人型"), st.person).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.person = !s.person, cx))));
+            .child(on(button("person", "人型"), st.person).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.person = !s.person, cx))))
+            .child(match self.info.as_ref().map(|i| (i.bones, i.triangles)) {
+                // Without a mesh there is nothing else to see.
+                Some((1.., 0)) => on(button("bones", "骨"), true).tooltip(tip("骨だけのファイルです")),
+                Some((1.., _)) => on(button("bones", "骨"), st.bones).on_click(cx.listener(|m, _, _, cx| m.keep(|s| s.bones = !s.bones, cx))),
+                i => button("bones", "骨").opacity(0.4).when(i.is_some(), |b| b.tooltip(tip("骨がありません"))),
+            }.debug_selector(|| "bones".into()));
         let at = self.list.iter().position(|r| *r == self.item.rel);
         let place = at.filter(|_| self.list.len() > 1).map(|i| format!("{} / {}", i + 1, self.list.len()));
         let arrow = |id, name, by: isize, cx: &mut Context<Self>| {
@@ -616,6 +655,12 @@ impl ModelWindow {
                 ("マテリアル", i.materials.to_string()), ("UV セット", i.uv_sets.to_string()), ("パーツ", i.parts.to_string()),
             ];
         }
+        if let Some(i) = self.info.as_ref().filter(|i| i.bones > 0) {
+            if i.triangles == 0 {
+                v.truncate(1);
+            }
+            v.push(("骨", i.bones.to_string()));
+        }
         let note = if self.again { Some("読み直しています…".to_string()) } else if self.stage.look == Look::Uv && self.info.as_ref().is_some_and(|i| i.uv_sets == 0) { Some("このモデルには UV がありません".into()) } else { self.note.clone() };
         let here: Vec<bool> = self.skins.iter().filter(|s| matches!(s.found, Found::Here(_) | Found::Outside(_))).map(|s| s.done).collect();
         let reading = here.contains(&false).then(|| format!("テクスチャを読み込み中 {} / {}", here.iter().filter(|d| **d).count(), here.len()));
@@ -645,6 +690,7 @@ impl ModelWindow {
                 .child(part("視点", &[("左ドラッグ", "回転"), ("Alt＋左ドラッグ", "パン"), ("中ドラッグ", "パン"), ("ホイール", "カーソルの方へズーム"), ("Alt＋右ドラッグ", "ズーム"), ("Shift＋右ドラッグ", "環境光を回す"), ("F", "モデルにフォーカス")]))
                 .child(part("飛んで見る", &[("右ドラッグ", "見回す"), ("右を押しながら\nW A S D", "前・左・後ろ・右へ"), ("Q E", "下・上へ"), ("ホイール", "速さを変える")]))
                 .child(part("表示", &[("1  2  3", "Lit・Wire・UV"), ("4  5  6  7", "パース・上・前・横"), ("G", "グリッド"), ("N", "グリッドの数値"), ("H", "人型（180 cm）")]))
+                .child(part("アニメーション", &[("Space", "再生・停止"), (",  .", "1フレーム戻す・進める")]))
                 .child(part("ファイル", &[("← →", "前後のモデル"), ("Esc", "閉じる")]))
                 .child(div().quiet(t.faint).child("上・前・横では回転できないので、左と右のドラッグもパンになります。数値の単位は m です。")),
         )
@@ -657,19 +703,22 @@ impl ModelWindow {
         }
         let t = th();
         let troubles = self.troubles();
+        let list = self.take_list(cx);
+        let takes = list.is_some();
+        let list = list.map(|l| l.when(self.light_open, |d| d.border_t_1().border_color(rgb(t.edge))));
         let names = (self.skins_open && !troubles.is_empty()).then(|| {
-            div().flex_none().p(s(10.0)).flex().flex_col().gap(s(8.0)).text_size(s(t.size_small)).when(self.light_open, |d| d.border_t_1().border_color(rgb(t.edge)))
+            div().flex_none().p(s(10.0)).flex().flex_col().gap(s(8.0)).text_size(s(t.size_small)).when(self.light_open || takes, |d| d.border_t_1().border_color(rgb(t.edge)))
                 .child(column_head("テクスチャ", "names-close", cx.listener(|m, _, _, cx| {
                     m.skins_open = false;
                     cx.notify();
                 })))
                 .children(troubles.into_iter().map(|(what, v)| div().flex().flex_col().gap(s(2.0)).child(div().text_color(rgb(t.warn)).child(format!("{what} {}", v.len()))).children(v.into_iter().map(|n| div().text_color(rgb(t.item)).child(n)))))
         });
-        if !self.light_open && names.is_none() {
+        if !self.light_open && !takes && names.is_none() {
             return None;
         }
         Some(div().w(s(column_width(window))).flex_none().h_full().border_l_1().border_color(rgb(t.edge)).bg(t.sheer(t.side, 0.0)).child(
-            div().id("model-column").size_full().overflow_y_scroll().flex().flex_col().children(self.light_open.then(|| self.light.clone())).children(names),
+            div().id("model-column").size_full().overflow_y_scroll().flex().flex_col().children(self.light_open.then(|| self.light.clone())).children(list).children(names),
         ))
     }
 
@@ -720,6 +769,7 @@ impl Render for ModelWindow {
             .child(self.title(window))
             .child(self.tools(window, cx))
             .child(div().flex_1().min_h_0().flex().child(view).children(self.column(window, cx)))
+            .children(self.play_bar(window, cx))
             .child(self.facts(cx))
     }
 }
@@ -753,7 +803,7 @@ impl ModelWindow {
     }
 
     pub fn failed(&mut self, error: &str) {
-        self.event(ViewerEvent::Failed { seq: self.seq, error: error.into(), busy: false });
+        self.event(ViewerEvent::Failed { seq: self.seq, error: error.into(), busy: false, info: None });
     }
 
     /// What is said instead of the picture, and beside it.

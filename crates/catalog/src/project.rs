@@ -566,11 +566,15 @@ pub struct Layout {
     pub model: Option<SavedWindow>,
     /// What the surface of models looks like there: `materials` or `slots`.
     pub paint: Option<String>,
+    /// Whether animations begin again after their end, how fast they run, and whether bones are drawn.
+    pub loops: bool,
+    pub speed: f32,
+    pub bones: bool,
 }
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None, model: None, paint: None }
+        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None, model: None, paint: None, loops: true, speed: 1.0, bones: false }
     }
 }
 
@@ -585,6 +589,7 @@ impl Layout {
         let d = Self::default();
         l.side = if l.side.is_finite() { l.side.clamp(160.0, 360.0) } else { d.side };
         l.details = if l.details.is_finite() { l.details.clamp(240.0, 520.0) } else { d.details };
+        l.speed = if [0.25, 0.5, 2.0].contains(&l.speed) { l.speed } else { d.speed };
         let sane = |w: &SavedWindow| [w.x, w.y, w.width, w.height].iter().all(|v| v.is_finite()) && w.width >= 300.0 && w.height >= 200.0;
         (l.window, l.model) = (l.window.filter(sane), l.model.filter(sane));
         l

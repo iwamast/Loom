@@ -3,9 +3,11 @@ use crate::camera::Flat;
 use crate::gpu::{self, DEPTH, Gpu, SAMPLES, Targets};
 use crate::grid;
 use crate::man;
+use crate::motion::{self, Motion, Stick};
 use crate::orbit::{FOV, Orbit, Sight};
 use crate::skin::{Dress, EnvU, Extra, Panorama};
 use anyhow::{Result, bail};
+use clio_media::anim::{Pose, Rig};
 use clio_media::model::{Corner, Material, Model};
 use clio_viewer::{Look, Paint, Stage, View};
 use glam::{Mat4, Vec2, Vec3};
@@ -27,6 +29,7 @@ pub struct Pipes {
     pick: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
     text: wgpu::RenderPipeline,
+    stick: wgpu::RenderPipeline,
     uv: wgpu::RenderPipeline,
     /// With mip levels, and blurred less where text lies flat.
     smooth: wgpu::Sampler,
@@ -46,7 +49,7 @@ pub struct Letters {
 }
 
 pub struct GpuModel {
-    corners: wgpu::Buffer,
+    pub corners: wgpu::Buffer,
     uvs: Option<wgpu::Buffer>,
     places: wgpu::Buffer,
     /// Corners and places of each mesh.
@@ -56,9 +59,21 @@ pub struct GpuModel {
     pub materials: Vec<Material>,
     pub min: Vec3,
     pub max: Vec3,
+    /// If it has bones, or anything that moves. `min` and `max` are around its first frame then.
+    pub motion: Option<Motion>,
 }
 
 impl GpuModel {
+    /// Everything goes to where it is at that moment.
+    pub fn put(&self, g: &Gpu, p: &Pose) {
+        let Some(m) = &self.motion else { return };
+        if !m.order.is_empty() {
+            let all: Vec<_> = m.order.iter().map(|&i| place(p.parts[i as usize], CLAY, true)).collect();
+            g.queue.write_buffer(&self.places, 0, bytemuck::cast_slice(&all));
+        }
+        m.put(g, p);
+    }
+
     pub fn has_uvs(&self) -> bool {
         self.uvs.is_some()
     }
@@ -79,9 +94,10 @@ impl GpuModel {
     }
 
     /// How far from here anything is that is drawn.
-    fn reach(&self, from: Vec3, view: View) -> f32 {
+    fn reach(&self, from: Vec3, view: View, pose: Option<&Pose>) -> f32 {
         let p = self.person(view);
-        ((self.center() - from).length() + self.radius()).max((p - from).length() + man::HEIGHT) * 1.02
+        let (min, max) = pose.map_or((self.min, self.max), motion::around);
+        (((min + max) * 0.5 - from).length() + ((max - min).length() * 0.5).max(1e-5)).max((p - from).length() + man::HEIGHT) * 1.02
     }
 }
 
@@ -140,6 +156,8 @@ impl Pipes {
         use wgpu::VertexStepMode::{Instance, Vertex};
         let mesh = [slot(size_of::<Corner>(), Vertex, &corner[..]), slot(64, Instance, &place[..])];
         let text = [slot(size_of::<Letter>(), Instance, &letter[..])];
+        let end = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32];
+        let stick = [slot(size_of::<Stick>(), Instance, &end[..])];
         let flat = [slot(size_of::<Corner>(), Vertex, &corner[1..]), slot(8, Vertex, &uv[..])];
         // `depth`: whether it hides what is behind, or only is hidden itself.
         let pipe = &|vs, fs, buffers: &[_], format, blend, depth: Option<bool>, count| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -166,12 +184,13 @@ impl Pipes {
         });
         let over = Some(wgpu::BlendState::ALPHA_BLENDING);
         let v = man::build();
-        let [mesh, pick, grid, text, uv] = std::thread::scope(|s| {
+        let [mesh, pick, grid, text, stick, uv] = std::thread::scope(|s| {
             [
                 ("mesh_vs", "mesh_fs", &mesh[..], g.format, None, Some(true), SAMPLES),
                 ("mesh_vs", "pick_fs", &mesh[..], wgpu::TextureFormat::R32Float, None, Some(true), 1),
                 ("grid_vs", "grid_fs", &[], g.format, over, Some(false), SAMPLES),
                 ("text_vs", "text_fs", &text[..], g.format, over, Some(false), SAMPLES),
+                ("stick_vs", "stick_fs", &stick[..], g.format, over, Some(false), SAMPLES),
                 ("uv_vs", "uv_fs", &flat[..], g.format, over, None, SAMPLES),
             ].map(|(vs, fs, b, f, over, depth, n)| s.spawn(move || pipe(vs, fs, b, f, over, depth, n))).map(|t| t.join().unwrap())
         });
@@ -180,6 +199,7 @@ impl Pipes {
             pick,
             grid,
             text,
+            stick,
             uv,
             smooth: d.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
@@ -194,19 +214,29 @@ impl Pipes {
     }
 }
 
-pub fn upload(g: &Gpu, m: &Model) -> Result<GpuModel> {
+/// `rig`: that of the model.
+pub fn upload(g: &Gpu, m: &Model, rig: Option<Rig>) -> Result<GpuModel> {
     let bytes = size_of_val(&m.corners[..]) as u64;
-    if bytes > g.device.limits().max_buffer_size {
+    let limits = g.device.limits();
+    if bytes > limits.max_buffer_size || m.deform.is_some() && bytes > limits.max_storage_buffer_binding_size {
         bail!("三角形が多すぎます ({})", m.triangles);
     }
     let scope = g.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let corners = g.vertices(bytemuck::cast_slice(&m.corners));
+    let raw: &[u8] = bytemuck::cast_slice(&m.corners);
+    use wgpu::BufferUsages as U;
+    // Bent corners get a place of their own; the others are there from the start.
+    let rest = m.deform.is_some().then(|| g.keep(raw, U::STORAGE));
+    let corners = match raw {
+        [] => g.keep(&[0; 16], U::VERTEX),
+        _ => g.keep(raw, if rest.is_some() { U::VERTEX | U::STORAGE } else { U::VERTEX }),
+    };
     let uvs = (!m.uvs.is_empty()).then(|| g.vertices(bytemuck::cast_slice(&m.uvs)));
-    let (mut all, mut draws, mut by_material) = (vec![], vec![], vec![]);
+    let (mut all, mut order, mut draws, mut by_material) = (vec![], vec![], vec![], vec![]);
     for (i, mesh) in m.meshes.iter().enumerate().filter(|(_, m)| m.count > 0) {
         let first = all.len() as u32;
         let parts = || m.parts.iter().filter(|p| p.mesh as usize == i);
         all.extend(parts().map(|p| place(p.world, CLAY, true)));
+        order.extend(m.parts.iter().enumerate().filter(|p| p.1.mesh as usize == i).map(|p| p.0 as u32));
         draws.push((mesh.first..mesh.first + mesh.count, first..all.len() as u32));
         for g in &mesh.groups {
             let mut at = first;
@@ -220,11 +250,23 @@ pub fn upload(g: &Gpu, m: &Model) -> Result<GpuModel> {
         }
     }
     by_material.sort_by_key(|d: &(Option<u32>, _, _)| d.0);
-    let places = g.vertices(bytemuck::cast_slice(&all));
+    let places = if all.is_empty() { g.vertices(&[0; 64]) } else { g.vertices(bytemuck::cast_slice(&all)) };
+    let (mut min, mut max) = (m.min, m.max);
+    let motion = match rig {
+        Some(r) => {
+            let f = r.frame((!r.takes.is_empty()).then_some(0), r.takes.first().map_or(0, |t| t.start))?;
+            let p = r.pose(&f, &f, 0.0);
+            if p.min.is_finite() && p.max.is_finite() {
+                (min, max) = motion::around(&p);
+            }
+            Some(Motion::new(g, r, m.deform.as_ref(), rest.as_ref().unwrap_or(&corners), &corners, order)?)
+        }
+        None => None,
+    };
     if let Some(e) = pollster::block_on(scope.pop()) {
         bail!("GPU のメモリが足りません: {e}");
     }
-    Ok(GpuModel { corners, uvs, places, draws, by_material, materials: m.materials.clone(), min: m.min, max: m.max })
+    Ok(GpuModel { corners, uvs, places, draws, by_material, materials: m.materials.clone(), min, max, motion })
 }
 
 impl Letters {
@@ -303,16 +345,18 @@ pub struct Scene<'a> {
     pub dress: Option<&'a Dress>,
     /// If it is there already.
     pub sky: Option<&'a Panorama>,
+    /// Of a model that moves. It has been put there already.
+    pub pose: Option<&'a Pose>,
 }
 
-fn look_u(s: &Sight, cam: &Orbit, st: &Stage) -> LookU {
+fn look_u(s: &Sight, cam: &Orbit, st: &Stage, size: (u32, u32)) -> LookU {
     let ink = color(st.ink);
     LookU {
         clip: s.clip.to_cols_array_2d(),
         origin: s.origin.extend(0.0).into(),
         back: cam.axes()[2].extend(cam.flat() as u32 as f32).into(),
         ink: [ink[0], ink[1], ink[2], 1.0],
-        wire: [(st.look == Look::Wire) as u32 as f32, 0.0, 0.0, 0.0],
+        wire: [(st.look == Look::Wire) as u32 as f32, size.0 as f32, size.1 as f32, 0.0],
         light: plain_light(st),
     }
 }
@@ -394,10 +438,10 @@ impl Pipes {
             return;
         }
         let m = s.model;
-        let reach = m.reach(s.cam.target, s.cam.view);
+        let reach = m.reach(s.cam.target, s.cam.view, s.pose);
         let sight = s.cam.sight(size, reach);
         let bind = |p: &wgpu::RenderPipeline, entries: &[wgpu::BindGroupEntry]| g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &p.get_bind_group_layout(0), entries });
-        let look = g.uniform(bytemuck::bytes_of(&look_u(&sight, &s.cam, s.stage)));
+        let look = g.uniform(bytemuck::bytes_of(&look_u(&sight, &s.cam, s.stage, size)));
         let whole = |binding, b| wgpu::BindGroupEntry { binding, resource: wgpu::Buffer::as_entire_binding(b) };
         let mesh = bind(&self.mesh, &[whole(0, &look)]);
         let (gu, push) = grid_u(&s.cam, size, m.radius(), reach);
@@ -422,6 +466,9 @@ impl Pipes {
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.smooth) },
         ]);
         let person = s.stage.person.then(|| g.buffer(bytemuck::cast_slice(&place(Mat4::from_translation(m.person(s.cam.view)), PERSON, false)), wgpu::BufferUsages::VERTEX));
+        // Bones alone would be nothing to look at without them.
+        let sticks = m.motion.as_ref().zip(s.pose).filter(|_| s.stage.bones || m.draws.is_empty()).map_or(vec![], |(r, p)| motion::sticks(&r.rig, p));
+        let sticks_b = (!sticks.is_empty()).then(|| (g.buffer(bytemuck::cast_slice(&sticks), wgpu::BufferUsages::VERTEX), bind(&self.stick, &[whole(0, &look)])));
         let numbers_b = (!numbers.is_empty()).then(|| g.buffer(bytemuck::cast_slice(&numbers), wgpu::BufferUsages::VERTEX));
         {
             let mut pass = gpu::begin(&mut enc, &t.msaa, Some(view), Some((&t.depth, 0.0)), bg);
@@ -471,20 +518,26 @@ impl Pipes {
                 pass.set_vertex_buffer(0, b.slice(..));
                 pass.draw(0..6, 0..numbers.len() as u32);
             }
+            if let Some((b, look)) = &sticks_b {
+                pass.set_pipeline(&self.stick);
+                pass.set_bind_group(0, look, &[]);
+                pass.set_vertex_buffer(0, b.slice(..));
+                pass.draw(0..6, 0..sticks.len() as u32);
+            }
         }
         g.queue.submit([enc.finish()]);
     }
 
     /// The place on the model under a pixel.
     pub fn pick(&self, g: &Gpu, size: (u32, u32), s: &Scene, at: Vec2) -> Option<Vec3> {
-        let mut sight = s.cam.sight(size, s.model.reach(s.cam.target, s.cam.view));
+        let mut sight = s.cam.sight(size, s.model.reach(s.cam.target, s.cam.view, s.pose));
         let real = sight;
         // That pixel alone fills the picture.
         let (w, h) = (size.0 as f32, size.1 as f32);
         let (x, y) = (at.x / w * 2.0 - 1.0, 1.0 - at.y / h * 2.0);
         let one = Mat4::from_cols(glam::vec4(w, 0., 0., 0.), glam::vec4(0., h, 0., 0.), glam::vec4(0., 0., 1., 0.), glam::vec4(-x * w, -y * h, 0., 1.));
         sight.clip = one * sight.clip;
-        let look = g.uniform(bytemuck::bytes_of(&look_u(&sight, &s.cam, s.stage)));
+        let look = g.uniform(bytemuck::bytes_of(&look_u(&sight, &s.cam, s.stage, size)));
         let bind = g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &self.pick.get_bind_group_layout(0), entries: &[wgpu::BindGroupEntry { binding: 0, resource: look.as_entire_binding() }] });
         use wgpu::TextureUsages as U;
         let to = g.texture((1, 1), wgpu::TextureFormat::R32Float, 1, 1, U::RENDER_ATTACHMENT | U::COPY_SRC);
@@ -531,10 +584,10 @@ mod tests {
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
         assert!(letters.width("25") > letters.width("1") && letters.width("0") > 0.4 && letters.width("0") < 1.2);
         let d = tempfile::tempdir().unwrap();
-        let m = upload(&g, &cube(d.path(), Vec3::new(0.0, 0.5, 0.0), 0.5)).unwrap();
+        let m = upload(&g, &cube(d.path(), Vec3::new(0.0, 0.5, 0.0), 0.5), None).unwrap();
         let shot = |cam: Orbit, stage: &Stage| {
             let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage, dress: None, sky: None });
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage, dress: None, sky: None, pose: None });
             read(&g, &t)
         };
         let bare = Stage { grid: false, person: false, ..Default::default() };
@@ -548,7 +601,7 @@ mod tests {
             assert!(changed(&Stage { person: false, ..Default::default() }) > changed(&Stage { person: false, numbers: false, ..Default::default() }) + 20, "{view:?}");
             assert!(changed(&Stage { grid: false, ..Default::default() }) > 500, "{view:?}");
             // The middle is on the cube; a corner of the picture is not.
-            let scene = |cam| Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &bare, dress: None, sky: None };
+            let scene = |cam| Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &bare, dress: None, sky: None, pose: None };
             let p = pipes.pick(&g, SIZE, &scene(cam), Vec2::new(320.0, 200.0)).unwrap();
             let q = p - m.center();
             assert!((q.abs().max_element() - 0.5).abs() < 2e-3, "{view:?} {p}");
@@ -567,12 +620,12 @@ mod tests {
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
         let d = tempfile::tempdir().unwrap();
         for half in [0.003, 0.3, 30.0, 300.0, 3000.0] {
-            let m = upload(&g, &cube(d.path(), Vec3::new(0.0, half, 0.0), half)).unwrap();
+            let m = upload(&g, &cube(d.path(), Vec3::new(0.0, half, 0.0), half), None).unwrap();
             let mut cam = Orbit::default();
             cam.frame(m.center(), m.radius(), SIZE);
             let shot = |stage: &Stage| {
                 let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-                pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage, dress: None, sky: None });
+                pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage, dress: None, sky: None, pose: None });
                 read(&g, &t)
             };
             let bare = Stage { grid: false, person: false, ..Default::default() };
@@ -590,11 +643,11 @@ mod tests {
         let g = Gpu::new().unwrap();
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
         let d = tempfile::tempdir().unwrap();
-        let m = upload(&g, &cube(d.path(), Vec3::ZERO, 0.001)).unwrap();
+        let m = upload(&g, &cube(d.path(), Vec3::ZERO, 0.001), None).unwrap();
         let shot = |view, dist| {
             let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
             let cam = Orbit { view, dist, yaw: 0.6, pitch: 0.35, ..Default::default() };
-            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Stage { person: false, ..Default::default() }, dress: None, sky: None });
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Stage { person: false, ..Default::default() }, dress: None, sky: None, pose: None });
             read(&g, &t)
         };
         for view in [View::Persp, View::Top, View::Front, View::Side] {
@@ -622,7 +675,7 @@ mod tests {
         let g = Gpu::new().unwrap();
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
         let d = tempfile::tempdir().unwrap();
-        let m = upload(&g, &cube(d.path(), Vec3::ZERO, 0.5)).unwrap();
+        let m = upload(&g, &cube(d.path(), Vec3::ZERO, 0.5), None).unwrap();
         let f = d.path().join("s.hdr");
         // To the right of what is behind the model from the front, that is at +X.
         spot(&f, 0.75, 0.5, [60.0, 30.0, 0.0]);
@@ -635,7 +688,7 @@ mod tests {
             let mut cam = Orbit { yaw, pitch: 0.0, ..Default::default() };
             cam.frame(Vec3::ZERO, 1.2, SIZE);
             let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky: Some(&sky) });
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky: Some(&sky), pose: None });
             read(&g, &t)
         };
         let at = |p: &[[u8; 4]], x: usize, y: usize| p[y * 640 + x][0] as i32;
@@ -675,7 +728,7 @@ mod tests {
         image::ImageEncoder::write_image(image::codecs::png::PngEncoder::new(&mut f), &img, 64, 64, image::ExtendedColorType::Rgba8).unwrap();
         drop(f);
         let model = clio_media::model::load(&p).unwrap();
-        let m = upload(&g, &model).unwrap();
+        let m = upload(&g, &model, None).unwrap();
         let skin = || vec![Some(std::sync::Arc::new(crate::skin::load(&g, &d.path().join("a.png")).unwrap()))];
         let shot = |paint: Paint, skins: &[Option<std::sync::Arc<crate::skin::Skin>>]| {
             let stage = Stage { grid: false, person: false, paint, view: View::Front, ..Default::default() };
@@ -683,7 +736,7 @@ mod tests {
             cam.frame(m.center(), m.radius(), SIZE);
             let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), skins, paint);
             let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky: None });
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky: None, pose: None });
             let p = read(&g, &t);
             // Left and right half of the first quad above, its right half below, and the second.
             [(180, 150), (290, 150), (290, 250), (420, 200)].map(|(x, y)| { let c = p[y * 640 + x]; [c[0], c[1], c[2]] })
@@ -699,6 +752,87 @@ mod tests {
         // Without a paint it is what it always was.
         let c = shot(Paint::Clay, &skin());
         assert!(c[0] == c[3] && c[0][0] > 100);
+    }
+
+    fn moving(g: &Gpu, p: &std::path::Path) -> (Model, GpuModel) {
+        let mut m = clio_media::model::load(p).unwrap();
+        let rig = m.rig.take();
+        let on = upload(g, &m, rig).unwrap();
+        (m, on)
+    }
+
+    #[test]
+    fn bones_are_drawn() {
+        let g = Gpu::new().unwrap();
+        let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/tests/anim");
+        let shot = |m: &GpuModel, frame: f64, stage: &Stage| {
+            let mut reel = motion::Reel::default();
+            reel.turn(1, &m.motion.as_ref().unwrap().rig, 0, frame).unwrap();
+            m.put(&g, &reel.pose);
+            let mut cam = Orbit::default();
+            cam.frame(m.center(), m.radius(), SIZE);
+            let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: m, letters: &letters, cam, uv: Default::default(), stage, dress: None, sky: None, pose: Some(&reel.pose) });
+            read(&g, &t).into_iter().filter(|c| c[0].abs_diff(240) < 12 && c[1].abs_diff(200) < 12 && c[2].abs_diff(96) < 12).count()
+        };
+        let bare = Stage { grid: false, person: false, ..Default::default() };
+        // Alone they are always there; with a mesh only on request, and then also those inside of it.
+        let (_, m) = moving(&g, &dir.join("bones.fbx"));
+        assert!(shot(&m, 0.0, &bare) > 100);
+        let (_, m) = moving(&g, &dir.join("many.fbx"));
+        assert_eq!(shot(&m, 9.0, &bare), 0);
+        assert!(shot(&m, 9.0, &Stage { bones: true, ..bare.clone() }) > 200);
+    }
+
+    /// `CLIO_MOVES`: a model, frames with commas between them, and a folder for pictures of it, with | between them.
+    #[test]
+    #[ignore]
+    fn moved() {
+        let v = std::env::var("CLIO_MOVES").unwrap();
+        let [file, frames, out] = v.split('|').collect::<Vec<_>>()[..] else { panic!() };
+        let g = Gpu::new().unwrap();
+        let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Inter"));
+        g.bend();
+        let t = std::time::Instant::now();
+        let (model, m) = moving(&g, file.as_ref());
+        let read_parts: Vec<_> = model.parts.iter().map(|p| { let s = &model.meshes[p.mesh as usize]; s.first as usize..(s.first + s.count) as usize }).collect();
+        let rig = &m.motion.as_ref().unwrap().rig;
+        println!("open {:.1} ms; {:?}", t.elapsed().as_secs_f32() * 1000.0, rig.takes);
+        let (size, name) = ((1920, 1080), std::path::Path::new(file).file_stem().unwrap().to_string_lossy().into_owned());
+        let (mut targets, mut reel) = (None, motion::Reel::default());
+        for (i, f) in frames.split(',').enumerate() {
+            let (take, f) = f.split_once(':').map_or((0, f), |(t, f)| (t.parse().unwrap(), f));
+            let f: f64 = f.parse().unwrap();
+            let stage = Stage { bones: i % 2 == 1, look: if i % 3 == 2 { Look::Wire } else { Look::Lit }, ..Default::default() };
+            let mut cam = Orbit { view: if i % 4 == 3 { View::Front } else { View::Persp }, ..Default::default() };
+            cam.frame(m.center(), m.radius(), size);
+            let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            let (mut cpu, mut all) = (vec![], vec![]);
+            for k in (0..30).rev() {
+                let at = std::time::Instant::now();
+                reel.turn(1, rig, take, (f - k as f64 * 0.4).max(rig.takes.get(take).map_or(0.0, |t| t.start as f64))).unwrap();
+                cpu.push(at.elapsed().as_secs_f32() * 1000.0);
+                m.put(&g, &reel.pose);
+                pipes.draw(&g, &t.create_view(&Default::default()), size, &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None, pose: Some(&reel.pose) });
+                g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                all.push(at.elapsed().as_secs_f32() * 1000.0);
+            }
+            for v in [&mut cpu, &mut all] {
+                v.sort_by(f32::total_cmp);
+            }
+            println!("{name} {take}:{f}: pose {:.2} ms (most {:.2}), all {:.2} ms", cpu[15], cpu[29], all[15]);
+            let mut b = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+            let all = crate::motion::tests::corners(&g, &m);
+            for (p, w) in read_parts.iter().zip(&reel.pose.parts).filter(|p| p.1.x_axis != glam::Vec4::ZERO) {
+                for c in &all[p.clone()] {
+                    let at = w.transform_point3(c.pos.into());
+                    b = (b.0.min(at), b.1.max(at));
+                }
+            }
+            println!("  on the GPU from {} to {}", b.0, b.1);
+            save(&g, &t, format!("{out}/{name}_{take}_{f}.bmp"));
+        }
     }
 
     /// `CLIO_SKINS`: a model, a folder in which to look for its pictures by name, a panorama, and a folder for pictures of it, with | between them.
@@ -725,7 +859,7 @@ mod tests {
             Some(std::sync::Arc::new(crate::skin::load(&g, p).unwrap()))
         }).collect();
         println!("{} of {} pictures in {} ms", skins.iter().flatten().count(), skins.len(), t.elapsed().as_millis());
-        let m = upload(&g, &model).unwrap();
+        let m = upload(&g, &model, None).unwrap();
         let t = std::time::Instant::now();
         let sky = crate::skin::panorama(&g, pano.as_ref()).unwrap().0;
         println!("panorama in {} ms", t.elapsed().as_millis());
@@ -743,7 +877,7 @@ mod tests {
             let (mut targets, mut v) = (None, vec![]);
             for _ in 0..40 {
                 let at = std::time::Instant::now();
-                pipes.draw(&g, &t.create_view(&Default::default()), size, &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky: light.then_some(&sky) });
+                pipes.draw(&g, &t.create_view(&Default::default()), size, &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky: light.then_some(&sky), pose: None });
                 g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 v.push(at.elapsed().as_secs_f32() * 1000.0);
             }
@@ -765,7 +899,7 @@ mod tests {
         let letters = Letters::new(&g, "Inter");
         // The grid alone.
         let dir = tempfile::tempdir().unwrap();
-        let m = upload(&g, &cube(dir.path(), Vec3::ZERO, 0.001)).unwrap();
+        let m = upload(&g, &cube(dir.path(), Vec3::ZERO, 0.001), None).unwrap();
         let to = g.texture((1920, 1080), g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT);
         for dist in [0.3, 1.5, 7.0, 90.0] {
             let (mut v, mut targets, mut cam) = (vec![], None, Orbit { dist, ..Default::default() });
@@ -773,7 +907,7 @@ mod tests {
                 let t = std::time::Instant::now();
                 cam.rotate(Vec2::new(3.0, 0.0));
                 let stage = Stage { person: false, ..Default::default() };
-                pipes.draw(&g, &to.create_view(&Default::default()), (1920, 1080), &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None });
+                pipes.draw(&g, &to.create_view(&Default::default()), (1920, 1080), &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None, pose: None });
                 g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                 v.push(t.elapsed().as_secs_f32() * 1000.0);
             }
@@ -785,7 +919,7 @@ mod tests {
             let t = std::time::Instant::now();
             let m = clio_media::model::load(file.as_ref()).unwrap();
             let (n, read_ms) = (m.triangles, t.elapsed().as_millis());
-            let m = upload(&g, &m).unwrap();
+            let m = upload(&g, &m, None).unwrap();
             let all_ms = t.elapsed().as_millis();
             let size = (1920, 1080);
             let to = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT);
@@ -799,7 +933,7 @@ mod tests {
                 for _ in 0..30 {
                     let t = std::time::Instant::now();
                     cam.rotate(Vec2::new(8.0, 0.0));
-                    pipes.draw(&g, &to.create_view(&Default::default()), size, &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None });
+                    pipes.draw(&g, &to.create_view(&Default::default()), size, &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None, pose: None });
                     g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                     v.push(t.elapsed().as_secs_f32() * 1000.0);
                 }
@@ -818,13 +952,13 @@ mod tests {
         let (file, out) = v.split_once('|').unwrap();
         let g = Gpu::new().unwrap();
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Inter"));
-        let m = upload(&g, &clio_media::model::load(file.as_ref()).unwrap()).unwrap();
+        let m = upload(&g, &clio_media::model::load(file.as_ref()).unwrap(), None).unwrap();
         let size = (1280, 800);
         for (i, dist) in std::env::var("CLIO_DISTANCES").iter().flat_map(|v| v.split(',')).enumerate() {
             for (j, view) in [View::Persp, View::Top, View::Front, View::Side].into_iter().enumerate() {
                 let cam = Orbit { view, dist: dist.parse().unwrap(), ..Default::default() };
                 let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-                pipes.draw(&g, &t.create_view(&Default::default()), size, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Default::default(), dress: None, sky: None });
+                pipes.draw(&g, &t.create_view(&Default::default()), size, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Default::default(), dress: None, sky: None, pose: None });
                 save(&g, &t, format!("{out}/{}.bmp", i * 4 + j));
             }
         }
@@ -836,7 +970,7 @@ mod tests {
             cam.frame(m.center(), m.radius(), size);
             cam.zoom(zoom, m.center().with_y(m.min.y));
             let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-            pipes.draw(&g, &t.create_view(&Default::default()), size, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Stage { look, ..Default::default() }, dress: None, sky: None });
+            pipes.draw(&g, &t.create_view(&Default::default()), size, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &Stage { look, ..Default::default() }, dress: None, sky: None, pose: None });
             save(&g, &t, format!("{out}/{i}.bmp"));
         }
     }

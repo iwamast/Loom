@@ -1,5 +1,6 @@
 //! A model as the viewer window needs it: with its nodes, names and material slots, each mesh stored once in its own
 //! space. `mesh` puts everything together into one list instead, which is all that a small picture needs.
+use crate::anim::{self, Deform, Rig, STILL};
 use anyhow::{Result, anyhow, bail};
 use glam::{Mat4, Vec3};
 use rayon::prelude::*;
@@ -91,6 +92,10 @@ pub struct Model {
     pub triangles: u64,
     /// Positions are in metres. OBJ files do not say which unit they use.
     pub meters: bool,
+    /// If it has bones, or anything that moves.
+    pub rig: Option<Rig>,
+    /// If anything changes its shape.
+    pub deform: Option<Deform>,
 }
 
 /// What a name says about a mesh by the rules of Unreal Engine.
@@ -139,6 +144,16 @@ pub fn load(path: &Path) -> Result<Model> {
         _ => bail!("unsupported: {ext}"),
     };
     if m.parts.iter().all(|p| m.meshes[p.mesh as usize].count == 0) {
+        // Only bones: they are all there is to see.
+        if let Some(r) = m.rig.as_ref().filter(|r| !r.bones.is_empty()) {
+            let f = r.frame((!r.takes.is_empty()).then_some(0), r.takes.first().map_or(0, |t| t.start))?;
+            let p = r.pose(&f, &f, 0.0);
+            if !(p.min.is_finite() && p.max.is_finite()) {
+                bail!("座標に数でない値があります");
+            }
+            (m.min, m.max) = (p.min, p.max);
+            return Ok(m);
+        }
         bail!("三角形がありません");
     }
     (m.min, m.max) = m.parts.iter().map(|p| {
@@ -154,7 +169,7 @@ pub fn load(path: &Path) -> Result<Model> {
     Ok(m)
 }
 
-fn mat(m: &ufbx::Matrix) -> Mat4 {
+pub(crate) fn mat(m: &ufbx::Matrix) -> Mat4 {
     let c = |v: ufbx::Vec3, w: f32| glam::vec4(v.x as f32, v.y as f32, v.z as f32, w);
     let col = |x, y, z| ufbx::Vec3 { x, y, z };
     Mat4::from_cols(c(col(m.m00, m.m10, m.m20), 0.0), c(col(m.m01, m.m11, m.m21), 0.0), c(col(m.m02, m.m12, m.m22), 0.0), c(col(m.m03, m.m13, m.m23), 1.0))
@@ -188,7 +203,7 @@ fn fbx_material(m: &ufbx::Material, all: &mut Vec<Named>) -> Material {
 }
 
 fn load_fbx(path: &Path) -> Result<Model> {
-    let opts = ufbx::LoadOpts {
+    let opts = || ufbx::LoadOpts {
         target_axes: ufbx::CoordinateAxes::right_handed_y_up(),
         target_unit_meters: 1.0,
         ignore_animation: true,
@@ -197,8 +212,24 @@ fn load_fbx(path: &Path) -> Result<Model> {
         ..Default::default()
     };
     let data = std::fs::read(path)?;
-    let scene = ufbx::load_memory(&data, opts).map_err(|e| anyhow!("ufbx: {}", e.description))?;
+    let scene = ufbx::load_memory(&data, opts()).map_err(|e| anyhow!("ufbx: {}", e.description))?;
+    if !anim::any(&scene) {
+        drop(data);
+        return Ok(shapes(&scene)?.0);
+    }
+    // What moves is read beside that: without shapes it is quick.
+    let (m, moving) = rayon::join(|| shapes(&scene), || anim::scene(&data, opts()));
     drop(data);
+    let (mut m, ids, meshes) = m?;
+    let (rig, deform) = anim::rig(&m, &scene, moving?, ids, &meshes)?;
+    if !(rig.takes.is_empty() && rig.bones.is_empty() && deform.is_none()) {
+        (m.rig, m.deform) = (Some(rig), deform);
+    }
+    Ok(m)
+}
+
+/// Also which vertex of its mesh each corner is of, if any mesh changes its shape, and which mesh of the file each is.
+fn shapes(scene: &ufbx::SceneRoot) -> Result<(Model, Vec<u32>, Vec<u32>)> {
     let nodes = scene.nodes.iter().map(|n| Node {
         name: n.element.name.to_string(),
         parent: n.parent.as_ref().map(|p| p.element.typed_id),
@@ -206,8 +237,11 @@ fn load_fbx(path: &Path) -> Result<Model> {
     }).collect();
     let mut m = Model {
         nodes, meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], uv_sets: 0, vertices: 0, triangles: 0, meters: true, min: Vec3::ZERO, max: Vec3::ZERO,
-        materials: vec![], textures: vec![],
+        materials: vec![], textures: vec![], rig: None, deform: None,
     };
+    let (mut ids, mut order) = (vec![], vec![]);
+    let bends = scene.nodes.iter().filter(|n| n.visible).filter_map(|n| n.mesh.as_ref()).any(|m| anim::deforms(m));
+    let mended = anim::mended(scene);
     let mut place = vec![None; scene.meshes.len()];
     let mut used = std::collections::BTreeSet::new();
     for node in &scene.nodes {
@@ -215,11 +249,12 @@ fn load_fbx(path: &Path) -> Result<Model> {
         let id = mesh.element.typed_id as usize;
         let at = *place[id].get_or_insert_with(|| {
             m.meshes.push(Mesh { name: mesh.element.name.to_string(), first: 0, count: 0, groups: vec![] });
+            order.push(id as u32);
             m.meshes.len() as u32 - 1
         });
         let materials: Vec<u32> = node.materials.iter().map(|m| m.element.typed_id).collect();
         used.extend(materials.iter().copied());
-        m.parts.push(Part { node: node.element.typed_id, mesh: at, world: mat(&node.geometry_to_world), materials });
+        m.parts.push(Part { node: node.element.typed_id, mesh: at, world: mat(&anim::placed(node, &mended)), materials });
         m.vertices += mesh.num_vertices as u64;
         m.uv_sets = m.uv_sets.max(mesh.uv_sets.len() as u32);
     }
@@ -232,16 +267,16 @@ fn load_fbx(path: &Path) -> Result<Model> {
         let Some(at) = *at else { continue };
         let mesh = &scene.meshes[id];
         let first = m.corners.len();
+        let bent = anim::deforms(mesh);
         let slots = mesh.material_parts.iter().map(|p| p.num_faces).sum::<usize>() == mesh.num_faces;
         let mut groups = vec![];
         for slot in 0..if slots { mesh.material_parts.len() } else { 1 } {
             let n = if slots { mesh.material_parts[slot].num_faces } else { mesh.num_faces };
             let start = m.corners.len();
             const STEP: usize = 1 << 13;
-            let scene = &scene;
             let done: Vec<_> = (0..n.div_ceil(STEP)).into_par_iter().map(|c| {
                 let mesh = &scene.meshes[id];
-                let (mut out, mut uv, mut tri) = (vec![], vec![], vec![]);
+                let (mut out, mut uv, mut of, mut tri) = (vec![], vec![], vec![], vec![]);
                 for f in c * STEP..((c + 1) * STEP).min(n) {
                     let f = if slots { mesh.material_parts[slot].face_indices[f] as usize } else { f };
                     let face = mesh.faces[f];
@@ -252,16 +287,23 @@ fn load_fbx(path: &Path) -> Result<Model> {
                         let e = crate::mesh::edges(t.map(|i| (i - face.index_begin) as usize), face.num_indices as usize);
                         let nrm = t.map(|i| if mesh.vertex_normal.exists { v(mesh.vertex_normal[i as usize]) } else { Vec3::ZERO });
                         out.extend(triangle(t.map(|i| v(mesh.vertex_position[i as usize])), nrm, e));
+                        if bent {
+                            of.extend(t.map(|i| mesh.vertex_indices[i as usize]));
+                        }
                         if uvs {
                             uv.extend(t.map(|i| if mesh.vertex_uv.exists { let u = mesh.vertex_uv[i as usize]; [u.x as f32, u.y as f32] } else { [f32::NAN; 2] }));
                         }
                     }
                 }
-                (out, uv)
+                (out, uv, of)
             }).collect();
-            for (c, u) in done {
+            for (c, u, o) in done {
                 m.corners.extend(c);
                 m.uvs.extend(u);
+                ids.extend(o);
+            }
+            if bends {
+                ids.resize(m.corners.len(), STILL);
             }
             if m.corners.len() > start {
                 groups.push(Group { slot: slot as u32, first: (start - first) as u32, count: (m.corners.len() - start) as u32 });
@@ -271,7 +313,7 @@ fn load_fbx(path: &Path) -> Result<Model> {
         let to = &mut m.meshes[at as usize];
         (to.first, to.count, to.groups) = (first as u32, (m.corners.len() - first) as u32, groups);
     }
-    Ok(m)
+    Ok((m, ids, order))
 }
 
 fn limit(corners: usize) -> Result<()> {
@@ -290,7 +332,7 @@ fn load_obj(path: &Path) -> Result<Model> {
     let (models, _) = tobj::load_obj_buf(&mut r, &opts, |_| Ok(Default::default()))?;
     let mut m = Model {
         nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], uv_sets: models.iter().any(|m| !m.mesh.texcoord_indices.is_empty()) as u32,
-        vertices: 0, triangles: 0, meters: false, min: Vec3::ZERO, max: Vec3::ZERO, materials: vec![], textures: vec![],
+        vertices: 0, triangles: 0, meters: false, min: Vec3::ZERO, max: Vec3::ZERO, materials: vec![], textures: vec![], rig: None, deform: None,
     };
     // First and last corner of each run of faces with one material, by the number of its first face.
     let mut at_face = 0;

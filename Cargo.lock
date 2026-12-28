@@ -818,6 +818,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "ufbx",
  "wgpu",
  "windows 0.62.2",
 ]
