@@ -512,7 +512,8 @@ impl Main {
         let small = side < f32::from(s(60.0));
         let Some(c) = c else { return hatched().when(!small, |d| d.child(div().relative().text_size(s(t.size_small)).quiet(t.dim).child("なし"))).into_any_element() };
         if let Some(v) = c.color.filter(|_| c.texture.is_none()) {
-            return div().size_full().bg(rgb(ue::screen(v))).into_any_element();
+            // Its edge is drawn: some are as dark as what is behind them.
+            return div().size_full().border_1().border_color(rgb(t.raised_edge)).bg(rgb(ue::screen(v))).into_any_element();
         }
         let rel = self.picture_of(c);
         let gone = rel.as_ref().is_none_or(|r| matches!(self.outside.seen(r), Some(crate::outside::Seen::Gone | crate::outside::Seen::Away)));
@@ -672,11 +673,18 @@ impl Main {
         }))).children(list)
     }
 
-    fn only_row(&self, cx: &mut Context<Self>) -> Div {
+    fn only_row(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = th();
+        // The line between them is only drawn where all are in one row: otherwise it ends a row, or begins one.
+        let wide = |x: &str, size: f32| {
+            let run = TextRun { len: x.len(), font: t.font.clone(), color: rgb(0).into(), background_color: None, underline: None, strikethrough: None };
+            f32::from(window.text_system().shape_line(x.to_string().into(), s(size), &[run], None).width) / t.scale
+        };
+        let all: f32 = ONLY.iter().zip(self.ue.counts).map(|((_, name), n)| wide(name, t.size_list) + wide(&n.to_string(), t.size_small) + 18.0 + 5.0 + 5.0).sum();
+        let one_row = all + 14.0 + 16.0 <= self.pane_room(window);
         let chips = ONLY.into_iter().zip(self.ue.counts).enumerate().flat_map(|(i, ((o, name), n))| {
             let on = self.ue.only == o;
-            let bar = (o == Only::Mixed).then(|| div().flex_none().mx(s(4.0)).w(px(1.0)).h(s(14.0)).bg(rgb(t.raised_edge)).into_any_element());
+            let bar = (o == Only::Mixed && one_row).then(|| div().flex_none().mx(s(4.0)).w(px(1.0)).h(s(14.0)).bg(rgb(t.raised_edge)).into_any_element());
             let chip = div().id(("ue-only", i)).debug_selector(move || format!("ue-only-{i}")).flex_none().h(s(22.0)).px(s(9.0)).flex().items_center().gap(s(5.0)).rounded(s(11.0)).cursor_pointer().bg(rgb(if on { t.selected } else { t.pill })).text_color(rgb(if on { t.strong } else { t.text }))
                 .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.hover)))).child(name).child(div().text_size(s(t.size_small)).quiet(if on { t.dim_on } else { t.faint }).child(n.to_string()))
                 .when(o == Only::Mixed, |d| d.tooltip(tip("テクスチャが 2 枚以上、または色が 2 つ以上混ざっているマテリアル")))
@@ -725,7 +733,7 @@ impl Main {
                 w.focus(&m.focus, cx);
                 cx.notify();
             }))
-            .child(top).children(self.ue.list.is_some().then(|| self.only_row(cx))).child(body).children(self.ue.list.is_some().then_some(low))
+            .child(top).children(self.ue.list.is_some().then(|| self.only_row(window, cx))).child(body).children(self.ue.list.is_some().then_some(low))
     }
 
     pub(super) fn material_details(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
