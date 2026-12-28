@@ -22,9 +22,16 @@ TILING_PARAM = "Tiling"
 TEXTURE_SWITCH_PARAM = "Use Basecolor Texture"
 COLOR_PARAM = "Basecolor"
 
+# このフォルダのテクスチャは仮のもの。パラメータに入っていても、BaseColor とみなさない。
+PLACEHOLDER_FOLDER = "/__PLACEHOLDER/"
+
+# BaseColor が仮テクスチャのとき、代わりに単色として使う色のパラメータ名（葉や草など、色で作るマテリアル用）。
+# 親の Material の既定値から変えてあるもののうち、先にあるものを使う。
+TINT_PARAMS = ["Leaf Color", "Grass Color"]
+
 # BaseColor とみなすテクスチャパラメータ名（先にあるものを優先）。
 # 比較するときは大文字小文字・空白・記号と、末尾の Texture / Tex / Map を無視する。
-BASE_COLOR_PARAMS = ["BaseColor", "Albedo", "Diffuse", "BC", "Color"]
+BASE_COLOR_PARAMS = ["BaseColor", "Albedo", "Diffuse", "BC", "Color", "Trunk BaseColor"]
 
 # パラメータ名で決まらないときに見る、テクスチャ名の末尾（先にあるものを優先）。
 BASE_COLOR_SUFFIXES = ["_BaseColor", "_BC", "_Albedo", "_Diffuse", "_Color", "_D"]
@@ -51,25 +58,44 @@ def parameter_texture(material, name):
     return parameter_value(material, "texture", name)
 
 
-def solid_color(material, vectors):
+def rgba(color):
+    return [color.r, color.g, color.b, color.a]
+
+
+def is_placeholder(texture):
+    return PLACEHOLDER_FOLDER in texture.get_path_name()
+
+
+def solid_color(switches, vectors):
     """単色に切り替えてあるマテリアルなら、その色（リニアの RGBA）を返す。"""
-    if parameter_values(material, "static_switch").get(TEXTURE_SWITCH_PARAM) is not False:
-        return None
-    return vectors.get(COLOR_PARAM)
+    return vectors.get(COLOR_PARAM) if switches.get(TEXTURE_SWITCH_PARAM) is False else None
+
+
+def tint_color(material, vectors):
+    """葉や草の色。親の Material の既定値のままなら、使っていないとみなして None。"""
+    base = material.get_base_material()
+    for name in TINT_PARAMS:
+        if name in vectors and vectors[name] != rgba(parameter_value(base, "vector", name)):
+            return vectors[name]
+    return None
 
 
 def find_base_color(material):
-    """BaseColor のテクスチャを返す。見つからなければ None。"""
+    """BaseColor のテクスチャを返す。見つからなければ None。仮テクスチャしかなければ、それを返す。"""
     lib = unreal.MaterialEditingLibrary
     names = sorted(lib.get_texture_parameter_names(material), key=str)
 
     # 1. パラメータ名
+    placeholder = None
     for wanted in BASE_COLOR_PARAMS:
         for name in names:
             if normalize(name) == normalize(wanted):
                 texture = parameter_texture(material, name)
-                if texture:
+                if texture and not is_placeholder(texture):
                     return texture
+                placeholder = placeholder or texture
+    if placeholder:
+        return placeholder  # 名前の末尾で探すと、ほかの用途のテクスチャを拾ってしまう
 
     # 2. テクスチャ名の末尾。パラメータになっていないテクスチャは、親の Material から探す。
     #    親のパラメータの既定値は、インスタンスで差し替えられていることがあるので除く
@@ -79,7 +105,7 @@ def find_base_color(material):
     for textures in ([parameter_texture(material, name) for name in names], fixed):
         for suffix in BASE_COLOR_SUFFIXES:
             for texture in textures:
-                if texture and texture.get_name().lower().endswith(suffix.lower()):
+                if texture and not is_placeholder(texture) and texture.get_name().lower().endswith(suffix.lower()):
                     return texture
     return None
 
@@ -107,18 +133,21 @@ def export_png(texture, folder):
 
 def describe(material, folder, exported):
     """カタログの 1 件。exported は、書き出し済みの PNG（同じテクスチャを何度も書き出さないため）。"""
-    vectors = {k: [v.r, v.g, v.b, v.a] for k, v in parameter_values(material, "vector").items()}
-    # parameters は、BaseColor を正しく見つけられなかったときに原因を調べるためのもの（Arkitekt は使わない）
+    vectors = {k: rgba(v) for k, v in parameter_values(material, "vector").items()}
+    switches = parameter_values(material, "static_switch")
+    # parameters と switches は、BaseColor を正しく見つけられなかったときに原因を調べるためのもの（Arkitekt は使わない）
     entry = {"path": material.get_path_name().split(".")[0], "name": material.get_name(),
              "class": type(material).__name__, "textures": {},
-             "scalars": parameter_values(material, "scalar"), "vectors": vectors,
+             "scalars": parameter_values(material, "scalar"), "vectors": vectors, "switches": switches,
              "parameters": {k: t.get_path_name() if t else None
                             for k, t in parameter_values(material, "texture").items()}}
-    color = solid_color(material, vectors)
+    color = solid_color(switches, vectors)
+    texture = find_base_color(material) if color is None else None
+    if texture and is_placeholder(texture):
+        color, texture = tint_color(material, vectors), None
     if color is not None:
         entry.update(use_texture=False, base_color=color)
         return entry
-    texture = find_base_color(material)
     if texture is None:
         unreal.log_warning("{}: BaseColor が見つかりません。名前だけ書き出します".format(entry["name"]))
         return entry

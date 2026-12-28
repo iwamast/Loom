@@ -153,6 +153,10 @@ class FakeCmds(types.ModuleType):
             assert plug.split(".")[0] in self.nodes, plug
         self.inputs[dst] = src
 
+    def disconnectAttr(self, src, dst):
+        assert self.inputs[dst] == src
+        del self.inputs[dst]
+
     def setAttr(self, plug, *value, type=None):
         self.attrs[plug] = value[0] if len(value) == 1 else value
 
@@ -303,6 +307,24 @@ class ExportTest(Base):
         with open(path, encoding="utf-8") as f:
             self.assertEqual([m["name"] for m in json.load(f)["materials"]], ["M_A", "M_B"])
 
+    def test_placeholder_is_replaced_by_trunk_texture_or_tint(self):
+        class Placeholder(Texture):
+            def get_path_name(self):
+                return "/Game/__PLACEHOLDER/_PHT.{0}".format(self.name)
+
+        pht, white, green = Placeholder("_PHT_Basecolor"), color(1, 1, 1, 1), color(0, 1, 0, 1)
+        parent = Material("MM_Foliage", {"Basecolor Texture": pht, "Trunk Basecolor": pht, "Blend": Texture("T_Grass_BC")},
+                          vector={"Leaf Color": white, "Grass Color": white})
+        bark = Texture("T_Bark", self.image("bark.png"))
+        out = self.export(
+            MaterialInstanceConstant("MI_Trunk", parent, {"Trunk Basecolor": bark}, vector={"Leaf Color": green}),
+            MaterialInstanceConstant("MI_Leaves", parent, vector={"Leaf Color": green, "Grass Color": color(0, 0, 1, 1)}),
+            MaterialInstanceConstant("MI_Grass", parent, vector={"Leaf Color": white, "Grass Color": green}), parent)
+        self.assertEqual(out[0]["textures"], {"base_color": "/Game/T_Bark.T_Bark"})
+        self.assertEqual([m.get("base_color") for m in out], [None, [0, 1, 0, 1], [0, 1, 0, 1], None])
+        self.assertEqual(out[3]["textures"], {})
+        self.assertEqual(self.unreal.exported, [])
+
     def test_nothing_selected(self):
         self.assertIsNone(self.export(Texture("T_A")))
 
@@ -369,6 +391,22 @@ class ImportTest(Base):
         self.module.import_entries(entries)
         self.assertEqual(self.cmds.attrs["M_New.baseColor"], (0.5, 0.25, 0))
         self.assertNotIn("M_Hand.color", self.cmds.attrs)
+
+    def test_texture_and_solid_color_can_be_switched(self):
+        def run(**material):
+            data = {"catalog_version": 1, "preview": {"texture_param": "base_color"},
+                    "materials": [dict(material, path="/Game/M_A")]}
+            self.module.import_entries(self.load_data(data))
+
+        texture = {"textures": {"base_color": "/Game/T.T"}, "source_info": {"base_color": {"first": self.image("a.png")}}}
+        run(**texture)
+        before = dict(self.cmds.nodes)
+        run(use_texture=False, base_color=[0, 1, 0, 1])
+        self.assertNotIn("M_A.baseColor", self.cmds.inputs)
+        self.assertEqual(self.cmds.attrs["M_A.baseColor"], (0, 1, 0))
+        run(**texture)
+        self.assertEqual(self.cmds.inputs["M_A.baseColor"], "M_A_BaseColor.outColor")
+        self.assertEqual(self.cmds.nodes, before)
 
     def test_arkitekt_catalog_with_exported_png(self):
         png = self.image("t.png")
