@@ -23,6 +23,7 @@ RULE_KEYS = {"texture", "color", "texture_switch"}
 # 読めないときは、BaseColor とみなすテクスチャのパラメータ名で選ぶ（先にあるものを優先）。
 # 比較するときは大文字小文字・空白・記号と、末尾の Texture / Tex / Map を無視する。
 BASE_COLOR_PARAMS = ["BaseColor", "Albedo", "Diffuse", "BC", "Color"]
+SOLID_COLOR_NAMES = {"basecolor", "albedo", "diffuse"}
 
 # それでも決まらないときに見る、テクスチャ名の末尾（先にあるものを優先）。
 BASE_COLOR_SUFFIXES = ["_BaseColor", "_BC", "_Albedo", "_Diffuse", "_Color", "_D"]
@@ -98,20 +99,24 @@ def by_graph(raw, material, parent, usable):
     (テクスチャ, 色, 決まったか) を返す。つながりを読めなかったときは、決まらないことがある。
     """
     found, complete = material_graph.trace(raw.get("graphs", {}), material)
-    colored, single, colors = {}, {}, []  # single は、R だけなど 1 色分だけ使うもの（マスクのことが多い）
-    for kind, name, default, color in found:
+    colored, single, colors, fixed = {}, {}, [], set()  # single は、R だけなど 1 色分だけ使うもの（マスクのことが多い）
+    for (kind, name, default), color in found.items():
         if kind == "vector":
             colors += [name] if color else []
             continue
         texture = material["textures"].get(name, default)
         if usable(texture) and texture in raw["textures"]:
             (colored if color else single).setdefault(name or texture, texture)
+            fixed |= set() if name else {texture}  # パラメータではないので、どのインスタンスでも同じもの
+    named = [n for n in colors if normalize(n) in SOLID_COLOR_NAMES]
+    if named and complete and set(colored.values()) <= fixed:  # 環境の映り込みなどより、Base Color という名前の色を選ぶ
+        return None, choose_color(material, parent, named), True
     if colored:  # いくつも混ざるときは、BaseColor らしい名前のもの、なければ最初につながるもの
         return by_name(dict(material, textures=colored), {"fixed_textures": []}, usable) or \
             next(iter(colored.values())), None, True
-    color = choose_color(material, parent, list(dict.fromkeys(colors)))
+    color = choose_color(material, parent, colors) if complete else None
     if color is not None:
-        return None, color, complete
+        return None, color, True
     return next(iter(single.values()), None), None, complete
 
 
