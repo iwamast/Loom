@@ -452,11 +452,27 @@ class WindowTest(Base):
         self.assertEqual(self.names(w.visible()), ["M_Rock", "M_Wood", "M_Wood_Old"])  # 使えない名前は対象にしない
         w.name_filter.setText("wood old")
         self.assertEqual(self.names(w.visible()), ["M_Wood_Old"])
+        w.name_filter.setText("wood old, rock")  # カンマはどれか、空白はすべて
+        self.assertEqual(self.names(w.visible()), ["M_Rock", "M_Wood_Old"])
+        w.name_filter.setText("rock、")  # 全角の区切りと、入力途中の空の条件
+        self.assertEqual(self.names(w.visible()), ["M_Rock"])
+        w.name_filter.setText(" , ")
+        self.assertEqual(len(w.visible()), 3)
         w.name_filter.clear()
         w.folder_filter.setCurrentText("/Game/Env")  # 下の階層は含み、/Game/Environment は含まない
         self.assertEqual(self.names(w.visible()), ["M_Rock", "M_Wood"])
         w.color_filter.setCurrentText("ファイルなし")
         self.assertEqual(self.names(w.visible()), ["M_Wood"])
+
+    def test_checkbox_comes_back_when_name_becomes_free(self):
+        w = self.window
+        self.cmds.add("M_Rock", "transform")
+        w.refresh_scene()
+        self.assertIsNone(self.item("M_Rock").data(0, self.Qt.CheckStateRole))
+        del self.cmds.nodes["M_Rock"]
+        w.refresh_scene()
+        self.item("M_Rock").setCheckState(0, self.Qt.Checked)
+        self.assertEqual(self.names(w.checked()), ["M_Rock"])
 
     def test_create_checked_only(self):
         w = self.window

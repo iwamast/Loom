@@ -3,6 +3,7 @@
 maya_import_materials.py をドロップしてできるシェルフのボタンから開く。使い方は README.md を参照。
 """
 import importlib
+import re
 
 import maya_import_materials as materials
 from maya import cmds
@@ -17,6 +18,20 @@ ALL = "すべて"
 COLUMNS = ("マテリアル", "Maya", "BaseColor", "UE のフォルダ")
 COLORS = {materials.INVALID: "#e06c60", materials.CONFLICT: "#e06c60", materials.NO_FILE: "#d9b45b",
           materials.NO_TEXTURE: "#8c8c8c", materials.IN_SCENE: "#7fb87f"}
+
+
+# Maya の配色だとチェックボックスが背景に溶けて見えないので、枠と色を付ける
+CHECKBOX_STYLE = """
+QTreeView::indicator { width: 11px; height: 11px; border: 1px solid #9a9a9a; border-radius: 2px; background: #2b2b2b; }
+QTreeView::indicator:hover { border-color: #ffffff; }
+QTreeView::indicator:checked { background: #5aa9dd; border-color: #a9d6f2; }
+"""
+
+
+def name_matches(text, name):
+    """カンマで区切った条件のどれかに合うか。1 つの条件の中の空白区切りは、すべて含むもの。"""
+    groups = [words for words in (part.split() for part in re.split("[,，、]", text.lower())) if words]
+    return not groups or any(all(word in name.lower() for word in words) for words in groups)
 
 
 def folder_of(entry):
@@ -36,7 +51,7 @@ class MaterialWindow(QtWidgets.QDialog):
         reload_button = QtWidgets.QPushButton("読み直す", clicked=self.reload)
         choose_button = QtWidgets.QPushButton("JSON を選ぶ...", clicked=self.choose)
 
-        self.name_filter = QtWidgets.QLineEdit(placeholderText="名前で絞り込む（空白区切りで、すべて含むもの）")
+        self.name_filter = QtWidgets.QLineEdit(placeholderText="名前で絞り込む（例：Bld, Prop wood　カンマ＝どれか、空白＝すべて含む）")
         self.name_filter.setClearButtonEnabled(True)
         self.folder_filter = QtWidgets.QComboBox()
         self.folder_filter.setSizeAdjustPolicy(QtWidgets.QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -50,6 +65,7 @@ class MaterialWindow(QtWidgets.QDialog):
 
         self.tree = QtWidgets.QTreeWidget()
         self.tree.setHeaderLabels(COLUMNS)
+        self.tree.setStyleSheet(CHECKBOX_STYLE)
         self.tree.setRootIsDecorated(False)
         self.tree.setUniformRowHeights(True)
         self.tree.setSortingEnabled(True)
@@ -146,6 +162,8 @@ class MaterialWindow(QtWidgets.QDialog):
             flags = item.flags()
             item.setFlags(flags | QtCore.Qt.ItemIsUserCheckable if usable else flags & ~QtCore.Qt.ItemIsUserCheckable)
             if not usable:
+                item.setData(0, QtCore.Qt.CheckStateRole, None)  # チェックボックス自体を出さない
+            elif item.data(0, QtCore.Qt.CheckStateRole) is None:
                 item.setCheckState(0, QtCore.Qt.Unchecked)
         self.tree.setSortingEnabled(True)
         self.tree.blockSignals(False)
@@ -172,9 +190,8 @@ class MaterialWindow(QtWidgets.QDialog):
         return [i for i in self.items() if i.checkState(0) == QtCore.Qt.Checked]
 
     def matches(self, item):
-        name = item.text(0).lower()
         folder = self.folder_filter.currentText()
-        return (all(word in name for word in self.name_filter.text().lower().split())
+        return (name_matches(self.name_filter.text(), item.text(0))
                 and (folder == ALL or (item.text(3) + "/").startswith(folder + "/"))
                 and self.color_filter.currentText() in (ALL, item.text(2))
                 and self.scene_filter.currentText() in (ALL, item.text(1)))
