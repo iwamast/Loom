@@ -117,7 +117,7 @@ def resolve(raw, settings):
 
 # --- 書き出し ---
 def build_catalog(raw, settings):
-    warnings, entries, missing = check_settings(raw, settings), [], set()
+    warnings, entries, missing, failed = check_settings(raw, settings), [], set(), set()
     for material, (texture, color) in zip(raw["materials"], resolve(raw, settings)):
         entry = {key: material[key] for key in ("path", "name", "class", "parent", "scalars", "vectors")}
         entry["textures"] = {}
@@ -131,9 +131,10 @@ def build_catalog(raw, settings):
             elif info.get("png"):
                 entry["texture_files"] = {BASE_COLOR_KEY: info["png"]}
             else:
-                missing.add(texture)
+                (failed if "png" in info else missing).add(texture)
         entries.append(entry)
     warnings += ["画像がありません。ue_export_all.bat で UE から書き出し直してください: " + t for t in sorted(missing)]
+    warnings += ["PNG に書き出せない種類のテクスチャなので、名前だけ作ります: " + t for t in sorted(failed)]
     # meshes（モデルのスロットごとの既定マテリアル）は Arkitekt の FBX ルートがないと作れないので、空にしておく
     return {"catalog_version": CATALOG_VERSION, "seconds": raw["seconds"], "warnings": warnings,
             "preview": {"texture_param": BASE_COLOR_KEY, "tiling_param": TILING_PARAM},

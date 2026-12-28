@@ -288,6 +288,7 @@ class ExportTest(Base):
         self.assertNotIn("source_info", out[1])
         self.assertNotIn("texture_files", out[1])
         self.assertEqual(len(self.warnings), 1)
+        self.assertIn("PNG に書き出せない", self.warnings[0])
 
     def test_png_once_for_texture_without_source(self):
         shared = Texture("T_S")
