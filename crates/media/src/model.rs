@@ -3,6 +3,7 @@
 use anyhow::{Result, anyhow, bail};
 use glam::{Mat4, Vec3};
 use rayon::prelude::*;
+use std::ops::Range;
 use std::path::Path;
 
 /// A corner of a triangle. `nrm` holds the normal as an octahedron in twice 14 bits; bit 28 + i is set when the side
@@ -50,12 +51,33 @@ pub struct Part {
     pub materials: Vec<u32>,
 }
 
+/// A picture as a model names it. Which file it is, somebody else has to find out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Named {
+    /// From the folder of the model.
+    pub rel: String,
+    /// On the computer where it was made.
+    pub abs: String,
+}
+
+/// Pictures are places in `Model::textures`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Material {
+    pub name: String,
+    /// In linear light, if anything is said about it.
+    pub color: Option<[f32; 3]>,
+    pub base: Option<u32>,
+    /// What cuts holes. Often the same picture, for its alpha channel.
+    pub cut: Option<u32>,
+}
+
 pub struct Model {
     pub nodes: Vec<Node>,
     pub meshes: Vec<Mesh>,
     pub parts: Vec<Part>,
-    /// Names.
-    pub materials: Vec<String>,
+    pub materials: Vec<Material>,
+    /// Each only once.
+    pub textures: Vec<Named>,
     /// Unindexed triangles.
     pub corners: Vec<Corner>,
     /// Of the first UV set, one for each corner, or empty if there is none.
@@ -138,6 +160,33 @@ fn mat(m: &ufbx::Matrix) -> Mat4 {
     Mat4::from_cols(c(col(m.m00, m.m10, m.m20), 0.0), c(col(m.m01, m.m11, m.m21), 0.0), c(col(m.m02, m.m12, m.m22), 0.0), c(col(m.m03, m.m13, m.m23), 1.0))
 }
 
+/// Its place among the others.
+fn note(all: &mut Vec<Named>, t: Named) -> Option<u32> {
+    if t.rel.is_empty() && t.abs.is_empty() {
+        return None;
+    }
+    Some(all.iter().position(|x| *x == t).unwrap_or_else(|| {
+        all.push(t);
+        all.len() - 1
+    }) as u32)
+}
+
+fn fbx_material(m: &ufbx::Material, all: &mut Vec<Named>) -> Material {
+    let mut picture = |maps: [&ufbx::MaterialMap; 2]| {
+        let t = maps.into_iter().filter(|m| m.texture_enabled).find_map(|m| m.texture.as_ref())?;
+        // Layers and nodes: the first file below them.
+        let t = t.file_textures.first().unwrap_or(t);
+        let abs = if t.absolute_filename.is_empty() { &t.filename } else { &t.absolute_filename };
+        note(all, Named { rel: t.relative_filename.to_string(), abs: abs.to_string() })
+    };
+    let base = picture([&m.pbr.base_color, &m.fbx.diffuse_color]);
+    let cut = picture([&m.pbr.opacity, &m.fbx.transparency_color]);
+    let (c, f) = (&m.pbr.base_color, &m.pbr.base_factor);
+    let f = if f.has_value { f.value_vec4.x } else { 1.0 };
+    let v = c.value_vec4;
+    Material { name: m.element.name.to_string(), color: c.has_value.then(|| [v.x, v.y, v.z].map(|v| (v * f).clamp(0.0, 1.0) as f32)), base, cut }
+}
+
 fn load_fbx(path: &Path) -> Result<Model> {
     let opts = ufbx::LoadOpts {
         target_axes: ufbx::CoordinateAxes::right_handed_y_up(),
@@ -157,7 +206,7 @@ fn load_fbx(path: &Path) -> Result<Model> {
     }).collect();
     let mut m = Model {
         nodes, meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], uv_sets: 0, vertices: 0, triangles: 0, meters: true, min: Vec3::ZERO, max: Vec3::ZERO,
-        materials: scene.materials.iter().map(|m| m.element.name.to_string()).collect(),
+        materials: vec![], textures: vec![],
     };
     let mut place = vec![None; scene.meshes.len()];
     let mut used = std::collections::BTreeSet::new();
@@ -176,7 +225,7 @@ fn load_fbx(path: &Path) -> Result<Model> {
     }
     // Only those that are on something, in their old order.
     let used: Vec<u32> = used.into_iter().collect();
-    m.materials = used.iter().map(|&i| std::mem::take(&mut m.materials[i as usize])).collect();
+    m.materials = used.iter().map(|&i| fbx_material(&scene.materials[i as usize], &mut m.textures)).collect();
     m.parts.iter_mut().flat_map(|p| &mut p.materials).for_each(|i| *i = used.binary_search(i).unwrap() as u32);
     let uvs = m.uv_sets > 0;
     for (id, at) in place.iter().enumerate() {
@@ -234,21 +283,26 @@ fn limit(corners: usize) -> Result<()> {
 
 fn load_obj(path: &Path) -> Result<Model> {
     let file = path.to_path_buf();
-    let names = std::thread::spawn(move || crate::mesh::obj_materials(&file));
+    let lines = std::thread::spawn(move || obj_lines(&file));
     let opts = tobj::LoadOptions { triangulate: false, ..Default::default() };
     // A missing .mtl must not fail the mesh.
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let (models, _) = tobj::load_obj_buf(&mut r, &opts, |_| Ok(Default::default()))?;
     let mut m = Model {
         nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], uv_sets: models.iter().any(|m| !m.mesh.texcoord_indices.is_empty()) as u32,
-        vertices: 0, triangles: 0, meters: false, min: Vec3::ZERO, max: Vec3::ZERO, materials: names.join().ok().and_then(|r| r.ok()).unwrap_or_default(),
+        vertices: 0, triangles: 0, meters: false, min: Vec3::ZERO, max: Vec3::ZERO, materials: vec![], textures: vec![],
     };
+    // First and last corner of each run of faces with one material, by the number of its first face.
+    let mut at_face = 0;
+    let mut starts: Vec<Vec<(usize, usize)>> = vec![];
     for tobj::Model { mesh, name } in models {
         m.vertices += mesh.positions.len() as u64 / 3;
         let at = |v: &[f32], i: usize| v.get(i * 3..i * 3 + 3).map(Vec3::from_slice);
         // No arities means that every face is a triangle.
         let faces = if mesh.face_arities.is_empty() { mesh.indices.len() / 3 } else { mesh.face_arities.len() };
         let (first, mut begin) = (m.corners.len(), 0);
+        // Where the corners of each face begin.
+        let mut places = vec![(at_face, first)];
         for f in 0..faces {
             let n = mesh.face_arities.get(f).map_or(3, |&n| n as usize);
             for i in 2..n {
@@ -266,15 +320,149 @@ fn load_obj(path: &Path) -> Result<Model> {
                 m.corners.extend(triangle(p, nrm, crate::mesh::edges(tri, n)));
             }
             begin += n;
+            places.push((at_face + f + 1, m.corners.len()));
         }
         limit(m.corners.len())?;
         let (count, id) = ((m.corners.len() - first) as u32, m.meshes.len() as u32);
         m.nodes.push(Node { name: name.clone(), parent: None, local: Mat4::IDENTITY });
-        // Which faces have which material is not read yet.
         m.meshes.push(Mesh { name, first: first as u32, count, groups: vec![Group { slot: 0, first: 0, count }] });
         m.parts.push(Part { node: id, mesh: id, world: Mat4::IDENTITY, materials: vec![] });
+        at_face += faces;
+        starts.push(places);
+    }
+    if let Ok(Ok(l)) = lines.join() {
+        // If it was not read the same way, nothing is known about which face has what.
+        if l.faces == at_face && !l.names.is_empty() {
+            for (i, places) in starts.into_iter().enumerate() {
+                sort_by_material(&mut m, i, &places, &l.runs);
+            }
+        }
+        (m.materials, m.textures) = obj_looks(path, l);
     }
     Ok(m)
+}
+
+/// What the reader for the shape leaves out.
+#[derive(Default)]
+struct ObjLines {
+    names: Vec<String>,
+    /// First face and its material.
+    runs: Vec<(usize, u32)>,
+    faces: usize,
+    libs: Vec<String>,
+}
+
+fn obj_lines(path: &Path) -> std::io::Result<ObjLines> {
+    use std::io::BufRead;
+    let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
+    let (mut line, mut out, mut known) = (vec![], ObjLines::default(), std::collections::HashMap::<Vec<u8>, u32>::new());
+    while r.read_until(b'\n', &mut line)? > 0 {
+        let l = line.trim_ascii();
+        if matches!(l, [b'f' | b'l', b' ' | b'\t', ..]) {
+            out.faces += 1;
+        } else if let Some(n) = l.strip_prefix(b"usemtl ") {
+            let n = n.trim_ascii();
+            let id = *known.entry(n.to_vec()).or_insert_with(|| {
+                out.names.push(String::from_utf8_lossy(n).into_owned());
+                out.names.len() as u32 - 1
+            });
+            out.runs.push((out.faces, id));
+        } else if let Some(n) = l.strip_prefix(b"mtllib ") {
+            out.libs.push(String::from_utf8_lossy(n.trim_ascii()).into_owned());
+        }
+        line.clear();
+    }
+    Ok(out)
+}
+
+/// Puts the triangles of a mesh together by their materials. `places`: number of each face, and its first corner.
+fn sort_by_material(m: &mut Model, mesh: usize, places: &[(usize, usize)], runs: &[(usize, u32)]) {
+    let (first, last) = (places[0].0, places[places.len() - 1].0);
+    let at = |face: usize| places[face - first].1;
+    // Those before the first name have none: they go with the first material.
+    let mut from = first;
+    let mut parts: Vec<(u32, Range<usize>)> = vec![];
+    let mut id = runs[..runs.partition_point(|r| r.0 <= first)].last().map_or(0, |r| r.1);
+    for r in runs.iter().filter(|r| r.0 > first && r.0 < last).chain([&(last, 0)]) {
+        if r.0 > from {
+            parts.push((id, at(from)..at(r.0)));
+        }
+        (from, id) = *r;
+    }
+    let start = m.meshes[mesh].first as usize;
+    if parts.windows(2).any(|p| p[0].0 > p[1].0) {
+        parts.sort_by_key(|p| p.0);
+        let take = |v: &mut Vec<Corner>| parts.iter().flat_map(|p| v[p.1.clone()].iter().copied()).collect::<Vec<_>>();
+        let sorted = take(&mut m.corners);
+        m.corners[start..start + sorted.len()].copy_from_slice(&sorted);
+        if !m.uvs.is_empty() {
+            let sorted: Vec<_> = parts.iter().flat_map(|p| m.uvs[p.1.clone()].iter().copied()).collect();
+            m.uvs[start..start + sorted.len()].copy_from_slice(&sorted);
+        }
+    }
+    let (mut groups, mut used, mut to) = (Vec::<Group>::new(), vec![], 0);
+    for (id, r) in parts.into_iter().filter(|p| !p.1.is_empty()) {
+        if used.last() != Some(&id) {
+            groups.push(Group { slot: used.len() as u32, first: to, count: 0 });
+            used.push(id);
+        }
+        groups.last_mut().unwrap().count += r.len() as u32;
+        to += r.len() as u32;
+    }
+    m.meshes[mesh].groups = groups;
+    m.parts[mesh].materials = used;
+}
+
+/// Looks for the materials in the files that the model names.
+fn obj_looks(path: &Path, l: ObjLines) -> (Vec<Material>, Vec<Named>) {
+    let (mut known, mut all) = (std::collections::HashMap::new(), vec![]);
+    for lib in &l.libs {
+        if let Ok(b) = std::fs::read(path.with_file_name("").join(lib.replace('\\', "/"))) {
+            mtl(&String::from_utf8_lossy(&b), &mut known, &mut all);
+        }
+    }
+    let m = l.names.into_iter().map(|n| known.remove(&n).unwrap_or(Material { name: n, ..Default::default() })).collect();
+    (m, all)
+}
+
+fn mtl(text: &str, out: &mut std::collections::HashMap<String, Material>, all: &mut Vec<Named>) {
+    let mut now: Option<Material> = None;
+    // Options come before the name of the file, which may have spaces in it.
+    let file = |mut v: &str| {
+        while v.starts_with('-') {
+            let (o, rest) = v.split_once(char::is_whitespace)?;
+            let most = match o { "-o" | "-s" | "-t" => 3, "-mm" => 2, _ => 1 };
+            v = rest.trim_start();
+            for i in 0..most {
+                let Some((w, rest)) = v.split_once(char::is_whitespace) else { break };
+                if i > 0 && w.parse::<f32>().is_err() {
+                    break;
+                }
+                v = rest.trim_start();
+            }
+        }
+        let far = v.starts_with(['/', '\\']) || v.as_bytes().get(1) == Some(&b':');
+        Some(if far { Named { abs: v.into(), ..Default::default() } } else { Named { rel: v.into(), ..Default::default() } })
+    };
+    for line in text.lines() {
+        let Some((key, v)) = line.trim().split_once(char::is_whitespace) else { continue };
+        let v = v.trim();
+        if key == "newmtl" {
+            out.extend(now.replace(Material { name: v.into(), ..Default::default() }).map(|m| (m.name.clone(), m)));
+            continue;
+        }
+        let Some(m) = &mut now else { continue };
+        match key {
+            "Kd" => {
+                let c: Vec<f32> = v.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+                m.color = match c[..] { [r, g, b, ..] => Some([r, g, b]), [v] => Some([v; 3]), _ => None };
+            }
+            "map_Kd" => m.base = file(v).and_then(|t| note(all, t)),
+            "map_d" => m.cut = file(v).and_then(|t| note(all, t)),
+            _ => {}
+        }
+    }
+    out.extend(now.map(|m| (m.name.clone(), m)));
 }
 
 #[cfg(test)]
@@ -320,6 +508,26 @@ mod tests {
         }
         std::fs::write(&p, "v 0 0 0\n").unwrap();
         assert!(load(&p).is_err());
+    }
+
+    #[test]
+    fn obj_with_materials() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("q.obj");
+        // One object that goes back and forth between two materials, and one that goes on with the last.
+        std::fs::write(&p, "mtllib my look.mtl\no a\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nusemtl x\nf 1/1 2/2 3/3 4/1\nusemtl y\nf 1/2 2/2 3/2\nusemtl x\nf 2/3 3/3 4/3\no b\nf 1/1 2/1 3/1\nusemtl z\nf 1/2 2/2 4/2\n").unwrap();
+        std::fs::write(d.path().join("my look.mtl"), "newmtl y\nKd 0.5 0.25 1\nmap_Kd -s 2 2 2 -clamp on tex\\wood a.png\nmap_d C:\\t\\m.png\n\nnewmtl x\nKd 1 0 0\n").unwrap();
+        let m = load(&p).unwrap();
+        assert_eq!(m.materials.iter().map(|m| (m.name.as_str(), m.color, m.base, m.cut)).collect::<Vec<_>>(), [("x", Some([1., 0., 0.]), None, None), ("y", Some([0.5, 0.25, 1.]), Some(0), Some(1)), ("z", None, None, None)]);
+        assert_eq!(m.textures, [Named { rel: "tex\\wood a.png".into(), abs: "".into() }, Named { rel: "".into(), abs: "C:\\t\\m.png".into() }]);
+        let g = |slot, first, count| Group { slot, first, count };
+        assert_eq!((&m.meshes[0].groups[..], &m.parts[0].materials[..]), (&[g(0, 0, 9), g(1, 9, 3)][..], &[0, 1][..]));
+        assert_eq!((&m.meshes[1].groups[..], &m.parts[1].materials[..]), (&[g(0, 0, 3), g(1, 3, 3)][..], &[0, 2][..]));
+        assert!(m.uvs[6..9].iter().all(|u| *u == [1., 1.]) && m.uvs[9..12].iter().all(|u| *u == [1., 0.]), "{:?}", m.uvs);
+        // Without the file there are still the names.
+        std::fs::remove_file(d.path().join("my look.mtl")).unwrap();
+        let m = load(&p).unwrap();
+        assert!(m.materials.len() == 3 && m.textures.is_empty() && m.meshes[0].groups.len() == 2);
     }
 
     /// `CLIO_MODELS`: a folder of real models that are only read.
@@ -370,7 +578,7 @@ mod tests {
         for p in m.scene_props.props.iter() { println!("  {} = {:?}", &*p.name, &*p.value_str); }
         println!("skins {} bones {} stacks {} textures {} blend {}", s.skin_deformers.len(), s.bones.len(), s.anim_stacks.len(), s.textures.len(), s.blend_deformers.len());
         let m = load(path.as_ref()).unwrap();
-        println!("{} triangles {} vertices {:?} to {:?} size {:?} materials {:?}", m.triangles, m.vertices, m.min, m.max, m.max - m.min, m.materials);
+        println!("{} triangles {} vertices {:?} to {:?} size {:?}\nmaterials {:#?}\ntextures {:#?}", m.triangles, m.vertices, m.min, m.max, m.max - m.min, m.materials, m.textures);
         for p in &m.parts { println!("  part {:?} visible mesh {} triangles at {:?}", m.nodes[p.node as usize].name, m.meshes[p.mesh as usize].count / 3, p.world); }
     }
 }

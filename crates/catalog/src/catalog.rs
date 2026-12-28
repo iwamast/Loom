@@ -9,7 +9,7 @@ use std::time::UNIX_EPOCH;
 
 const SCHEMA: i32 = 2;
 /// Files whose content is only fetched when it is read.
-const ONLINE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
+pub const ONLINE: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 const HIDDEN: u32 = 0x2;
 const DIRECTORY: u32 = 0x10;
 const SYSTEM: u32 = 0x4;

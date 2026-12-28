@@ -8,15 +8,18 @@ mod gpu;
 mod grid;
 mod man;
 mod orbit;
+mod skin;
 mod stage;
 
 use camera::{Camera, Flat};
-use clio_viewer::{Cmd, Event, Info, Look, Opts, Stage};
-use controls::{Button, Drag};
+use clio_viewer::{Cmd, Event, Info, Look, Opts, Paint, STRIP, Stage, Texture};
+use controls::{Button, Drag, With};
 use glam::{Vec2, Vec3};
 use gpu::{Content, Gpu};
 use orbit::Orbit;
+use skin::{Panorama, Skin};
 use raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::num::NonZeroIsize;
 use std::path::{Path, PathBuf};
@@ -26,7 +29,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, ScreenToClient, ValidateRect};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_MENU};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, VK_MENU, VK_SHIFT};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -56,6 +59,32 @@ struct State {
     job: Option<(u64, PathBuf, bool)>,
     /// The newest request; results of older ones are thrown away.
     latest: u64,
+    skins: Skins,
+    /// The one that is seen, the newest one that was asked for, and whether the mouse has turned it.
+    sky: Option<(PathBuf, Arc<Panorama>)>,
+    want_sky: Option<PathBuf>,
+    turned: bool,
+}
+
+/// Pictures on the surface of the model that is shown.
+#[derive(Default)]
+struct Skins {
+    /// As in `Info::textures`.
+    all: Vec<Option<Arc<Skin>>>,
+    /// Counts up with every change of `all`.
+    count: u64,
+    /// Also while the next model comes: it may have the same ones.
+    kept: HashMap<PathBuf, (Stamp, Arc<Skin>)>,
+    /// Files, and the places that each is for.
+    wanted: VecDeque<(PathBuf, Stamp, Vec<usize>)>,
+    workers: usize,
+}
+
+type Stamp = Option<(std::time::SystemTime, u64)>;
+
+fn stamp(p: &Path) -> Stamp {
+    let m = std::fs::metadata(p).ok()?;
+    Some((m.modified().ok()?, m.len()))
 }
 
 impl State {
@@ -119,14 +148,29 @@ fn command(c: Cmd) {
         Cmd::Stage(new) => change(|s| {
             // Another side: the same place, as large as before.
             s.orbit.view = new.view;
+            if s.want_sky != new.light.image {
+                s.want_sky = new.light.image.clone();
+                match &s.want_sky {
+                    Some(p) => {
+                        let p = p.clone();
+                        std::thread::spawn(move || load_sky(p));
+                    }
+                    None => s.sky = None,
+                }
+            }
+            if new.paint != Paint::Materials {
+                s.skins.wanted.clear();
+            }
             s.stage = Some(new);
         }),
         Cmd::Open { seq, path, keep } => {
             let mut s = S.state.lock().unwrap();
             s.latest = seq;
+            s.skins.wanted.clear();
             s.job = Some((seq, path, keep));
             S.load.notify_one();
         }
+        Cmd::Textures { seq, files } => textures(seq, files),
         Cmd::Opts(o) => change(|s| {
             if o.tiles != s.opts.tiles {
                 s.flat = Flat::default();
@@ -142,7 +186,104 @@ fn command(c: Cmd) {
             s.latest = u64::MAX;
             s.job = None;
             s.shown = None;
+            s.skins = Skins { count: s.skins.count + 1, workers: s.skins.workers, ..Default::default() };
         }),
+    }
+}
+
+/// At most so many pictures are read at once: one of 8K takes hundreds of megabytes on its way.
+const READERS: usize = 3;
+
+fn textures(seq: u64, files: Vec<Option<PathBuf>>) {
+    let mut jobs: Vec<(PathBuf, Stamp, Vec<usize>)> = vec![];
+    for (n, p) in files.into_iter().enumerate() {
+        let Some(p) = p else { continue };
+        match jobs.iter_mut().find(|j| j.0 == p) {
+            Some(j) => j.2.push(n),
+            None => jobs.push((p.clone(), stamp(&p), vec![n])),
+        }
+    }
+    let mut ready = vec![];
+    let mut s = S.state.lock().unwrap();
+    if s.latest != seq || s.shown.as_ref().is_none_or(|x| x.seq != seq) {
+        return;
+    }
+    let k = &mut s.skins;
+    (0..k.all.len()).filter(|n| !jobs.iter().any(|j| j.2.contains(n))).collect::<Vec<_>>().into_iter().for_each(|n| k.all[n] = None);
+    k.kept.retain(|p, x| jobs.iter().any(|j| j.0 == *p && j.1 == x.0));
+    k.wanted.clear();
+    for j in jobs {
+        match k.kept.get(&j.0) {
+            Some(x) => {
+                j.2.iter().filter_map(|&n| k.all.get_mut(n).map(|a| *a = Some(x.1.clone()))).for_each(drop);
+                ready.extend(j.2);
+            }
+            None => k.wanted.push_back(j),
+        }
+    }
+    k.count += 1;
+    while k.workers < READERS.min(k.wanted.len()) {
+        k.workers += 1;
+        std::thread::spawn(read_skins);
+    }
+    s.dirty = true;
+    S.draw.notify_one();
+    drop(s);
+    ready.into_iter().for_each(|n| send(&Event::Texture { seq, n, error: None }));
+}
+
+/// Until there is nothing left to read.
+fn read_skins() {
+    loop {
+        let (seq, (path, stamp, places)) = {
+            let mut s = S.state.lock().unwrap();
+            match s.skins.wanted.pop_front() {
+                Some(j) => (s.latest, j),
+                None => return s.skins.workers -= 1,
+            }
+        };
+        let r = std::panic::catch_unwind(|| skin::load(gpu().map_err(anyhow::Error::msg)?, &path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+        if S.state.lock().unwrap().latest != seq {
+            continue; // the model is gone
+        }
+        let error = r.as_ref().err().map(|e| if clio_media::is_busy(e) { "ほかのアプリが書き込み中です".into() } else { format!("{e:#}") });
+        if let Ok(x) = r.map(Arc::new) {
+            change(|s| if s.latest == seq {
+                for &n in &places {
+                    if let Some(a) = s.skins.all.get_mut(n) {
+                        *a = Some(x.clone());
+                    }
+                }
+                s.skins.kept.insert(path, (stamp, x));
+                s.skins.count += 1;
+            });
+        }
+        places.into_iter().for_each(|n| send(&Event::Texture { seq, n, error: error.clone() }));
+    }
+}
+
+fn load_sky(image: PathBuf) {
+    // One after the other, and not at all what was given up meanwhile.
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock();
+    let wanted = |s: &State| s.want_sky.as_ref() == Some(&image);
+    if !wanted(&S.state.lock().unwrap()) {
+        return;
+    }
+    let r = std::panic::catch_unwind(|| skin::panorama(gpu().map_err(anyhow::Error::msg)?, &image)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+    let mut mine = false;
+    let r = r.map(|(p, strip)| (Arc::new(p), strip));
+    change(|s| if wanted(s) {
+        mine = true;
+        s.sky = r.as_ref().ok().map(|p| (image.clone(), p.0.clone()));
+    });
+    match r {
+        _ if !mine => {}
+        Ok((_, strip)) => {
+            debug_assert_eq!(strip.len() as u32, STRIP.0 * STRIP.1 * 3);
+            send(&Event::Panorama { image, strip: strip.iter().map(|b| format!("{b:02x}")).collect() })
+        }
+        Err(e) => send(&Event::NoPanorama { image, error: format!("{e:#}") }),
     }
 }
 
@@ -159,6 +300,7 @@ fn load(path: &Path, stage: bool) -> anyhow::Result<(Info, Content)> {
             uv_sets: m.uv_sets,
             size: Some((m.max - m.min).into()),
             meters: m.meters,
+            textures: m.textures.iter().map(|t| Texture { rel: t.rel.clone(), abs: t.abs.clone() }).collect(),
             ..Default::default()
         };
         return Ok((info, Content::Model(stage::upload(ready()?, &m)?)));
@@ -202,6 +344,14 @@ fn load_loop() {
         match r {
             Ok((info, content)) => change(|s| {
                 if s.latest == seq {
+                    // The same file again, with the same pictures: they stay on it until somebody says otherwise.
+                    if !(keep && s.shown.as_ref().is_some_and(|x| x.info.textures == info.textures)) {
+                        s.skins.all = vec![None; info.textures.len()];
+                    }
+                    if s.stage.as_ref().is_some_and(|t| t.paint != Paint::Materials) {
+                        s.skins.kept.clear();
+                    }
+                    s.skins.count += 1;
                     s.shown = Some(Arc::new(Shown { seq, info, content }));
                     if !keep {
                         (s.cam, s.flat, s.uv) = Default::default();
@@ -234,8 +384,10 @@ fn draw_loop(hwnd: isize) {
     let (mut configured, mut targets) = ((0, 0), None);
     let (mut told, mut told_zoom, mut empty) = (0, 0.0, false);
     let (mut pipes, mut letters) = (None, None::<stage::Letters>);
+    // For which model, state of its pictures, and paint it was made.
+    let mut dress = None::<((u64, u64, Paint), skin::Dress)>;
     loop {
-        let (cam, flat, uv, opts, size, shown, zoom, staged) = {
+        let (cam, flat, uv, opts, size, shown, zoom, staged, skins, turned) = {
             let mut s = S.state.lock().unwrap();
             while !s.dirty {
                 let Some(since) = s.fly else {
@@ -255,7 +407,7 @@ fn draw_loop(hwnd: isize) {
             }
             s.dirty = false;
             let zoom = s.image().map(|(i, v)| s.flat.scale(i, v));
-            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom, s.stage.clone().map(|t| (t, s.orbit, s.zoom.take())))
+            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom, s.stage.clone().map(|t| (t, s.orbit, s.zoom.take(), s.sky.as_ref().map(|k| k.1.clone()))), (s.skins.count, s.skins.all.clone()), std::mem::take(&mut s.turned))
         };
         if size.0 == 0 || size.1 == 0 {
             continue;
@@ -280,9 +432,15 @@ fn draw_loop(hwnd: isize) {
                     }
                 }
                 match (&staged, shown.as_ref().map(|s| &s.content)) {
-                    (Some((st, cam, wheel)), Some(Content::Model(m))) => {
+                    (Some((st, cam, wheel, sky)), Some(Content::Model(m))) => {
                         let p = pipes.as_ref().unwrap();
-                        let mut scene = stage::Scene { model: m, letters: letters.as_ref().unwrap(), cam: *cam, uv, stage: st };
+                        let key = (shown.as_ref().unwrap().seq, skins.0, st.paint);
+                        if st.paint == Paint::Clay && sky.is_none() {
+                            dress = None;
+                        } else if dress.as_ref().is_none_or(|d| d.0 != key) {
+                            dress = Some((key, p.extra(g).dress(g, &m.materials, m.has_uvs(), &skins.1, st.paint)));
+                        }
+                        let mut scene = stage::Scene { model: m, letters: letters.as_ref().unwrap(), cam: *cam, uv, stage: st, dress: dress.as_ref().map(|d| &d.1), sky: sky.as_deref() };
                         if let Some((f, at)) = wheel {
                             let on = p.pick(g, size, &scene, *at);
                             let mut s = S.state.lock().unwrap();
@@ -305,6 +463,9 @@ fn draw_loop(hwnd: isize) {
                 continue;
             }
         }
+        if let Some((st, ..)) = staged.as_ref().filter(|_| turned) {
+            send(&Event::Turned(st.light.turn));
+        }
         match &shown {
             Some(s) => {
                 empty = false;
@@ -319,7 +480,8 @@ fn draw_loop(hwnd: isize) {
             }
             None if !empty => {
                 empty = true;
-                targets = None;
+                (targets, dress) = (None, None);
+                drop(skins);
                 g.settle(); // frees what was shown before
             }
             None => {}
@@ -358,7 +520,7 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                 {
                     let mut s = S.state.lock().unwrap();
                     let flat = s.orbit.flat() || s.plane().is_some();
-                    let does = controls::drag(button, down(VK_MENU.0 as u8), flat);
+                    let does = controls::drag(button, if down(VK_MENU.0 as u8) { With::Alt } else if down(VK_SHIFT.0 as u8) { With::Shift } else { With::Nothing }, flat);
                     s.fly = (does == Drag::Fly).then(std::time::Instant::now);
                     *DRAG.lock().unwrap() = Some((msg, does, x, y));
                 }
@@ -396,7 +558,12 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                     if by == Vec2::ZERO {
                         return LRESULT(0);
                     }
-                    change(|s| if let Some((f, i, v)) = s.plane() {
+                    change(|s| if does == Drag::Turn {
+                        if let Some(t) = &mut s.stage {
+                            t.light.turn = (t.light.turn + dx * 0.4).rem_euclid(360.0);
+                            s.turned = true;
+                        }
+                    } else if let Some((f, i, v)) = s.plane() {
                         f.pan(by, i, v)
                     } else if s.stage.is_some() {
                             let size = s.size;
@@ -406,6 +573,7 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                                 Drag::Fly => s.orbit.look(by),
                                 // To the right and up is nearer, as in Maya.
                                 Drag::Zoom => s.orbit.zoom(((dx - dy) * 0.006).exp(), s.orbit.target),
+                                Drag::Turn => {}
                             }
                     } else if button == WM_MBUTTONDOWN {
                         s.cam.pan(dx, dy, s.size)

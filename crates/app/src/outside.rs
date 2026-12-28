@@ -74,7 +74,7 @@ pub struct Outside {
 }
 
 /// Google Drive shows a drive of its own, whose files do not tell whether they are here or only online.
-fn mute(p: &Path) -> bool {
+pub fn mute(p: &Path) -> bool {
     use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
     use windows::core::HSTRING;
     let Some(root) = p.ancestors().last() else { return false };

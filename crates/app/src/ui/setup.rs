@@ -211,7 +211,7 @@ impl Main {
 
     pub(super) fn close_setup(&mut self, cx: &mut Context<Self>) {
         self.leave_setup();
-        self.setup = None;
+        (self.setup, self.set_light) = (None, Default::default());
         cx.notify();
     }
 
