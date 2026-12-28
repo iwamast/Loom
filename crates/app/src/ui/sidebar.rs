@@ -181,7 +181,7 @@ impl Main {
         // The keyboard belongs to the side bar only after a click on something that is selected there: folders leave it to the files.
         div().flex_none().w(s(width)).h_full().flex().flex_col().child(div().absolute().size_0().track_focus(&self.side_focus)).py(s(4.0)).bg(t.sheer(t.side, 0.0)).rounded(s(t.r_panel)).overflow_hidden().text_size(s(t.size_list))
             .child(div().flex_1().min_h_0().children(list))
-            .children(self.homeless.is_none().then(|| self.setup_button(cx)))
+            .children(self.homeless.is_none().then(|| self.own_buttons(cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| m.open_context(On::Side, vec![], e.position, w, cx)))
     }
 
@@ -196,16 +196,20 @@ impl Main {
         self.key_hint("rename", &format!("　{{}} で{what}"), "")
     }
 
-    fn setup_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// To the tabs that show no files. The settings take the width of their name, and the other one what is left.
+    fn own_buttons(&self, cx: &mut Context<Self>) -> Div {
         let t = th();
-        let on = self.setup_front();
-        div().id("open-setup").flex_none().h(s(32.0)).mx(s(6.0)).px(s(8.0)).flex().items_center().gap(s(8.0)).rounded(s(t.r_button)).cursor_pointer().text_color(rgb(t.item))
-            .when(on, |d| d.bg(rgb(t.selected))).when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.band))))
-            .tooltip(tip(self.set.keys.hint("設定を開く", "settings")))
-            .child(icon("gear", 15.0, if on { t.dim_on } else { t.dim })).child("設定")
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|m, _, w, cx| m.open_setup(None, w, cx)))
+        let part = |id: &'static str, sign: &'static str, name: &'static str, on: bool, help: String| {
+            div().id(id).debug_selector(move || id.into()).h(s(32.0)).px(s(8.0)).flex().items_center().gap(s(8.0)).rounded(s(t.r_button)).cursor_pointer().text_color(rgb(t.item))
+                .when(on, |d| d.bg(rgb(t.selected))).when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.band))))
+                .tooltip(tip(help))
+                .child(icon(sign, 15.0, if on { t.dim_on } else { t.dim })).child(text(name).min_w_0())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        };
+        let setup = part("open-setup", "gear", "設定", self.setup_front(), self.set.keys.hint("設定を開く", "settings")).flex_none().on_click(cx.listener(|m, _, w, cx| m.open_setup(None, w, cx)));
+        let ue = self.open.is_some().then(|| part("open-ue", "sphere", "UE マテリアル", self.ue_front(), "UE マテリアル".into()).flex_1().min_w_0().on_click(cx.listener(|m, _, w, cx| m.open_materials(w, cx))));
+        div().flex_none().mx(s(6.0)).flex().gap(s(2.0)).child(setup).children(ue)
     }
 
     /// Puts a folder before the one at place `to` among those beside it. Only the order in this tree changes, nothing on the disk.

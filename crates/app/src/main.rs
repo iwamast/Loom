@@ -13,6 +13,7 @@ mod pictures;
 mod settings;
 mod shellicon;
 mod theme;
+mod ue;
 mod ui;
 mod win;
 

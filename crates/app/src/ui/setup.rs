@@ -170,6 +170,7 @@ impl Main {
         }
         let x = self.setup.as_mut().unwrap();
         x.front = true;
+        self.ue.front = false;
         window.focus(&self.focus, cx);
         let page = page.unwrap_or(self.setup.as_ref().unwrap().page);
         self.turn_page(page, cx);
@@ -204,6 +205,7 @@ impl Main {
 
     /// Something among the files was asked for.
     pub(super) fn leave_setup(&mut self) {
+        self.ue.front = false;
         if let Some(x) = self.setup.as_mut().filter(|x| x.front) {
             (x.front, x.record, x.clash) = (false, None, None);
         }

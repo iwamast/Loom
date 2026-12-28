@@ -9,7 +9,7 @@ const OFFERED: usize = 14;
 
 impl Main {
     pub(super) fn typing(&self, window: &Window, cx: &App) -> bool {
-        [&self.search, &self.tag_input, &self.name_input, &self.rename_input].iter().any(|i| i.read(cx).focus.is_focused(window))
+        [&self.search, &self.tag_input, &self.name_input, &self.rename_input, &self.ue.search].iter().any(|i| i.read(cx).focus.is_focused(window))
     }
 
     pub(super) fn marked(&mut self, r: anyhow::Result<bool>, cx: &mut Context<Self>) {

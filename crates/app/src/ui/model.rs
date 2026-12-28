@@ -200,7 +200,7 @@ impl Main {
     /// The list shows which model the window went on to, unless the user is doing something else there.
     fn point_at(&mut self, rel: &str, window: &Window, cx: &mut Context<Self>) {
         let Some(i) = self.tabs.cur().items.iter().position(|r| r == rel) else { return };
-        if self.quick.is_open() || self.setup_front() || !self.dialogs.is_empty() || self.context.is_some() || self.files.renaming.is_some() || self.typing(window, cx) {
+        if self.quick.is_open() || self.files_hidden() || !self.dialogs.is_empty() || self.context.is_some() || self.files.renaming.is_some() || self.typing(window, cx) {
             return;
         }
         let v = self.tabs.cur_mut();

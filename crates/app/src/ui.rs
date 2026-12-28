@@ -14,6 +14,7 @@ mod help;
 mod input;
 mod light;
 mod marks;
+mod materials;
 mod memory;
 mod opening;
 mod pane;
@@ -67,6 +68,9 @@ const MAX_TILE: f32 = 180.0;
 enum Menu {
     None,
     Project,
+    /// Folders of Unreal, and where its materials come from.
+    UeFolders,
+    UeSource,
 }
 
 struct Open {
@@ -183,6 +187,7 @@ pub struct Main {
     setup: Option<setup::Setup>,
     /// The light in there, once it was looked at.
     set_light: std::cell::OnceCell<Entity<light::LightPanel>>,
+    ue: materials::Materials,
     /// The tools of the panes are being put in order; the dragged one, and the one it just changed places with.
     arranging: bool,
     part: Option<(String, Option<String>)>,
@@ -330,6 +335,7 @@ impl Main {
         let (outside_tx, outside_rx) = unbounded();
         let shelf = shelf::Shelf::new(cx);
         let start = arg.or_else(|| recent.roots.first().cloned());
+        let ue = materials::Materials::new(cx);
         let boot = set_error.or(menu_error).or(mine_error).filter(|_| homeless.is_none());
         let mut m = Self {
             focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
@@ -342,7 +348,7 @@ impl Main {
             launched: vec![],
             asks: [None, None], drag: None, sent_visible: Default::default(),
             pending: 0, quick: Default::default(), models: vec![], coming: None, home: Window::window_handle(window), ready_logged: false,
-            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, set_light: Default::default(), arranging: false, part: None, homeless, moving: false, context: None, picker: None, dots: 1.0, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
+            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, ue, set_light: Default::default(), arranging: false, part: None, homeless, moving: false, context: None, picker: None, dots: 1.0, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
         };
         filter::use_exts(&m.set.kinds);
         m.listen_to_jobs(window, cx);
@@ -388,6 +394,10 @@ impl Main {
             self.note = Some("ファイルの処理が終わってから切り替えてください".into());
             return cx.notify();
         }
+        if self.ue.taking() {
+            self.note = Some("UE マテリアルの取得が終わるか、中止してから切り替えてください".into());
+            return cx.notify();
+        }
         self.opening += 1;
         let ticket = self.opening;
         // Off the UI thread: a sleeping disk or dead network path can take seconds.
@@ -412,6 +422,7 @@ impl Main {
         self.close_quick(cx);
         self.close_models(cx);
         self.set_light = Default::default();
+        self.forget_materials();
         self.forget_undo();
         self.open = None; // stops the old engine and its worker
         (project.hidden, self.outside.hidden) = (self.set.hidden, self.set.hidden);
@@ -447,6 +458,9 @@ impl Main {
                     m.engine_events(batch, window);
                     if found {
                         m.count_soon(cx);
+                        if m.ue.front && m.ue.uproject.is_none() {
+                            m.look_for_materials(cx);
+                        }
                     }
                     m.settle(window, cx);
                     m.relist_soon(cx);
@@ -704,6 +718,7 @@ impl Main {
     fn end_drag(&mut self, cx: &mut Context<Self>) {
         let d = self.drag.take();
         match d {
+            Some(Drag::Slider) if self.ue_front() => {}
             Some(Drag::Slider) => self.keep_size(cx),
             Some(Drag::Width) => self.drop_edge(cx),
             Some(Drag::Shelf) => self.drop_shelf_tab(cx),
@@ -749,8 +764,11 @@ impl Main {
     }
 
     fn slide(&mut self, x: Pixels, cx: &mut Context<Self>) {
-        let b = self.tabs.cur().slider.get();
+        let b = if self.ue_front() { self.ue.slider.get() } else { self.tabs.cur().slider.get() };
         let t = ((x - b.left() - s(5.0)) / (b.size.width - s(10.0)).max(px(1.0))).clamp(0.0, 1.0);
+        if self.ue_front() {
+            return self.size_materials(MIN_TILE + t * (MAX_TILE - MIN_TILE), cx);
+        }
         self.tabs.cur_mut().p.tile_size = (MIN_TILE + t * (MAX_TILE - MIN_TILE)).round();
         cx.notify();
     }
@@ -803,7 +821,7 @@ impl Main {
 
     /// Text that is being put together by an input method: its keys are nobody else's.
     fn composing(&self, cx: &App) -> bool {
-        [&self.search, &self.tag_input, &self.name_input, &self.rename_input].into_iter().chain(self.setup.iter().flat_map(|x| x.inputs())).any(|i| i.read(cx).composing())
+        [&self.search, &self.tag_input, &self.name_input, &self.rename_input, &self.ue.search].into_iter().chain(self.setup.iter().flat_map(|x| x.inputs())).any(|i| i.read(cx).composing())
     }
 
     /// The command that a key stands for here.
@@ -840,6 +858,9 @@ impl Main {
         };
         if let Some(s) = scope {
             cx.stop_propagation();
+            if self.ue_front() && s == Scope::Folder {
+                return self.search_materials(window, cx);
+            }
             return self.search_in(s, window, cx);
         }
         if self.context.is_some() {
@@ -881,6 +902,9 @@ impl Main {
         }
         if let Some(c) = cmd.filter(|c| c.anywhere && !self.quick.is_open()) {
             return self.run(c.id, window, cx);
+        }
+        if self.ue_front() {
+            return self.materials_key(e, window, cx);
         }
         let elsewhere = self.typing(window, cx) || self.search.read(cx).focus.is_focused(window) || self.finder.focus.is_focused(window);
         if self.setup_front() || self.arranging && !elsewhere && (["tab", "escape"].contains(&k.key.as_str()) || !self.focus.is_focused(window)) {
@@ -963,14 +987,16 @@ impl Main {
         match id {
             _ if self.homeless.is_some() => return,
             "settings" => return self.open_setup(None, window, cx),
-            "close-tab" if self.setup_front() || self.open.is_some() => return self.close_tab(cx),
+            "close-tab" if self.files_hidden() || self.open.is_some() => return self.close_tab(cx),
             _ if self.open.is_none() => return,
             "new-tab" => return self.new_tab(cx),
             "back" => return self.travel(true, cx),
             "forward" => return self.travel(false, cx),
             "up" => return self.up(cx),
             // The rest is about files that cannot be seen now.
-            _ if self.setup_front() => return,
+            "refresh" if self.ue_front() => return self.look_for_materials(cx),
+            "larger" | "smaller" if self.ue_front() => return self.size_materials(self.prefs.ue.tile_size + if id == "larger" { 12.0 } else { -12.0 }, cx),
+            _ if self.files_hidden() => return,
             _ => {}
         }
         let sel = self.selection();

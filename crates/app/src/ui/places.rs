@@ -443,6 +443,9 @@ impl Main {
         cx.observe_window_activation(window, |m, w, cx| {
             if w.is_window_active() {
                 m.take_settings(w, cx);
+                if m.ue.front {
+                    m.look_for_materials(cx);
+                }
             }
             if let (true, Some(o)) = (w.is_window_active(), &m.open) {
                 m.outside.retry(|r| o.project.abs(r));
