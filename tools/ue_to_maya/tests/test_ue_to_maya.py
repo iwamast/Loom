@@ -44,18 +44,19 @@ class MaterialInterface(Asset):
 
 
 class Material(MaterialInterface):
-    def __init__(self, name, params=None, used=()):
+    def __init__(self, name, params=None, used=(), **others):
         super().__init__(name)
-        self.params, self.used = params or {}, used
+        self.params, self.used, self.others = params or {}, used, others
 
     def get_base_material(self):
         return self
 
 
 class MaterialInstanceConstant(MaterialInterface):
-    def __init__(self, name, parent, params=None):
+    def __init__(self, name, parent, params=None, **others):
         super().__init__(name)
         self.parent, self.params = parent, dict(parent.params, **(params or {}))
+        self.others = dict(parent.others, **others)
 
     def get_base_material(self):
         return self.parent
@@ -82,6 +83,27 @@ class MaterialEditingLibrary:
         return m.used
 
 
+def add_getters(kind):
+    """scalar などの取得関数。インスタンス用と親用を取り違えたら失敗する。"""
+    def getter(cls):
+        def get(m, n):
+            assert isinstance(m, cls)
+            return m.others[kind][n]
+        return staticmethod(get)
+    lib = MaterialEditingLibrary
+    setattr(lib, "get_%s_parameter_names" % kind, staticmethod(lambda m: list(m.others.get(kind, {}))))
+    setattr(lib, "get_material_instance_%s_parameter_value" % kind, getter(MaterialInstanceConstant))
+    setattr(lib, "get_material_default_%s_parameter_value" % kind, getter(Material))
+
+
+for _kind in ("scalar", "vector", "static_switch"):
+    add_getters(_kind)
+
+
+def color(*rgba):
+    return types.SimpleNamespace(**dict(zip("rgba", rgba)))
+
+
 def fake_unreal(selected, saved, everything=()):
     u = types.ModuleType("unreal")
     u.MaterialInterface, u.MaterialInstanceConstant = MaterialInterface, MaterialInstanceConstant
@@ -94,6 +116,14 @@ def fake_unreal(selected, saved, everything=()):
     u.AssetRegistryHelpers = types.SimpleNamespace(get_asset_registry=lambda: registry)
     u.ARFilter = lambda **k: k
     u.TopLevelAssetPath = lambda *a: a
+    u.exported = []
+
+    def run_task(task):
+        u.exported.append(task.object.name)
+        if not task.object.name.startswith("Bad"):
+            open(task.filename, "w").close()
+    u.AssetExportTask = types.SimpleNamespace
+    u.Exporter = types.SimpleNamespace(run_asset_export_task=run_task)
     u.log = u.log_warning = u.log_error = lambda *_: None
     return u
 
@@ -123,8 +153,8 @@ class FakeCmds(types.ModuleType):
             assert plug.split(".")[0] in self.nodes, plug
         self.inputs[dst] = src
 
-    def setAttr(self, plug, value, type=None):
-        self.attrs[plug] = value
+    def setAttr(self, plug, *value, type=None):
+        self.attrs[plug] = value[0] if len(value) == 1 else value
 
     def objExists(self, name):
         return name in self.nodes
@@ -191,9 +221,17 @@ class Base(unittest.TestCase):
         return path.replace("\\", "/")
 
 
+def catalog(rows):
+    """rows は (名前, フォルダ, 元ファイル)。元ファイルが None なら BaseColor なし。"""
+    return {"catalog_version": 1, "preview": {"texture_param": "base_color"}, "materials": [
+        {"path": folder + "/" + n, "textures": {"base_color": "/Game/T.T"} if file else {},
+         "source_info": {"base_color": {"first": file}}} for n, folder, file in rows]}
+
+
 class ExportTest(Base):
     def export(self, *selected):
-        module = load("ue_export_materials.py", {"unreal": fake_unreal(list(selected), self.dir)})
+        self.unreal = fake_unreal(list(selected), self.dir)
+        module = load("ue_export_materials.py", {"unreal": self.unreal})
         path = module.main()
         if path is None:
             return None
@@ -205,24 +243,25 @@ class ExportTest(Base):
         rock = self.image("rock.png")
         out = self.export(MaterialInstanceConstant("MI_Rock", parent, {"Base Color Texture": Texture("T_Rock", rock)}))
         self.assertEqual(out[0]["name"], "MI_Rock")
-        self.assertEqual(out[0]["textures"]["base_color"]["file"], rock)
+        self.assertEqual(out[0]["source_info"]["base_color"]["first"], rock)
+        self.assertEqual(out[0]["path"], "/Game/MI_Rock")
 
     def test_parameter_name_priority(self):
         m = Material("M_A", {"Color": Texture("T_X"), "Albedo": Texture("T_Y"), "Normal": Texture("T_A_BC")})
-        self.assertIn("T_Y", self.export(m)[0]["textures"]["base_color"]["ue_path"])
+        self.assertIn("T_Y", self.export(m)[0]["textures"]["base_color"])
 
     def test_suffix_for_unknown_parameter_and_unparameterized(self):
         a = Material("M_A", {"Tex01": Texture("T_A_N"), "Tex02": Texture("T_A_BC")})
         b = Material("M_B", used=[Texture("T_B_ORM"), Texture("T_B_D")])
         out = self.export(a, b)
-        self.assertIn("T_A_BC", out[0]["textures"]["base_color"]["ue_path"])
-        self.assertIn("T_B_D", out[1]["textures"]["base_color"]["ue_path"])
+        self.assertIn("T_A_BC", out[0]["textures"]["base_color"])
+        self.assertIn("T_B_D", out[1]["textures"]["base_color"])
 
     def test_fixed_texture_beside_parameters(self):
         default = Texture("T_Default_BC")
         parent = Material("M_P", {"Tex": default}, used=[default, Texture("T_Fixed_BC")])
         out = self.export(MaterialInstanceConstant("MI_A", parent, {"Tex": Texture("T_A_N")}))
-        self.assertIn("T_Fixed_BC", out[0]["textures"]["base_color"]["ue_path"])
+        self.assertIn("T_Fixed_BC", out[0]["textures"]["base_color"])
 
     def test_overridden_parent_default_is_not_used(self):
         default = Texture("T_Default_BC")
@@ -231,10 +270,29 @@ class ExportTest(Base):
         self.assertEqual(out[0]["textures"], {})
 
     def test_missing_texture_or_source_keeps_name(self):
-        out = self.export(Material("M_A"), Material("M_B", {"BaseColor": Texture("T_B", "Z:/none.png")}))
+        out = self.export(Material("M_A"), Material("M_B", {"BaseColor": Texture("Bad_B", "Z:/none.png")}))
         self.assertEqual(out[0]["textures"], {})
-        self.assertIsNone(out[1]["textures"]["base_color"]["file"])
-        self.assertEqual(out[1]["parameters"], {"BaseColor": "/Game/T_B.T_B"})
+        self.assertNotIn("source_info", out[1])
+        self.assertNotIn("texture_files", out[1])
+        self.assertEqual(out[1]["parameters"], {"BaseColor": "/Game/Bad_B.Bad_B"})
+
+    def test_png_once_for_texture_without_source(self):
+        shared = Texture("T_S")
+        out = self.export(Material("M_A", {"BaseColor": shared}), Material("M_B", {"BaseColor": shared}))
+        self.assertEqual(self.unreal.exported, ["T_S"])
+        for entry in out:
+            self.assertTrue(os.path.isfile(os.path.join(self.dir, "Cliotheca", entry["texture_files"]["base_color"])))
+
+    def test_solid_color_when_switch_is_off(self):
+        parent = Material("M_P", {"Basecolor Texture": Texture("T_Dummy")}, scalar={"Tiling": 2.0},
+                          vector={"Basecolor": color(1, 1, 1, 1)}, static_switch={"Use Basecolor Texture": True})
+        solid = MaterialInstanceConstant("MI_Solid", parent, vector={"Basecolor": color(0.5, 0.25, 0, 1)},
+                                         static_switch={"Use Basecolor Texture": False})
+        out = self.export(parent, solid)
+        self.assertNotIn("use_texture", out[0])
+        self.assertEqual(out[0]["scalars"], {"Tiling": 2.0})
+        self.assertIs(out[1]["use_texture"], False)
+        self.assertEqual(out[1]["base_color"], [0.5, 0.25, 0, 1])
 
     def test_export_all_ignores_selection_and_uses_other_file(self):
         fake = fake_unreal([], self.dir, [Material("M_A"), None, Material("M_B")])
@@ -260,9 +318,7 @@ class ImportTest(Base):
     def run_import(self, *materials):
         path = os.path.join(self.dir, "m.json")
         with open(path, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "materials": [
-                {"name": n, "ue_path": "/Game/" + n, "textures": {"base_color": {"file": file}} if file else {}}
-                for n, file in materials]}, f)
+            json.dump(catalog([(n, "/Game", file) for n, file in materials]), f)
         return [r[1] for r in self.module.import_file(path)]
 
     def test_creates_shader_with_ue_name(self):
@@ -297,11 +353,40 @@ class ImportTest(Base):
         self.assertEqual(self.cmds.inputs["M_Old.color"], "M_Old_BaseColor.outColor")
         self.assertEqual(self.cmds.inputs["M_Hand.color"], "layer.outColor")
 
+    def load_data(self, data):
+        path = os.path.join(self.dir, "c.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f)
+        return self.module.load_entries(path)
+
+    def test_solid_color_keeps_connected_nodes(self):
+        solid = {"use_texture": False, "base_color": [0.5, 0.25, 0, 1], "textures": {"base_color": "/Game/T.T"}}
+        entries = self.load_data({"catalog_version": 1, "preview": {"texture_param": "base_color"}, "materials": [
+            dict(solid, path="/Game/M_New"), dict(solid, path="/Game/M_Hand")]})
+        self.cmds.add("M_Hand", "lambert")
+        self.cmds.add("layer", "layeredTexture")
+        self.cmds.inputs["M_Hand.color"] = "layer.outColor"
+        self.module.import_entries(entries)
+        self.assertEqual(self.cmds.attrs["M_New.baseColor"], (0.5, 0.25, 0))
+        self.assertNotIn("M_Hand.color", self.cmds.attrs)
+
+    def test_arkitekt_catalog_with_exported_png(self):
+        png = self.image("t.png")
+        (entry,) = self.load_data({"catalog_version": 1, "preview": {"texture_params": ["Other", "Basecolor Texture"]},
+                                   "materials": [{"path": "/Game/MI_A", "textures": {"Basecolor Texture": "/Game/T.T"},
+                                                  "source_info": {"Basecolor Texture": {"first": "Z:/none.png"}},
+                                                  "texture_files": {"Basecolor Texture": "t.png"}}]})
+        self.assertEqual((entry["name"], entry["file"]), ("MI_A", png))
+
+    def test_old_format_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            self.load_data({"version": 1, "materials": []})
+
     def test_second_update_does_not_ask_for_the_file(self):
         self.assertIsNone(self.module.update())  # 選択をキャンセル
         path = os.path.join(self.dir, "m.json")
         with open(path, "w", encoding="utf-8") as f:
-            json.dump({"version": 1, "materials": [{"name": "M_A", "ue_path": "/Game/M_A", "textures": {}}]}, f)
+            json.dump(catalog([("M_A", "/Game", None)]), f)
         self.cmds.chosen = [path]
         self.assertEqual(self.module.update()[0][1], "created")
         self.assertEqual(self.module.update()[0][1], "updated")
@@ -315,18 +400,105 @@ class ImportTest(Base):
         self.module.onMayaDroppedPythonFile()
         self.module.onMayaDroppedPythonFile()
         (button,) = self.cmds.buttons.values()
+        self.assertIn("maya_material_window).show()", button["command"])
         maya = types.ModuleType("maya")
         maya.cmds, maya.mel = self.cmds, None
-        for code in (button["command"], button["menuItem"][1]):
-            before = self.cmds.dialogs
-            with mock.patch.dict(sys.modules, {"maya": maya}), mock.patch.object(sys, "path", list(sys.path)):
-                exec(code, {})
-            self.assertEqual(self.cmds.dialogs, before + 1)
+        with mock.patch.dict(sys.modules, {"maya": maya}), mock.patch.object(sys, "path", list(sys.path)):
+            exec(button["menuItem"][1], {})
+        self.assertEqual(self.cmds.dialogs, 1)
 
     def test_skips_conflicts(self):
         self.cmds.add("SM_Rock", "transform")
         self.assertEqual(self.run_import(("SM_Rock", None), ("M_岩", None), ("M-A", None), ("M_A", None), ("M_A", None)),
                          ["skipped", "skipped", "skipped", "created", "skipped"])
+
+
+@unittest.skipUnless(importlib.util.find_spec("PySide6"), "PySide6 がない")
+class WindowTest(Base):
+    def setUp(self):
+        super().setUp()
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6 import QtCore, QtWidgets
+        self.Qt = QtCore.Qt
+        self.app = QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+        self.cmds = FakeCmds()
+        maya = types.ModuleType("maya")
+        maya.cmds, maya.mel = self.cmds, None
+        maya.OpenMayaUI = types.SimpleNamespace(MQtUtil=types.SimpleNamespace(mainWindow=lambda: None))
+        for patch in (mock.patch.dict(sys.modules, {"maya": maya}), mock.patch.object(sys, "path", [ROOT] + sys.path)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        sys.modules.pop("maya_import_materials", None)
+        module = load("maya_material_window.py", {})
+        self.path = os.path.join(self.dir, "m.json")
+        self.write([("M_Rock", "/Game/Env/Rock", self.image("rock.png")), ("M_Wood", "/Game/Env/Wood", "Z:/none.png"),
+                    ("M_Wood_Old", "/Game/Environment", None), ("M-Bad", "/Game/Env", None)])
+        self.cmds.options["cliothecaUeMaterialsJson"] = self.path
+        self.window = module.show()
+        self.addCleanup(self.window.close)
+
+    def write(self, rows):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(catalog(rows), f)
+
+    def names(self, items):
+        return sorted(i.text(0) for i in items)
+
+    def item(self, name):
+        return next(i for i in self.window.items() if i.text(0) == name)
+
+    def test_filters(self):
+        w = self.window
+        self.assertEqual(self.names(w.visible()), ["M_Rock", "M_Wood", "M_Wood_Old"])  # 使えない名前は対象にしない
+        w.name_filter.setText("wood old")
+        self.assertEqual(self.names(w.visible()), ["M_Wood_Old"])
+        w.name_filter.clear()
+        w.folder_filter.setCurrentText("/Game/Env")  # 下の階層は含み、/Game/Environment は含まない
+        self.assertEqual(self.names(w.visible()), ["M_Rock", "M_Wood"])
+        w.color_filter.setCurrentText("ファイルなし")
+        self.assertEqual(self.names(w.visible()), ["M_Wood"])
+
+    def test_create_checked_only(self):
+        w = self.window
+        self.item("M_Rock").setCheckState(0, self.Qt.Checked)
+        w.name_filter.setText("wood")  # 絞り込みで隠れても、チェックは残る
+        w.checked_button.click()
+        self.assertIn("M_Rock", self.cmds.nodes)
+        self.assertNotIn("M_Wood", self.cmds.nodes)
+        self.assertEqual(self.item("M_Rock").text(1), "作成済み")
+
+    def test_create_matching_only(self):
+        w = self.window
+        self.cmds.add("M_Wood", "standardSurface")
+        w.refresh_scene()
+        w.scene_filter.setCurrentText("未作成")
+        w.name_filter.setText("wood")
+        w.visible_button.click()
+        self.assertIn("M_Wood_Old", self.cmds.nodes)
+        self.assertNotIn("M_Rock", self.cmds.nodes)
+
+    def test_check_applies_to_selected_rows(self):
+        self.item("M_Rock").setSelected(True)
+        self.item("M_Wood").setSelected(True)
+        self.item("M-Bad").setSelected(True)
+        self.item("M_Rock").setCheckState(0, self.Qt.Checked)
+        self.assertEqual(self.names(self.window.checked()), ["M_Rock", "M_Wood"])
+
+    def test_reload_keeps_checks_and_folder(self):
+        w = self.window
+        self.item("M_Rock").setCheckState(0, self.Qt.Checked)
+        w.folder_filter.setCurrentText("/Game/Env/Rock")
+        self.write([("M_Rock", "/Game/Env/Rock", None), ("M_New", "/Game/Env", None)])
+        w.reload()
+        self.assertEqual(self.names(w.checked()), ["M_Rock"])
+        self.assertEqual(self.names(w.visible()), ["M_Rock"])
+
+    def test_broken_json(self):
+        with open(self.path, "w") as f:
+            f.write("{")
+        self.window.reload()
+        self.assertEqual(self.window.items(), [])
+        self.assertEqual(len(self.cmds.warnings), 1)
 
 
 if __name__ == "__main__":

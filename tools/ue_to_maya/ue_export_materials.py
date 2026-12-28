@@ -1,5 +1,8 @@
 """マテリアルの名前と BaseColor を JSON に書き出す（UE 5.7）。使い方は README.md を参照。
 
+形式は Arkitekt のマテリアルカタログ（catalog_version 1）に合わせてある。元ファイルがこの PC にない
+テクスチャは、JSON の隣の textures/ に PNG で書き出す。
+
 - UE の「ファイル > Python スクリプトを実行」：コンテンツブラウザで選んだものを materials.json に書き出す
 - 環境変数 CLIOTHECA_EXPORT_ALL=1（ue_export_all.ps1 が設定する）：/Game 以下のすべてを
   all_materials.json に書き出す。UE の画面なしで動く
@@ -11,7 +14,13 @@ import time
 
 import unreal
 
-FORMAT_VERSION = 1
+CATALOG_VERSION = 1
+BASE_COLOR_KEY = "base_color"  # カタログの中での BaseColor の名前。マテリアルごとのパラメータ名の違いをなくす
+TILING_PARAM = "Tiling"
+
+# テクスチャと単色を切り替えるマテリアルのパラメータ名（Arkitekt の既定と同じ）。スイッチがオフなら単色とみなす。
+TEXTURE_SWITCH_PARAM = "Use Basecolor Texture"
+COLOR_PARAM = "Basecolor"
 
 # BaseColor とみなすテクスチャパラメータ名（先にあるものを優先）。
 # 比較するときは大文字小文字・空白・記号と、末尾の Texture / Tex / Map を無視する。
@@ -26,11 +35,27 @@ def normalize(name):
     return re.sub(r"(texture|tex|map)$", "", key)
 
 
+def parameter_value(material, kind, name):
+    """kind は texture / scalar / vector / static_switch。"""
+    owner = "instance" if isinstance(material, unreal.MaterialInstanceConstant) else "default"
+    getter = "get_material_{}_{}_parameter_value".format(owner, kind)
+    return getattr(unreal.MaterialEditingLibrary, getter)(material, name)
+
+
+def parameter_values(material, kind):
+    names = getattr(unreal.MaterialEditingLibrary, "get_{}_parameter_names".format(kind))(material)
+    return {str(name): parameter_value(material, kind, name) for name in sorted(names, key=str)}
+
+
 def parameter_texture(material, name):
-    lib = unreal.MaterialEditingLibrary
-    if isinstance(material, unreal.MaterialInstanceConstant):
-        return lib.get_material_instance_texture_parameter_value(material, name)
-    return lib.get_material_default_texture_parameter_value(material, name)
+    return parameter_value(material, "texture", name)
+
+
+def solid_color(material, vectors):
+    """単色に切り替えてあるマテリアルなら、その色（リニアの RGBA）を返す。"""
+    if parameter_values(material, "static_switch").get(TEXTURE_SWITCH_PARAM) is not False:
+        return None
+    return vectors.get(COLOR_PARAM)
 
 
 def find_base_color(material):
@@ -66,20 +91,50 @@ def source_file(texture):
     return path.replace("\\", "/") if path and os.path.isfile(path) else None
 
 
-def describe(material):
-    # parameters は、BaseColor を正しく見つけられなかったときに原因を調べるためのもの
-    names = unreal.MaterialEditingLibrary.get_texture_parameter_names(material)
-    parameters = {str(name): parameter_texture(material, name) for name in names}
-    entry = {"name": material.get_name(), "ue_path": material.get_path_name(), "textures": {},
-             "parameters": {k: t.get_path_name() if t else None for k, t in sorted(parameters.items())}}
+def export_png(texture, folder):
+    """テクスチャを folder の textures/ に PNG で書き出し、folder からの相対パスを返す。失敗したら None。"""
+    relative = "textures/" + texture.get_path_name().split(".")[0].strip("/").replace("/", "__") + ".png"
+    path = os.path.join(folder, relative).replace("\\", "/")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.exists(path):
+        os.remove(path)  # 書き出しに失敗したとき、古い画像を使わないように
+    task = unreal.AssetExportTask()
+    task.object, task.filename = texture, path
+    task.automated, task.prompt, task.replace_identical = True, False, True
+    unreal.Exporter.run_asset_export_task(task)
+    return relative if os.path.isfile(path) else None
+
+
+def describe(material, folder, exported):
+    """カタログの 1 件。exported は、書き出し済みの PNG（同じテクスチャを何度も書き出さないため）。"""
+    vectors = {k: [v.r, v.g, v.b, v.a] for k, v in parameter_values(material, "vector").items()}
+    # parameters は、BaseColor を正しく見つけられなかったときに原因を調べるためのもの（Arkitekt は使わない）
+    entry = {"path": material.get_path_name().split(".")[0], "name": material.get_name(),
+             "class": type(material).__name__, "textures": {},
+             "scalars": parameter_values(material, "scalar"), "vectors": vectors,
+             "parameters": {k: t.get_path_name() if t else None
+                            for k, t in parameter_values(material, "texture").items()}}
+    color = solid_color(material, vectors)
+    if color is not None:
+        entry.update(use_texture=False, base_color=color)
+        return entry
     texture = find_base_color(material)
     if texture is None:
         unreal.log_warning("{}: BaseColor が見つかりません。名前だけ書き出します".format(entry["name"]))
         return entry
+    key = texture.get_path_name()
+    entry["textures"][BASE_COLOR_KEY] = key
     path = source_file(texture)
-    if path is None:
-        unreal.log_warning("{}: {} の元ファイルがこの PC にありません".format(entry["name"], texture.get_name()))
-    entry["textures"]["base_color"] = {"ue_path": texture.get_path_name(), "file": path}
+    if path:
+        entry["source_info"] = {BASE_COLOR_KEY: {"first": path}}
+        return entry
+    if key not in exported:
+        exported[key] = export_png(texture, folder)
+    if exported[key]:
+        entry["texture_files"] = {BASE_COLOR_KEY: exported[key]}
+    else:
+        unreal.log_warning("{}: {} は元ファイルがなく、PNG にも書き出せませんでした".format(
+            entry["name"], texture.get_name()))
     return entry
 
 
@@ -109,24 +164,30 @@ def all_materials():
             unreal.log_warning("読み込めませんでした: {}".format(asset.package_name))
 
 
-def write_json(path, materials, started):
-    data = {"version": FORMAT_VERSION, "seconds": round(time.time() - started, 1), "materials": materials}
+def write_catalog(path, materials, started):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w", encoding="utf-8") as f:
+    exported = {}
+    entries = [describe(m, os.path.dirname(path), exported) for m in materials]
+    # meshes（モデルのスロットごとの既定マテリアル）は Arkitekt の FBX ルートがないと作れないので、空にしておく
+    data = {"catalog_version": CATALOG_VERSION, "seconds": round(time.time() - started, 1),
+            "preview": {"texture_param": BASE_COLOR_KEY, "tiling_param": TILING_PARAM},
+            "materials": entries, "meshes": {}}
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-    unreal.log("{} 個のマテリアルを書き出しました: {}".format(len(materials), path))
+    os.replace(path + ".tmp", path)  # 途中で失敗しても、前の結果を壊さない
+    unreal.log("{} 個のマテリアルを書き出しました: {}".format(len(entries), path))
     return path
 
 
 def main():
     started = time.time()
     if os.environ.get("CLIOTHECA_EXPORT_ALL") == "1":
-        return write_json(output_path("all_materials.json"), [describe(m) for m in all_materials()], started)
+        return write_catalog(output_path("all_materials.json"), all_materials(), started)
     materials = selected_materials()
     if not materials:
         unreal.log_error("マテリアルかマテリアルインスタンスを、コンテンツブラウザで選んでから実行してください")
         return None
-    return write_json(output_path("materials.json"), [describe(m) for m in materials], started)
+    return write_catalog(output_path("materials.json"), materials, started)
 
 
 if __name__ == "__main__":
