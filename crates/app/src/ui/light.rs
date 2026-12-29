@@ -20,10 +20,7 @@ pub(super) fn column_width(window: &Window) -> f32 {
     if f32::from(window.viewport_size().width) / th().scale < ROOM { SLIM } else { WIDE }
 }
 
-pub(super) enum LightEvent {
-    Changed,
-    Close,
-}
+pub(super) struct Changed;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Part {
@@ -54,7 +51,7 @@ pub(super) struct LightPanel {
     at: [Rc<Cell<Bounds<Pixels>>>; 3],
 }
 
-impl EventEmitter<LightEvent> for LightPanel {}
+impl EventEmitter<Changed> for LightPanel {}
 
 /// Changes too small to be seen do not count.
 fn alike(a: &ModelLight, b: &ModelLight) -> bool {
@@ -64,7 +61,7 @@ fn alike(a: &ModelLight, b: &ModelLight) -> bool {
 
 /// Decoders only speak English, and of bytes.
 pub(super) fn unread(error: &str) -> String {
-    if error.is_ascii() { "壊れているか、対応していない形式です".into() } else { error.into() }
+    if error.is_ascii() { words::BROKEN.into() } else { error.into() }
 }
 
 impl LightPanel {
@@ -89,7 +86,7 @@ impl LightPanel {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        cx.emit(LightEvent::Changed);
+        cx.emit(Changed);
         cx.notify();
     }
 
@@ -143,7 +140,7 @@ impl LightPanel {
     }
 
     fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("HDRI（hdr・exr）を選ぶ".into()) });
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(words::BROWSE_TITLE.into()) });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(p))) = rx.await {
                 if let Some(p) = p.into_iter().next() {
@@ -242,7 +239,7 @@ impl LightPanel {
         cx.defer(move |cx| {
             let r = main.update(cx, |m, cx| m.save_light(&v, cx));
             let _ = me.update(cx, |p, cx| {
-                p.error = r.ok().and_then(|r| r.err()).map(|e| format!("保存できません: {e:#}"));
+                p.error = r.ok().and_then(|r| r.err()).map(|e| listing::fill(words::NOT_SAVED, &[&format!("{e:#}")]));
                 cx.notify();
             });
         });
@@ -303,7 +300,7 @@ impl LightPanel {
         let track = self.grip(part, cx).flex_1().min_w_0().h(s(24.0)).cursor_pointer()
             .child(div().absolute().top(s(11.0)).left_0().w_full().h(s(2.0)).rounded(s(1.0)).bg(rgb(t.raised_edge)))
             .child(div().absolute().top_0().left_0().w_full().h_full().pr(s(10.0)).child(div().relative().size_full().child(div().absolute().top(s(7.0)).left(relative(share.clamp(0.0, 1.0))).size(s(10.0)).rounded(s(5.0)).bg(rgb(t.accent)))));
-        div().flex().items_center().gap(s(8.0)).child(div().w(s(44.0)).flex_none().child(name)).child(track)
+        div().flex().items_center().gap(s(8.0)).child(div().min_w(s(44.0)).flex_none().max_w(relative(0.5)).child(name)).child(track)
             .child(div().w(s(38.0)).flex_none().flex().justify_end().text_color(rgb(t.item)).child(value))
     }
 
@@ -316,7 +313,7 @@ impl LightPanel {
         Some(self.grip(Part::Strip, cx).w_full().h(s(STRIP_H)).rounded(s(t.r_button)).overflow_hidden().bg(rgb(t.field)).cursor_ew_resize()
             .children(shown.map(|p| pic(off - 1.0, &p.1)))
             .children(shown.map(|p| pic(off, &p.1)))
-            .when(shown.is_none(), |d| d.flex().items_center().justify_center().text_size(s(t.size_small)).child(div().quiet(t.dim).child("読み込み中…")))
+            .when(shown.is_none(), |d| d.flex().items_center().justify_center().text_size(s(t.size_small)).child(div().quiet(t.dim).child(words::IMAGE_LOADING)))
             // Dark and light, to be seen on anything.
             .child(div().absolute().top_0().left(relative(0.5)).ml(px(-1.0)).w(px(3.0)).h_full().bg(rgba(0x00000080)))
             .child(div().absolute().top_0().left(relative(0.5)).w(px(1.0)).h_full().bg(rgb(0xffffff))))
@@ -338,10 +335,10 @@ impl Render for LightPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (t, v) = (th(), self.value.clone());
         let slim = self.beside && column_width(window) < WIDE;
-        let name = v.image.as_ref().map_or("なし", |i| i.rsplit('/').next().unwrap_or(i)).to_string();
+        let name = v.image.as_ref().map_or(words::NO_IMAGE, |i| i.rsplit('/').next().unwrap_or(i)).to_string();
         let list = self.choices.as_ref().map(|c| {
             div().id("light-list").max_h(s(200.0)).overflow_y_scroll().py(s(2.0)).rounded(s(t.r_button)).bg(rgb(t.raised)).border_1().border_color(rgb(t.raised_edge))
-                .child(choice("no-light", "なし", v.image.is_none()).on_click(cx.listener(|m, _, _, cx| m.choose(None, cx))))
+                .child(choice("no-light", words::NO_IMAGE, v.image.is_none()).on_click(cx.listener(|m, _, _, cx| m.choose(None, cx))))
                 .children(c.iter().enumerate().map(|(n, rel)| {
                     let (rel, on) = (rel.clone(), v.image.as_ref() == Some(rel));
                     let (folder, file) = rel.rsplit_once('/').unwrap_or(("", &rel));
@@ -359,25 +356,24 @@ impl Render for LightPanel {
             .children(self.wide(cx).filter(|_| self.beside && !slim))
             .child(div().flex().items_center().gap(s(6.0))
                 .child(button("light-pick", "").debug_selector(|| "light-pick".into()).flex_1().min_w_0().child(text(name).flex_1().min_w_0()).child(div().flex_none().quiet(t.dim).child("▾")).on_click(cx.listener(|m, _, _, cx| m.toggle_choices(cx))))
-                .child(button("light-browse", "選ぶ…").on_click(cx.listener(|m, _, w, cx| m.browse(w, cx)))))
+                .child(button("light-browse", words::BROWSE).max_w(relative(0.5)).on_click(cx.listener(|m, _, w, cx| m.browse(w, cx)))))
             .children(list)
             .children(self.error.clone().map(|e| small(e, t.warn)))
-            .children(far.then(|| small("プロジェクトの外の画像です。ほかの PC では見つからないことがあります".into(), t.warn)))
-            .child(self.slider(Part::Turn, "回転", v.turn / 360.0, format!("{:.0}°", v.turn), cx))
-            .child(self.slider(Part::Bright, "明るさ", (v.brightness - STOPS.start) / (STOPS.end - STOPS.start), if v.brightness.abs() < 0.05 { "0".into() } else { format!("{:+.1}", v.brightness) }, cx))
-            .child(tick("light-back", "背景に表示", v.background).debug_selector(|| "light-back".into()).when(!has, |d| d.opacity(0.4)).when(has, |d| d.on_click(cx.listener(|m, _, _, cx| {
+            .children(far.then(|| small(words::IMAGE_OUTSIDE.into(), t.warn)))
+            .child(self.slider(Part::Turn, words::TURN, v.turn / 360.0, format!("{:.0}°", v.turn), cx))
+            .child(self.slider(Part::Bright, words::BRIGHT, (v.brightness - STOPS.start) / (STOPS.end - STOPS.start), if v.brightness.abs() < 0.05 { "0".into() } else { format!("{:+.1}", v.brightness) }, cx))
+            .child(tick("light-back", words::BACKGROUND, v.background).debug_selector(|| "light-back".into()).when(!has, |d| d.opacity(0.4)).when(has, |d| d.on_click(cx.listener(|m, _, _, cx| {
                 m.value.background = !m.value.background;
                 m.changed(cx);
             }))))
             .child(div().flex().flex_wrap().gap(s(6.0))
-                .child(plain("light-revert", "元に戻す").debug_selector(|| "light-revert".into()).when(!changed, |d| d.opacity(0.4)).when(changed, |d| d.on_click(cx.listener(|m, _, _, cx| m.revert(cx)))))
-                .child(plain("light-save", "プロジェクトに保存").debug_selector(|| "light-save".into()).when(!fit, |d| d.opacity(0.4)).when(fit, |d| d.on_click(cx.listener(|m, _, _, cx| m.save(cx))))));
+                .child(plain("light-revert", words::REVERT).max_w_full().debug_selector(|| "light-revert".into()).when(!changed, |d| d.opacity(0.4)).when(changed, |d| d.on_click(cx.listener(|m, _, _, cx| m.revert(cx)))))
+                .child(plain("light-save", words::SAVE).max_w_full().debug_selector(|| "light-save".into()).when(!fit, |d| d.opacity(0.4)).when(fit, |d| d.on_click(cx.listener(|m, _, _, cx| m.save(cx))))));
         if !self.beside {
             return body.max_w(s(420.0));
         }
         // The keys belong to the window: nothing here takes them away.
         div().flex_none().p(s(10.0)).flex().flex_col().gap(s(8.0)).text_size(s(t.size_list)).capture_any_mouse_down(|_, w, _| w.prevent_default())
-            .child(column_head("環境光", "light-close", cx.listener(|_, _, _, cx| cx.emit(LightEvent::Close))))
             .child(body)
     }
 }
@@ -385,7 +381,7 @@ impl Render for LightPanel {
 /// The title of something in the column beside a model.
 pub(super) fn column_head(title: &'static str, id: &'static str, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Div {
     let t = th();
-    div().flex().items_center().child(div().flex_1().font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.heading)).child(title)).child(icon_button(id, "close", "", false).on_click(close))
+    div().flex().items_center().child(text(title).flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.heading))).child(icon_button(id, "close", "", false).debug_selector(move || id.into()).on_click(close))
 }
 
 impl Main {
@@ -396,10 +392,10 @@ impl Main {
             let (main, root, saved) = (cx.entity().downgrade(), o.project.root.clone(), o.project.shared.viewer_light.clone().unwrap_or_default());
             cx.new(|cx| LightPanel::new(main, root, saved, false, cx))
         }).clone();
-        let file = format!("「プロジェクトに保存」を押したときだけ、プロジェクト直下の {SHARED} に書き込みます。プロジェクトを共有する全員に同じ光が当たります。ほかの内容は残します。");
+        let file = format!("「{}」を押したときだけ、プロジェクト直下の {SHARED} に書き込みます。プロジェクトを共有する全員に同じ光が当たります。ほかの内容は残します。", words::SAVE);
         div().flex().flex_col().gap(s(8.0))
             .child(self.head_help("3Dビューアの環境光", "light-help", &[
-                "3D ビューアを開いたときの光です。HDRI（横と縦が 2:1 の hdr・exr）を選ぶと、その画像の光がモデルに当たり、映り込みます。「なし」では、画像を使わない標準の光になります。",
+                "3D ビューアを開いたときの光です。HDRI（横と縦が 2:1 の hdr・exr）を選ぶと、その画像の光がモデルに当たり、映り込みます。画像を選ばないと、画像を使わない標準の光になります。",
                 "明るさは 1 上げると 2 倍、1 下げると半分です。",
                 &file,
                 "プロジェクトの外の画像も選べますが、ほかの PC に同じ場所の画像がなければ使われません。",

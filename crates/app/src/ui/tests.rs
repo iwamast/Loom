@@ -3139,13 +3139,13 @@ fn looks_of_the_model_window(cx: &mut TestAppContext) {
     };
     press_there(&mut u, "2 6 g h");
     let s = stage(&mut u);
-    assert_eq!((s.look, s.view, s.grid, s.numbers, s.person), (Look::Wire, View::Front, false, true, false));
+    assert_eq!((s.look, s.wire, s.view, s.grid, s.numbers, s.person), (Look::Lit, true, View::Front, false, true, false));
     // These fly, and mean nothing here.
     press_there(&mut u, "w a s d q e ctrl-1");
     assert_eq!(stage(&mut u), s);
     press_there(&mut u, "3 7 g n");
     let s = stage(&mut u);
-    assert_eq!((s.look, s.view, s.grid, s.numbers), (Look::Uv, View::Side, true, false));
+    assert_eq!((s.look, s.wire, s.view, s.grid, s.numbers), (Look::Uv, true, View::Side, true, false));
     assert_eq!((s.ground, s.font), (crate::theme::th().quick, crate::theme::th().font.family.to_string()));
 }
 
@@ -3200,10 +3200,10 @@ fn pictures_of_materials(cx: &mut TestAppContext) {
     let root = u.root.clone();
     let files = in_model(&mut u, |w, _, _| w.files());
     assert_eq!(files, [Some(root.join("Tex\\A.png")), Some(root.join("Tex\\c.png")), None]);
-    assert_eq!(in_model(&mut u, |w, _, _| w.lacks()), [("見つからないテクスチャ", vec!["none.png".to_string()])]);
+    assert_eq!(in_model(&mut u, |w, _, _| w.lacks()), [(words::MISSING, vec!["none.png".to_string()])]);
     in_model(&mut u, |w, _, cx| w.hears(|seq| E::Texture { seq, n: 1, error: Some("使用中".into()) }, cx));
     in_model(&mut u, |w, _, cx| w.hears(|seq| E::Texture { seq: seq + 7, n: 0, error: Some("other".into()) }, cx));
-    assert_eq!(in_model(&mut u, |w, _, _| w.lacks())[1], ("読めないテクスチャ", vec!["c.png（使用中）".to_string()]));
+    assert_eq!(in_model(&mut u, |w, _, _| w.lacks())[1], (words::UNREADABLE, vec!["c.png（使用中）".to_string()]));
     // The missing one is put there: it is found without being asked.
     fs::write(u.root.join("Tex/none.png"), "x").unwrap();
     u.until("seen", |m| m.entries.contains_key("Tex/none.png"));
@@ -3220,6 +3220,105 @@ fn pictures_of_materials(cx: &mut TestAppContext) {
     assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Clay) && u.main.read_with(u.cx, |m, _| m.layout.paint.is_none()));
 }
 
+/// Whether something is there in the window of a model.
+fn has_model(u: &mut Ui, id: &'static str) -> bool {
+    let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+    VisualTestContext::from_window(h.into(), u.cx).debug_bounds(id).is_some()
+}
+
+#[gpui::test]
+fn panel_of_the_model_window(cx: &mut TestAppContext) {
+    use clio_viewer::{Count, Event as E, Info, Look, Paint, Solid, Take};
+    use panel::Tab;
+    let mut u = ui(cx, &["a.fbx", "b.fbx", "c.fbx"]);
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    let come = |u: &mut Ui, i: Info| in_model(u, |w, _, cx| w.hears(|seq| E::Loaded { seq, info: i }, cx));
+    let count = |level, triangles, blunt| Count { level, triangles, blunt, ..Default::default() };
+    let solids = ["UCX_a", "UCX_b", "UBX_c"].map(|n| Solid { name: n.into(), lonely: n == "UCX_b" }).to_vec();
+    let full = || Info { triangles: 100, meters: true, colors: true, solids: solids.clone(), lods: vec![count(0, 100, 0), count(1, 40, 2)], ..Default::default() };
+    // Open from the start, with nothing to warn of.
+    come(&mut u, Info { triangles: 7, ..Default::default() });
+    assert!(has_model(&mut u, "tab-details") && !has_model(&mut u, "trouble-0"));
+    assert_eq!(in_model(&mut u, |w, _, _| (w.tab, w.count().unwrap().triangles)), (Tab::Details, 7));
+    // What is not there cannot be pressed.
+    click_model(&mut u, "tab-view");
+    for id in ["colors", "solids", "bones"] {
+        click_model(&mut u, id);
+    }
+    assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Clay && !w.stage.solids && !w.stage.bones) && !has_model(&mut u, "lod-0"));
+
+    // Levels: one at a time, with its own numbers, and back to the first with the next model.
+    press_there(&mut u, "right");
+    come(&mut u, full());
+    click_model(&mut u, "lod-1");
+    assert_eq!(in_model(&mut u, |w, _, _| (w.stage.lod, w.count().unwrap().triangles)), (1, 40));
+    for id in ["normals", "backs", "pivots", "solids"] {
+        click_model(&mut u, id);
+    }
+    assert!(in_model(&mut u, |w, _, _| w.stage.normals && w.stage.backs && w.stage.pivots && w.stage.solids));
+    // Saved again, it stays at its level; without that level it cannot.
+    in_model(&mut u, |w, window, cx| w.show(w.item.clone(), true, window, cx));
+    come(&mut u, full());
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.lod), 1);
+    in_model(&mut u, |w, window, cx| w.show(w.item.clone(), true, window, cx));
+    come(&mut u, Info { lods: vec![count(0, 100, 0)], ..full() });
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.lod), 0);
+
+    // A collision without a mesh, and one more that the viewer finds later. The line about them leads to where they are.
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Flaws { seq: seq + 1, flaws: vec![(true, true); 3] }, cx));
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Flaws { seq, flaws: vec![(false, true), (false, false), (false, false)] }, cx));
+    assert!(in_model(&mut u, |w, _, _| matches!(w.troubles()[..], [panel::Trouble::Solids(2)])));
+    click_model(&mut u, "solids");
+    click_model(&mut u, "tab-details");
+    click_model(&mut u, "trouble-0");
+    assert_eq!(in_model(&mut u, |w, _, _| (w.tab, w.stage.solids)), (Tab::View, true));
+
+    // Colours of vertices: plain where there are none, and there again with the next that has some.
+    click_model(&mut u, "colors");
+    click_model(&mut u, "channel-2");
+    assert_eq!(in_model(&mut u, |w, _, _| (w.stage.paint, w.stage.channel)), (Paint::Colors, 2));
+    press_there(&mut u, "right");
+    come(&mut u, Info::default());
+    assert!(!has_model(&mut u, "channel-2") && in_model(&mut u, |w, _, _| w.flaws.is_empty() && w.troubles().is_empty()));
+    press_there(&mut u, "left");
+    come(&mut u, full());
+    assert!(has_model(&mut u, "channel-2"));
+    // One look at a time; lines go on top of each.
+    click_model(&mut u, "uv");
+    click_model(&mut u, "wire");
+    assert_eq!(in_model(&mut u, |w, _, _| (w.stage.look, w.stage.wire)), (Look::Uv, true));
+    click_model(&mut u, "colors");
+    assert_eq!(in_model(&mut u, |w, _, _| (w.stage.look, w.stage.paint)), (Look::Lit, Paint::Colors));
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.layout.paint.clone()).as_deref(), Some("colors"));
+    click_model(&mut u, "lit");
+    assert_eq!(in_model(&mut u, |w, _, _| (w.stage.look, w.stage.paint)), (Look::Lit, Paint::Clay));
+
+    // The list of animations takes the place of the tabs, and gives it back; also to a closed panel.
+    let take = |n: &str| Take { name: n.into(), start: 0, end: 9, moves: (0, 9) };
+    come(&mut u, Info { takes: vec![take("a"), take("b")], fps: 30.0, ..full() });
+    click_model(&mut u, "take");
+    assert!(has_model(&mut u, "take-1") && !has_model(&mut u, "tab-view"));
+    click_model(&mut u, "takes-close");
+    assert!(!has_model(&mut u, "take-1") && has_model(&mut u, "tab-view"));
+    click_model(&mut u, "panel");
+    assert!(!has_model(&mut u, "tab-view"));
+    click_model(&mut u, "take");
+    click_model(&mut u, "takes-close");
+    assert!(!has_model(&mut u, "take-1") && !has_model(&mut u, "tab-view"));
+    // The next window looks like this one.
+    press_there(&mut u, "escape");
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    assert_eq!(in_model(&mut u, |w, _, _| (w.panel, w.tab, w.stage.wire, w.stage.solids)), (false, Tab::View, false, false));
+    // The help goes over it, and the button for the panel closes both.
+    press_there(&mut u, "f1");
+    click_model(&mut u, "panel");
+    assert!(!in_model(&mut u, |w, _, _| w.beside()));
+    click_model(&mut u, "panel");
+    assert!(has_model(&mut u, "tab-view"));
+}
+
 #[gpui::test]
 fn light_of_the_model_window(cx: &mut TestAppContext) {
     use clio_viewer::Event as E;
@@ -3231,7 +3330,7 @@ fn light_of_the_model_window(cx: &mut TestAppContext) {
     u.select(&["a.fbx"]);
     u.keys("enter");
     assert_eq!(in_model(&mut u, |w, _, _| w.stage.light.clone()), Default::default());
-    click_model(&mut u, "light");
+    click_model(&mut u, "tab-light");
     let light = in_model(&mut u, |w, _, _| w.light.clone());
     // Only what can be a light is offered.
     click_model(&mut u, "light-pick");
@@ -3311,7 +3410,7 @@ fn sliders_of_the_light(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["a.fbx"]);
     u.select(&["a.fbx"]);
     u.keys("enter");
-    click_model(&mut u, "light");
+    click_model(&mut u, "tab-light");
     let h = u.main.read_with(u.cx, |m, _| m.models[0]);
     let light = in_model(&mut u, |w, _, _| w.light.clone());
     let mut c = VisualTestContext::from_window(h.into(), u.cx);

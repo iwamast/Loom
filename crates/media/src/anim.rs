@@ -55,6 +55,8 @@ pub const STILL: u32 = u32::MAX;
 
 /// Moves vertices from the space of a mesh to where a node is.
 struct Joint {
+    /// Whose, as in `Model::meshes`.
+    mesh: u32,
     node: u32,
     bind: DAffine3,
     /// Around what it moves, in the space of the node.
@@ -64,6 +66,9 @@ struct Joint {
 /// How a mesh gets to its place.
 struct Place {
     node: u32,
+    mesh: u32,
+    /// Not to be seen, so that nothing has to have room for it.
+    solid: bool,
     geometry: DAffine3,
     /// Its bones do that already.
     skinned: bool,
@@ -108,12 +113,14 @@ pub struct Pose {
     pub joints: Vec<Mat4>,
     pub shapes: Vec<f32>,
     pub bones: Vec<Vec3>,
+    /// Around each part.
+    pub rooms: Vec<Room>,
     /// Around all of it; a little wider than needed where a skin bends.
     pub min: Vec3,
     pub max: Vec3,
 }
 
-fn affine(m: &ufbx::Matrix) -> DAffine3 {
+pub(crate) fn affine(m: &ufbx::Matrix) -> DAffine3 {
     DAffine3::from_cols(DVec3::new(m.m00, m.m10, m.m20), DVec3::new(m.m01, m.m11, m.m21), DVec3::new(m.m02, m.m12, m.m22), DVec3::new(m.m03, m.m13, m.m23))
 }
 
@@ -149,6 +156,10 @@ pub(crate) fn mended(s: &ufbx::Scene) -> Option<Vec<DAffine3>> {
     Some(all.into_iter().map(|n| n.0).collect())
 }
 
+pub(crate) fn standing(n: &ufbx::Node, mended: &Option<Vec<DAffine3>>) -> DAffine3 {
+    mended.as_ref().map_or_else(|| affine(&n.node_to_world), |w| w[n.element.typed_id as usize])
+}
+
 /// The place of the shape of a node, given what `mended` said.
 pub(crate) fn placed(n: &ufbx::Node, mended: &Option<Vec<DAffine3>>) -> ufbx::Matrix {
     let Some(w) = mended else { return n.geometry_to_world };
@@ -172,9 +183,9 @@ impl Turn {
     }
 }
 
-type Room = Option<(Vec3, Vec3)>;
+pub type Room = Option<(Vec3, Vec3)>;
 
-fn wider(a: Room, b: Room) -> Room {
+pub fn wider(a: Room, b: Room) -> Room {
     match (a, b) {
         (Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
         (a, b) => a.or(b),
@@ -251,10 +262,10 @@ pub(crate) fn rig(m: &Model, shape: &ufbx::Scene, scene: ufbx::SceneRoot, mut id
         let base = joints.len() as u32;
         let skin = mesh.skin_deformers.first();
         if let Some(s) = skin {
-            joints.extend(s.clusters.iter().map(|c| Joint { node: c.bone_node.as_ref().map_or(STILL, |n| n.element.typed_id), bind: affine(&c.geometry_to_bone), room: None }));
+            joints.extend(s.clusters.iter().map(|c| Joint { mesh: at as u32, node: c.bone_node.as_ref().map_or(STILL, |n| n.element.typed_id), bind: affine(&c.geometry_to_bone), room: None }));
             // What no bone holds stays with the mesh.
             let node = mesh.element.instances.first();
-            joints.push(Joint { node: node.map_or(0, |n| n.element.typed_id), bind: node.map_or(DAffine3::IDENTITY, |n| affine(&n.geometry_to_node)), room: None });
+            joints.push(Joint { mesh: at as u32, node: node.map_or(0, |n| n.element.typed_id), bind: node.map_or(DAffine3::IDENTITY, |n| affine(&n.geometry_to_node)), room: None });
         } else {
             rooms[at] = (0..pos.len()).map(around).fold(None, wider);
         }
@@ -287,7 +298,7 @@ pub(crate) fn rig(m: &Model, shape: &ufbx::Scene, scene: ufbx::SceneRoot, mut id
         let room = rooms[p.mesh as usize].or_else(|| (!skinned).then(|| {
             m.corners[mesh.first as usize..(mesh.first + mesh.count) as usize].par_iter().with_min_len(1 << 14).map(|c| Some((c.pos.into(), c.pos.into()))).reduce(|| None, wider)
         }).flatten());
-        Place { node: p.node, geometry: affine(&shape.nodes[p.node as usize].geometry_to_node), skinned, room }
+        Place { node: p.node, mesh: p.mesh, solid: p.job.solid, geometry: affine(&shape.nodes[p.node as usize].geometry_to_node), skinned, room }
     }).collect::<Vec<_>>();
 
     // Bones, whether they say so or only hold a skin.
@@ -387,6 +398,11 @@ fn take(s: &ufbx::AnimStack, fps: f64, nodes: &HashSet<u32>, shapes: &HashSet<u3
 }
 
 impl Rig {
+    /// Whether bones hold this part, and not its node.
+    pub fn skinned(&self, part: usize) -> bool {
+        self.places[part].skinned
+    }
+
     /// A whole frame of a take, or how the file stands without any.
     pub fn frame(&self, take: Option<usize>, n: i32) -> Result<Frame> {
         let now;
@@ -426,13 +442,17 @@ impl Rig {
         let parts: Vec<Mat4> = self.places.iter().map(|p| if p.skinned && gone(p) { Mat4::from_scale(Vec3::ZERO) } else if p.skinned { Mat4::IDENTITY } else { to32(world[p.node as usize] * p.geometry) }).collect();
         let joints: Vec<Mat4> = self.joints.iter().map(|j| if j.node == STILL { Mat4::IDENTITY } else { to32(world[j.node as usize] * j.bind) }).collect();
         let bones: Vec<Vec3> = self.bones.iter().map(|b| world[b.node as usize].translation.as_vec3()).collect();
-        let room = self.places.iter().zip(&parts).filter(|p| !p.0.skinned).map(|(p, m)| moved(m, p.room))
-            .chain(self.joints.iter().filter(|j| j.room.is_some()).map(|j| moved(&to32(world[j.node as usize]), j.room)))
-            .fold(None, wider);
+        let mut held: BTreeMap<u32, Room> = Default::default();
+        for j in self.joints.iter().filter(|j| j.room.is_some()) {
+            let r = held.entry(j.mesh).or_default();
+            *r = wider(*r, moved(&to32(world[j.node as usize]), j.room));
+        }
+        let rooms: Vec<Room> = self.places.iter().zip(&parts).map(|(p, m)| if p.skinned { held.get(&p.mesh).copied().flatten() } else { moved(m, p.room) }).collect();
+        let room = rooms.iter().zip(&self.places).filter(|r| !r.1.solid).map(|r| *r.0).fold(None, wider);
         // Bones stick out of many a model; they count only where there is nothing else.
         let room = room.or_else(|| bones.iter().map(|&b| Some((b, b))).fold(None, wider));
         let (min, max) = room.unwrap_or_default();
-        Pose { parts, joints, shapes: a.shapes.iter().zip(&b.shapes).map(|(a, b)| a + (b - a) * t).collect(), bones, min, max }
+        Pose { parts, joints, shapes: a.shapes.iter().zip(&b.shapes).map(|(a, b)| a + (b - a) * t).collect(), bones, rooms, min, max }
     }
 }
 

@@ -56,6 +56,8 @@ pub enum Paint {
     Materials,
     /// A colour for each material, to tell them apart.
     Slots,
+    /// The colours of its vertices, or `Clay` if it has none.
+    Colors,
 }
 
 /// Where the light comes from.
@@ -74,8 +76,20 @@ pub struct Light {
 /// What the window of a model shows besides the model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Stage {
+    /// `Lit` or `Uv`.
     pub look: Look,
+    /// The edges of the polygons on top.
+    pub wire: bool,
     pub paint: Paint,
+    /// Of the vertex colours. 0: all, 1-4: a single one (R, G, B, A) as grey.
+    pub channel: u8,
+    /// Which level of detail is seen, if there are any.
+    pub lod: u32,
+    pub normals: bool,
+    /// Faces that are seen from behind stand out.
+    pub backs: bool,
+    pub pivots: bool,
+    pub solids: bool,
     pub light: Light,
     pub view: View,
     pub grid: bool,
@@ -95,7 +109,7 @@ pub struct Stage {
 
 impl Default for Stage {
     fn default() -> Self {
-        Self { look: Look::Lit, paint: Paint::Clay, light: Light::default(), view: View::Persp, grid: true, numbers: true, person: true, bones: false, loops: true, speed: 1.0, ground: 0x131313, ink: 0x6c6e74, font: "Segoe UI".into() }
+        Self { look: Look::Lit, wire: false, paint: Paint::Clay, channel: 0, lod: 0, normals: false, backs: false, pivots: false, solids: false, light: Light::default(), view: View::Persp, grid: true, numbers: true, person: true, bones: false, loops: true, speed: 1.0, ground: 0x131313, ink: 0x6c6e74, font: "Segoe UI".into() }
     }
 }
 
@@ -130,6 +144,29 @@ pub struct Take {
     pub moves: (i32, i32),
 }
 
+/// How much there is to see of a model at one level of detail.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Count {
+    pub level: u32,
+    pub triangles: u64,
+    pub vertices: u64,
+    pub parts: u32,
+    pub materials: u32,
+    pub uv_sets: u32,
+    pub size: [f32; 3],
+    /// Vertices with a normal that has no length.
+    pub blunt: u64,
+}
+
+/// What only stops things.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Solid {
+    pub name: String,
+    /// There is no mesh that it is for.
+    pub lonely: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Info {
@@ -152,6 +189,12 @@ pub struct Info {
     pub takes: Vec<Take>,
     /// Frames in a second.
     pub fps: f64,
+    /// One for each level of detail, if there are any; what is said above is about the first.
+    pub lods: Vec<Count>,
+    pub solids: Vec<Solid>,
+    /// It has vertex colours.
+    pub colors: bool,
+    pub blunt: u64,
 }
 
 /// A picture as a model names it: from the folder of the model, and on the computer where it was made.
@@ -180,6 +223,8 @@ pub enum Event {
     Texture { seq: u64, n: usize, error: Option<String> },
     /// Which frame is seen, and whether it goes on from there. `turn`: of the last `Cmd::Play`.
     Frame { seq: u64, turn: u64, take: usize, frame: i32, on: bool },
+    /// For each of `Info::solids`: whether it has a hole, and whether it is dented. Comes later, if at all.
+    Flaws { seq: u64, flaws: Vec<(bool, bool)> },
     /// The light was turned with the mouse, and stands at so many degrees.
     Turned(f32),
     /// The panorama is in use. `strip` has `STRIP` pixels of three bytes each, written with two digits for each byte.

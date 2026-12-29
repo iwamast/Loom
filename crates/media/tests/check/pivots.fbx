@@ -1,0 +1,98 @@
+; FBX 7.4.0 project file
+FBXHeaderExtension:  {
+	FBXHeaderVersion: 1003
+	FBXVersion: 7400
+}
+GlobalSettings:  {
+	Version: 1000
+	Properties70:  {
+		P: "UpAxis", "int", "", "",1
+		P: "UpAxisSign", "int", "", "",1
+		P: "FrontAxis", "int", "", "",2
+		P: "FrontAxisSign", "int", "", "",1
+		P: "CoordAxis", "int", "", "",0
+		P: "CoordAxisSign", "int", "", "",1
+		P: "UnitScaleFactor", "double", "", "",1.0
+		P: "TimeMode", "enum", "", "",11
+	}
+}
+Objects:  {
+	Model: 1001, "Model::corner", "Mesh" {
+		Version: 232
+		Properties70:  {
+			P: "RotationPivot", "Vector3D", "Vector", "",50,0,50
+			P: "ScalingPivot", "Vector3D", "Vector", "",50,0,50
+			P: "InheritType", "enum", "", "",1
+			P: "Lcl Translation", "Lcl Translation", "", "A",0,0,0
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,0
+			P: "Lcl Scaling", "Lcl Scaling", "", "A",1,1,1
+		}
+	}
+	Geometry: 1002, "Geometry::", "Mesh" {
+		Vertices: *72 {
+			a: -50,0,50,50,0,50,-50,100,50,50,100,50,50,0,-50,-50,0,-50,50,100,-50,-50,100,-50,50,0,50,50,0,-50,50,100,50,50,100,-50,-50,0,-50,-50,0,50,-50,100,-50,-50,100,50,-50,100,50,50,100,50,-50,100,-50,50,100,-50,-50,0,-50,50,0,-50,-50,0,50,50,0,50
+		}
+		PolygonVertexIndex: *24 {
+			a: 0,1,3,-3,4,5,7,-7,8,9,11,-11,12,13,15,-15,16,17,19,-19,20,21,23,-23
+		}
+		GeometryVersion: 124
+	}
+	Model: 1003, "Model::frozen", "Mesh" {
+		Version: 232
+		Properties70:  {
+			P: "RotationPivot", "Vector3D", "Vector", "",249.0472,0,0
+			P: "ScalingPivot", "Vector3D", "Vector", "",39.98,0,-4.14
+			P: "InheritType", "enum", "", "",1
+			P: "Lcl Translation", "Lcl Translation", "", "A",-49.0472,0,0
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,0
+			P: "Lcl Scaling", "Lcl Scaling", "", "A",2.37419,2.37419,2.37419
+		}
+	}
+	Geometry: 1004, "Geometry::", "Mesh" {
+		Vertices: *72 {
+			a: 40,0,20,80,0,20,40,40,20,80,40,20,80,0,-20,40,0,-20,80,40,-20,40,40,-20,80,0,20,80,0,-20,80,40,20,80,40,-20,40,0,-20,40,0,20,40,40,-20,40,40,20,40,40,20,80,40,20,40,40,-20,80,40,-20,40,0,-20,80,0,-20,40,0,20,80,0,20
+		}
+		PolygonVertexIndex: *24 {
+			a: 0,1,3,-3,4,5,7,-7,8,9,11,-11,12,13,15,-15,16,17,19,-19,20,21,23,-23
+		}
+		GeometryVersion: 124
+	}
+	Model: 1005, "Model::turned", "Null" {
+		Version: 232
+		Properties70:  {
+			P: "InheritType", "enum", "", "",1
+			P: "Lcl Translation", "Lcl Translation", "", "A",400,0,0
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",0,30,0
+			P: "Lcl Scaling", "Lcl Scaling", "", "A",1,1,1
+		}
+	}
+	Model: 1006, "Model::inside", "Mesh" {
+		Version: 232
+		Properties70:  {
+			P: "RotationPivot", "Vector3D", "Vector", "",-50,100,0
+			P: "RotationOffset", "Vector3D", "Vector", "",5,0,0
+			P: "InheritType", "enum", "", "",1
+			P: "Lcl Translation", "Lcl Translation", "", "A",10,20,30
+			P: "Lcl Rotation", "Lcl Rotation", "", "A",0,0,20
+			P: "Lcl Scaling", "Lcl Scaling", "", "A",1,1,1
+		}
+	}
+	Geometry: 1007, "Geometry::", "Mesh" {
+		Vertices: *72 {
+			a: -50,0,50,50,0,50,-50,100,50,50,100,50,50,0,-50,-50,0,-50,50,100,-50,-50,100,-50,50,0,50,50,0,-50,50,100,50,50,100,-50,-50,0,-50,-50,0,50,-50,100,-50,-50,100,50,-50,100,50,50,100,50,-50,100,-50,50,100,-50,-50,0,-50,50,0,-50,-50,0,50,50,0,50
+		}
+		PolygonVertexIndex: *24 {
+			a: 0,1,3,-3,4,5,7,-7,8,9,11,-11,12,13,15,-15,16,17,19,-19,20,21,23,-23
+		}
+		GeometryVersion: 124
+	}
+}
+Connections:  {
+	C: "OO",1001,0
+	C: "OO",1002,1001
+	C: "OO",1003,0
+	C: "OO",1004,1003
+	C: "OO",1005,0
+	C: "OO",1006,1005
+	C: "OO",1007,1006
+}

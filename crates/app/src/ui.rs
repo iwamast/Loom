@@ -18,6 +18,7 @@ mod materials;
 mod memory;
 mod opening;
 mod pane;
+mod panel;
 mod picker;
 mod places;
 mod play;
@@ -31,6 +32,7 @@ mod splits;
 mod stores;
 mod tabs;
 mod widths;
+pub(crate) mod words;
 mod winmenu;
 mod work;
 #[cfg(test)]

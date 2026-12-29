@@ -111,7 +111,7 @@ pub(super) fn icon_button(id: impl Into<ElementId>, name: &'static str, help: im
         .when(on, |d| d.bg(rgb(t.selected)))
         .group(LIT).hover(|x| x.bg(rgb(t.hover)))
         .cursor_pointer()
-        .tooltip(tip(help))
+        .when(!help.is_empty(), |d| d.tooltip(tip(help)))
         .child(icon(name, 14.0, if on { t.item } else { t.dim }))
 }
 

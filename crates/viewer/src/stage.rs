@@ -3,16 +3,17 @@ use crate::camera::Flat;
 use crate::gpu::{self, DEPTH, Gpu, SAMPLES, Targets};
 use crate::grid;
 use crate::man;
+use crate::checks::{self, Checks};
 use crate::motion::{self, Motion, Stick};
 use crate::orbit::{FOV, Orbit, Sight};
 use crate::skin::{Dress, EnvU, Extra, Panorama};
 use anyhow::{Result, bail};
-use clio_media::anim::{Pose, Rig};
+use clio_media::anim::{Pose, Rig, wider};
 use clio_media::model::{Corner, Material, Model};
 use clio_viewer::{Look, Paint, Stage, View};
 use glam::{Mat4, Vec2, Vec3};
 use std::ops::Range;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 use wgpu::util::DeviceExt;
 
 const CLAY: [f32; 3] = [0.62, 0.60, 0.57];
@@ -36,6 +37,7 @@ pub struct Pipes {
     person: (wgpu::Buffer, u32),
     /// Made when it is needed.
     extra: OnceLock<Extra>,
+    checks: OnceLock<Checks>,
 }
 
 /// The letters in the font of the app.
@@ -52,10 +54,18 @@ pub struct GpuModel {
     pub corners: wgpu::Buffer,
     uvs: Option<wgpu::Buffer>,
     places: wgpu::Buffer,
-    /// Corners and places of each mesh.
-    draws: Vec<(Range<u32>, Range<u32>)>,
+    /// Corners and places of each mesh, and the levels of detail with which it is seen.
+    pub draws: Vec<(Range<u32>, Range<u32>, Range<u32>)>,
     /// The same for each material, which comes first.
-    by_material: Vec<(Option<u32>, Range<u32>, Range<u32>)>,
+    by_material: Vec<(Option<u32>, Range<u32>, Range<u32>, Range<u32>)>,
+    /// As in the model.
+    pub parts: Vec<Piece>,
+    /// Vertex colours, once somebody has asked for them.
+    pub colors: OnceLock<wgpu::Buffer>,
+    /// Held while they are read. Whether that was tried already.
+    pub reading: Mutex<bool>,
+    /// Which of the parts that only stop things have something wrong with them.
+    pub marks: Mutex<Vec<bool>>,
     pub materials: Vec<Material>,
     pub min: Vec3,
     pub max: Vec3,
@@ -63,7 +73,52 @@ pub struct GpuModel {
     pub motion: Option<Motion>,
 }
 
+/// A part of the model, for what is not drawn all the time.
+pub struct Piece {
+    pub world: Mat4,
+    pub corners: Range<u32>,
+    pub levels: Range<u32>,
+    pub solid: bool,
+    /// Around it, and the point around which it turns, at rest.
+    room: (Vec3, Vec3),
+    pub pivot: Option<Vec3>,
+}
+
+impl Piece {
+    pub fn seen(&self, level: u32) -> bool {
+        !self.solid && self.levels.contains(&level)
+    }
+
+    /// About how far its vertices are apart: as if it were a box with the same number of triangles.
+    pub fn spacing(&self) -> f32 {
+        let d = (self.room.1 - self.room.0).max(Vec3::ZERO);
+        (2.0 * (d.x * d.y + d.y * d.z + d.z * d.x) / (self.corners.len() / 3).max(1) as f32).sqrt()
+    }
+}
+
 impl GpuModel {
+    /// Around what is seen of it.
+    pub fn room(&self, level: u32, pose: Option<&Pose>) -> (Vec3, Vec3) {
+        let of = |(i, p): (usize, &Piece)| pose.map_or(Some(p.room), |a| a.rooms.get(i).copied().flatten()).filter(|r| r.0.is_finite() && r.1.is_finite());
+        let r = self.parts.iter().enumerate().filter(|p| p.1.seen(level)).map(of).fold(None, wider);
+        r.unwrap_or(pose.map_or((self.min, self.max), |p| (p.min, p.max)))
+    }
+
+    /// Where a part is now.
+    pub fn place(&self, part: usize, pose: Option<&Pose>) -> Mat4 {
+        pose.map_or(self.parts[part].world, |p| p.parts[part])
+    }
+
+    /// The point around which it turns.
+    pub fn pivot(&self, part: usize, pose: Option<&Pose>) -> Option<Vec3> {
+        let p = &self.parts[part];
+        let rest = p.pivot?;
+        match pose.filter(|_| self.motion.as_ref().is_some_and(|m| !m.rig.skinned(part))) {
+            Some(now) => Some((now.parts[part] * p.world.inverse()).transform_point3(rest)).filter(|p| p.is_finite()),
+            None => Some(rest),
+        }
+    }
+
     /// Everything goes to where it is at that moment.
     pub fn put(&self, g: &Gpu, p: &Pose) {
         let Some(m) = &self.motion else { return };
@@ -96,7 +151,9 @@ impl GpuModel {
     /// How far from here anything is that is drawn.
     fn reach(&self, from: Vec3, view: View, pose: Option<&Pose>) -> f32 {
         let p = self.person(view);
-        let (min, max) = pose.map_or((self.min, self.max), motion::around);
+        // Also around what only stops things, and all levels of detail.
+        let (min, max) = self.parts.iter().enumerate().filter_map(|(i, p)| pose.map_or(Some(p.room), |a| a.rooms.get(i).copied().flatten())).filter(|r| r.0.is_finite() && r.1.is_finite())
+            .fold(pose.map_or((self.min, self.max), |p| (p.min, p.max)), |a, b| (a.0.min(b.0), a.1.max(b.1)));
         (((min + max) * 0.5 - from).length() + ((max - min).length() * 0.5).max(1e-5)).max((p - from).length() + man::HEIGHT) * 1.02
     }
 }
@@ -110,6 +167,7 @@ struct LookU {
     ink: [f32; 4],
     wire: [f32; 4],
     light: [f32; 4],
+    more: [f32; 4],
 }
 
 #[repr(C)]
@@ -135,9 +193,11 @@ struct Letter {
     a: f32,
 }
 
-fn place(m: Mat4, tint: [f32; 3], wire: bool) -> [[f32; 4]; 4] {
+/// `model`: and not the person, which has no lines and no wrong side.
+pub fn place(m: Mat4, tint: [f32; 3], model: bool) -> [[f32; 4]; 4] {
     let r = m.transpose();
-    [r.x_axis.into(), r.y_axis.into(), r.z_axis.into(), [tint[0], tint[1], tint[2], wire as u32 as f32]]
+    let side = if !model { 0.0 } else if m.determinant() < 0.0 { -1.0 } else { 1.0 };
+    [r.x_axis.into(), r.y_axis.into(), r.z_axis.into(), [tint[0], tint[1], tint[2], side]]
 }
 
 fn color(c: u32) -> [f32; 3] {
@@ -156,7 +216,7 @@ impl Pipes {
         use wgpu::VertexStepMode::{Instance, Vertex};
         let mesh = [slot(size_of::<Corner>(), Vertex, &corner[..]), slot(64, Instance, &place[..])];
         let text = [slot(size_of::<Letter>(), Instance, &letter[..])];
-        let end = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32];
+        let end = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Unorm8x4];
         let stick = [slot(size_of::<Stick>(), Instance, &end[..])];
         let flat = [slot(size_of::<Corner>(), Vertex, &corner[1..]), slot(8, Vertex, &uv[..])];
         // `depth`: whether it hides what is behind, or only is hidden itself.
@@ -209,6 +269,7 @@ impl Pipes {
                 ..Default::default()
             }),
             extra: OnceLock::new(),
+            checks: OnceLock::new(),
             person: (d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&v), usage: wgpu::BufferUsages::VERTEX }), v.len() as u32),
         }
     }
@@ -234,31 +295,38 @@ pub fn upload(g: &Gpu, m: &Model, rig: Option<Rig>) -> Result<GpuModel> {
     let (mut all, mut order, mut draws, mut by_material) = (vec![], vec![], vec![], vec![]);
     for (i, mesh) in m.meshes.iter().enumerate().filter(|(_, m)| m.count > 0) {
         let first = all.len() as u32;
-        let parts = || m.parts.iter().filter(|p| p.mesh as usize == i);
+        let parts = || m.parts.iter().filter(|p| p.mesh as usize == i && !p.job.solid);
         all.extend(parts().map(|p| place(p.world, CLAY, true)));
-        order.extend(m.parts.iter().enumerate().filter(|p| p.1.mesh as usize == i).map(|p| p.0 as u32));
-        draws.push((mesh.first..mesh.first + mesh.count, first..all.len() as u32));
+        order.extend(m.parts.iter().enumerate().filter(|p| p.1.mesh as usize == i && !p.1.job.solid).map(|p| p.0 as u32));
+        let mut at = first;
+        for same in parts().collect::<Vec<_>>().chunk_by(|a, b| a.job.levels == b.job.levels) {
+            let to = at + same.len() as u32;
+            draws.push((mesh.first..mesh.first + mesh.count, at..to, same[0].job.levels.clone()));
+            at = to;
+        }
         for g in &mesh.groups {
             let mut at = first;
             // Neighbours with the same material are drawn together.
-            let ids: Vec<_> = parts().map(|p| p.materials.get(g.slot as usize).copied()).collect();
+            let ids: Vec<_> = parts().map(|p| (p.materials.get(g.slot as usize).copied(), p.job.levels.clone())).collect();
             for same in ids.chunk_by(|a, b| a == b) {
                 let to = at + same.len() as u32;
-                by_material.push((same[0], mesh.first + g.first..mesh.first + g.first + g.count, at..to));
+                by_material.push((same[0].0, mesh.first + g.first..mesh.first + g.first + g.count, at..to, same[0].1.clone()));
                 at = to;
             }
         }
     }
-    by_material.sort_by_key(|d: &(Option<u32>, _, _)| d.0);
+    by_material.sort_by_key(|d: &(Option<u32>, _, _, _)| d.0);
     let places = if all.is_empty() { g.vertices(&[0; 64]) } else { g.vertices(bytemuck::cast_slice(&all)) };
-    let (mut min, mut max) = (m.min, m.max);
+    let parts: Vec<Piece> = m.parts.iter().map(|p| {
+        let s = &m.meshes[p.mesh as usize];
+        Piece { world: p.world, corners: s.first..s.first + s.count, levels: p.job.levels.clone(), solid: p.job.solid, room: (p.min, p.max), pivot: p.pivot }
+    }).collect();
+    let mut first = None;
     let motion = match rig {
         Some(r) => {
             let f = r.frame((!r.takes.is_empty()).then_some(0), r.takes.first().map_or(0, |t| t.start))?;
             let p = r.pose(&f, &f, 0.0);
-            if p.min.is_finite() && p.max.is_finite() {
-                (min, max) = motion::around(&p);
-            }
+            first = (p.min.is_finite() && p.max.is_finite()).then_some(p);
             Some(Motion::new(g, r, m.deform.as_ref(), rest.as_ref().unwrap_or(&corners), &corners, order)?)
         }
         None => None,
@@ -266,7 +334,15 @@ pub fn upload(g: &Gpu, m: &Model, rig: Option<Rig>) -> Result<GpuModel> {
     if let Some(e) = pollster::block_on(scope.pop()) {
         bail!("GPU のメモリが足りません: {e}");
     }
-    Ok(GpuModel { corners, uvs, places, draws, by_material, materials: m.materials.clone(), min, max, motion })
+    let colors = OnceLock::new();
+    if !m.colors.is_empty() {
+        let _ = colors.set(g.vertices(bytemuck::cast_slice(&m.colors)));
+    }
+    let mut on = GpuModel { corners, uvs, places, draws, by_material, parts, colors, reading: Default::default(), marks: Default::default(), materials: m.materials.clone(), min: m.min, max: m.max, motion };
+    if let Some(p) = first {
+        (on.min, on.max) = on.room(0, Some(&p));
+    }
+    Ok(on)
 }
 
 impl Letters {
@@ -356,8 +432,9 @@ fn look_u(s: &Sight, cam: &Orbit, st: &Stage, size: (u32, u32)) -> LookU {
         origin: s.origin.extend(0.0).into(),
         back: cam.axes()[2].extend(cam.flat() as u32 as f32).into(),
         ink: [ink[0], ink[1], ink[2], 1.0],
-        wire: [(st.look == Look::Wire) as u32 as f32, size.0 as f32, size.1 as f32, 0.0],
+        wire: [st.wire as u32 as f32, size.0 as f32, size.1 as f32, 0.0],
         light: plain_light(st),
+        more: [st.backs as u32 as f32, st.channel as f32, 0.0, 0.0],
     }
 }
 
@@ -420,10 +497,14 @@ impl Pipes {
         self.extra.get_or_init(|| Extra::new(g))
     }
 
-    fn model(&self, pass: &mut wgpu::RenderPass, m: &GpuModel) {
+    fn checks(&self, g: &Gpu) -> &Checks {
+        self.checks.get_or_init(|| Checks::new(g))
+    }
+
+    fn model(&self, pass: &mut wgpu::RenderPass, m: &GpuModel, level: u32) {
         pass.set_vertex_buffer(0, m.corners.slice(..));
         pass.set_vertex_buffer(1, m.places.slice(..));
-        for (c, p) in &m.draws {
+        for (c, p, _) in m.draws.iter().filter(|d| d.2.contains(&level)) {
             pass.draw(c.clone(), p.clone());
         }
     }
@@ -433,11 +514,11 @@ impl Pipes {
         let mut enc = g.device.create_command_encoder(&Default::default());
         let bg = color(s.stage.ground);
         if s.stage.look == Look::Uv {
-            g.draw_uv(&mut enc, view, size, t, s.uv, bg, &self.uv, s.model.uvs.as_ref().map(|b| (&s.model.corners, b)), s.model.draws.iter().map(|d| d.0.clone()));
+            g.draw_uv(&mut enc, view, size, t, s.uv, bg, &self.uv, s.model.uvs.as_ref().map(|b| (&s.model.corners, b)), s.model.draws.iter().filter(|d| d.2.contains(&s.stage.lod)).map(|d| d.0.clone()));
             g.queue.submit([enc.finish()]);
             return;
         }
-        let m = s.model;
+        let (m, lod) = (s.model, s.stage.lod);
         let reach = m.reach(s.cam.target, s.cam.view, s.pose);
         let sight = s.cam.sight(size, reach);
         let bind = |p: &wgpu::RenderPipeline, entries: &[wgpu::BindGroupEntry]| g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &p.get_bind_group_layout(0), entries });
@@ -446,8 +527,9 @@ impl Pipes {
         let mesh = bind(&self.mesh, &[whole(0, &look)]);
         let (gu, push) = grid_u(&s.cam, size, m.radius(), reach);
         // A panorama lights where that helps to see the shape: not between lines, or colours that are only signs.
-        let lit = s.sky.is_some() && s.stage.look == Look::Lit && s.stage.paint != Paint::Slots;
-        let rich = s.dress.filter(|_| lit || s.stage.paint != Paint::Clay);
+        let lit = s.sky.is_some() && !matches!(s.stage.paint, Paint::Slots | Paint::Colors);
+        let colors = m.colors.get().filter(|_| s.stage.paint == Paint::Colors).map(|c| (c, self.checks(g)));
+        let rich = s.dress.filter(|_| lit || matches!(s.stage.paint, Paint::Materials | Paint::Slots));
         let around = (rich.is_some() || s.sky.is_some()).then(|| {
             let [r, u, b] = s.cam.axes();
             let half = (FOV * 0.5).tan();
@@ -468,6 +550,11 @@ impl Pipes {
         let person = s.stage.person.then(|| g.buffer(bytemuck::cast_slice(&place(Mat4::from_translation(m.person(s.cam.view)), PERSON, false)), wgpu::BufferUsages::VERTEX));
         // Bones alone would be nothing to look at without them.
         let sticks = m.motion.as_ref().zip(s.pose).filter(|_| s.stage.bones || m.draws.is_empty()).map_or(vec![], |(r, p)| motion::sticks(&r.rig, p));
+        let mut sticks = sticks;
+        if s.stage.pivots {
+            sticks.extend(motion::pivots((0..m.parts.len()).filter(|&i| m.parts[i].seen(lod)).filter_map(|i| m.pivot(i, s.pose)), s.cam.per_px(size) * 44.0));
+        }
+        let looked = (s.stage.normals || s.stage.solids).then(|| checks::Looked::new(self.checks(g), g, m, s.pose, s.stage, &look));
         let sticks_b = (!sticks.is_empty()).then(|| (g.buffer(bytemuck::cast_slice(&sticks), wgpu::BufferUsages::VERTEX), bind(&self.stick, &[whole(0, &look)])));
         let numbers_b = (!numbers.is_empty()).then(|| g.buffer(bytemuck::cast_slice(&numbers), wgpu::BufferUsages::VERTEX));
         {
@@ -484,13 +571,13 @@ impl Pipes {
                 pass.set_vertex_buffer(2, m.uvs.as_ref().unwrap_or(&m.corners).slice(..));
                 if s.stage.paint == Paint::Clay {
                     pass.set_bind_group(1, dress.of(None), &[]);
-                    self.model(&mut pass, m);
+                    self.model(&mut pass, m, lod);
                 } else {
                     pass.set_vertex_buffer(0, m.corners.slice(..));
                     pass.set_vertex_buffer(1, m.places.slice(..));
                     for same in m.by_material.chunk_by(|a, b| a.0 == b.0) {
                         pass.set_bind_group(1, dress.of(same[0].0), &[]);
-                        for d in same {
+                        for d in same.iter().filter(|d| d.3.contains(&lod)) {
                             pass.draw(d.1.clone(), d.2.clone());
                         }
                     }
@@ -498,14 +585,25 @@ impl Pipes {
                 pass.set_bind_group(1, dress.of(None), &[]);
                 pass.set_vertex_buffer(2, self.person.0.slice(..));
             } else {
+                if let Some((b, x)) = &colors {
+                    pass.set_pipeline(&x.color);
+                    pass.set_bind_group(0, &bind(&x.color, &[whole(0, &look)]), &[]);
+                    pass.set_vertex_buffer(2, b.slice(..));
+                    self.model(&mut pass, m, lod);
+                }
                 pass.set_pipeline(&self.mesh);
                 pass.set_bind_group(0, &mesh, &[]);
-                self.model(&mut pass, m);
+                if colors.is_none() {
+                    self.model(&mut pass, m, lod);
+                }
             }
             if let Some(p) = &person {
                 pass.set_vertex_buffer(0, self.person.0.slice(..));
                 pass.set_vertex_buffer(1, p.slice(..));
                 pass.draw(0..self.person.1, 0..1);
+            }
+            if let Some(l) = &looked {
+                l.normals(&mut pass, m);
             }
             if s.stage.grid {
                 pass.set_pipeline(&self.grid);
@@ -517,6 +615,9 @@ impl Pipes {
                 pass.set_bind_group(0, &text, &[]);
                 pass.set_vertex_buffer(0, b.slice(..));
                 pass.draw(0..6, 0..numbers.len() as u32);
+            }
+            if let Some(l) = &looked {
+                l.solids(&mut pass, m);
             }
             if let Some((b, look)) = &sticks_b {
                 pass.set_pipeline(&self.stick);
@@ -548,7 +649,7 @@ impl Pipes {
             let mut pass = gpu::begin(&mut enc, &to.create_view(&Default::default()), None, Some((&depth.create_view(&Default::default()), 0.0)), [0.0; 3]);
             pass.set_pipeline(&self.pick);
             pass.set_bind_group(0, &bind, &[]);
-            self.model(&mut pass, s.model);
+            self.model(&mut pass, s.model, s.stage.lod);
         }
         enc.copy_texture_to_buffer(to.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(256), rows_per_image: None } }, to.size());
         g.queue.submit([enc.finish()]);
@@ -804,7 +905,7 @@ mod tests {
         for (i, f) in frames.split(',').enumerate() {
             let (take, f) = f.split_once(':').map_or((0, f), |(t, f)| (t.parse().unwrap(), f));
             let f: f64 = f.parse().unwrap();
-            let stage = Stage { bones: i % 2 == 1, look: if i % 3 == 2 { Look::Wire } else { Look::Lit }, ..Default::default() };
+            let stage = Stage { bones: i % 2 == 1, wire: i % 3 == 2, ..Default::default() };
             let mut cam = Orbit { view: if i % 4 == 3 { View::Front } else { View::Persp }, ..Default::default() };
             cam.frame(m.center(), m.radius(), size);
             let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
@@ -832,6 +933,126 @@ mod tests {
             }
             println!("  on the GPU from {} to {}", b.0, b.1);
             save(&g, &t, format!("{out}/{name}_{take}_{f}.bmp"));
+        }
+    }
+
+    fn check(n: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../media/tests/check").join(n)
+    }
+
+    /// What each check does to the picture, by counting colours that are nowhere else.
+    #[test]
+    fn checks_are_drawn() {
+        let g = Gpu::new().unwrap();
+        let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
+        let bare = Stage { grid: false, person: false, view: View::Front, ..Default::default() };
+        let shot = |m: &GpuModel, stage: &Stage| {
+            let mut cam = Orbit { view: stage.view, ..Default::default() };
+            let (min, max) = m.room(stage.lod, None);
+            cam.frame((min + max) * 0.5, (max - min).length() * 0.5, SIZE);
+            let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: m, letters: &letters, cam, uv: Default::default(), stage, dress: None, sky: None, pose: None });
+            read(&g, &t)
+        };
+        let red = |c: &[u8; 4]| c[0] > 100 && c[0] as u32 > c[1] as u32 * 2 && c[0] as u32 > c[2] as u32 * 2;
+        // Six boxes from left to right: only the reversed ones are wrong, whether mirrored or not, and whatever normals say.
+        let (_, m) = moving(&g, &check("sides.fbx"));
+        let p = shot(&m, &Stage { backs: true, ..bare.clone() });
+        let columns: Vec<usize> = (0..SIZE.0 as usize).filter(|&x| (0..SIZE.1 as usize).any(|y| p[y * SIZE.0 as usize + x][0] > 40)).collect();
+        let boxes: Vec<bool> = columns.chunk_by(|a, b| b - a == 1).map(|c| { let x = c[c.len() / 2]; red(&p[SIZE.1 as usize / 2 * SIZE.0 as usize + x]) }).collect();
+        assert_eq!(boxes, [false, true, false, true, false, false]);
+        assert!(!shot(&m, &bare).iter().any(red));
+        let blue = |p: Vec<[u8; 4]>| p.iter().filter(|c| c[2] > 180 && c[1] > 150 && c[0] < 140).count();
+        assert!(blue(shot(&m, &bare)) == 0 && blue(shot(&m, &Stage { normals: true, ..bare.clone() })) > 30);
+
+        // Colours as they are, then one channel.
+        let m = upload(&g, &clio_media::model::load_with(&check("painted.fbx"), true).unwrap(), None).unwrap();
+        let shot_of = |channel| shot(&m, &Stage { paint: Paint::Colors, channel, ..bare.clone() });
+        let (all, green, alpha) = (shot_of(0), shot_of(2), shot_of(4));
+        // Of the first box: how high one is, is in the second and (turned around) in the fourth.
+        let rows: Vec<usize> = (0..SIZE.0 as usize * SIZE.1 as usize).filter(|&i| all[i][2] == 255 && green[i][0] == all[i][1] && green[i][0] == green[i][2] && alpha[i][0].abs_diff(255 - green[i][0]) < 3).collect();
+        assert!(rows.len() > 5000, "{}", rows.len());
+        // Without any they are those of clay.
+        let none = upload(&g, &clio_media::model::load(&check("sides.fbx")).unwrap(), None).unwrap();
+        assert!(none.colors.get().is_none() && shot(&none, &Stage { paint: Paint::Colors, ..bare.clone() }) == shot(&none, &bare));
+
+        // Levels take each other's place, and what only stops things is there on request.
+        let (_, m) = moving(&g, &check("grouped.fbx"));
+        let high = |lod| { let p = shot(&m, &Stage { lod, ..bare.clone() }); m.room(lod, None).1.y * p.iter().filter(|c| c[0] > 60).count() as f32 };
+        assert!(high(0) > 1000.0 && (m.room(1, None).1.y - 1.4).abs() < 1e-4 && (m.room(2, None).1.y - 1.5).abs() < 1e-4 && high(2) > 1000.0);
+        let (_, m) = moving(&g, &check("solids.fbx"));
+        let count = |p: &[[u8; 4]], f: &dyn Fn(&[u8; 4]) -> bool| p.iter().filter(|c| f(c)).count();
+        let (is_green, is_yellow) = (|c: &[u8; 4]| c[1] as i32 > c[0] as i32 + 30 && c[1] as i32 > c[2] as i32 + 30, |c: &[u8; 4]| c[0] > 120 && c[0] as i32 > c[2] as i32 + 60);
+        let p = shot(&m, &bare);
+        assert_eq!((count(&p, &is_green), count(&p, &is_yellow)), (0, 0));
+        let on = Stage { solids: true, ..bare.clone() };
+        let p = shot(&m, &on);
+        assert!(count(&p, &is_green) > 2000 && count(&p, &is_yellow) == 0);
+        *m.marks.lock().unwrap() = (0..9).map(|i| i == 3).collect();
+        assert!(count(&shot(&m, &on), &is_yellow) > 500);
+
+        // The origin and the points of Maya.
+        let (_, m) = moving(&g, &check("pivots.fbx"));
+        let pink = |c: &[u8; 4]| c[0] > 200 && c[1] < 100 && (140..220).contains(&c[2]);
+        let (a, b) = (shot(&m, &bare), shot(&m, &Stage { pivots: true, ..bare.clone() }));
+        assert!(count(&a, &pink) == 0 && count(&b, &pink) > 150 && count(&b, &|c| c == &[255; 4]) > 10);
+        // Only the lines are new.
+        let (a, b) = (shot(&m, &bare), shot(&m, &Stage { wire: true, ..bare }));
+        assert!((50..20000).contains(&a.iter().zip(&b).filter(|(a, b)| a != b).count()));
+    }
+
+    /// `CLIO_CHECKS`: a model and a folder for pictures of it, with | between them, and maybe an angle and how much nearer.
+    #[test]
+    #[ignore]
+    fn checked() {
+        let v = std::env::var("CLIO_CHECKS").unwrap();
+        let v: Vec<&str> = v.split('|').collect();
+        let g = Gpu::new().unwrap();
+        let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Inter"));
+        let model = clio_media::model::load_with(v[0].as_ref(), true).unwrap();
+        let mut model = model;
+        let rig = model.rig.take();
+        let levels = model.levels.clone();
+        let m = upload(&g, &model, rig).unwrap();
+        let mut marks = vec![];
+        for p in model.parts.iter().filter(|p| p.job.solid) {
+            let s = &model.meshes[p.mesh as usize];
+            let c: Vec<Vec3> = model.corners[s.first as usize..(s.first + s.count) as usize].iter().map(|c| c.pos.into()).collect();
+            let t = std::time::Instant::now();
+            let f = clio_media::roles::flaws(&c);
+            println!("{} {} triangles: open {} dented {} in {:.1} ms", model.nodes[p.node as usize].name, s.count / 3, f.0, f.1, t.elapsed().as_secs_f32() * 1000.0);
+            marks.push(f.0 || f.1);
+        }
+        *m.marks.lock().unwrap() = marks;
+        println!("levels {levels:?} {:?} colours {} blunt {}", model.count(0), !model.colors.is_empty(), model.count(0).blunt);
+        let size = (1280, 800);
+        let mut reel = motion::Reel::default();
+        if let Some(r) = &m.motion {
+            reel.turn(1, &r.rig, 0, r.rig.takes.first().map_or(0.0, |t| t.start as f64)).unwrap();
+            m.put(&g, &reel.pose);
+        }
+        let d = Stage::default;
+        let mut all = vec![("lit", d()), ("wire", Stage { wire: true, ..d() }), ("normals", Stage { normals: true, ..d() }), ("backs", Stage { backs: true, ..d() }), ("pivots", Stage { pivots: true, ..d() }), ("solids", Stage { solids: true, ..d() }),
+            ("rgb", Stage { paint: Paint::Colors, ..d() }), ("r", Stage { paint: Paint::Colors, channel: 1, ..d() }), ("a", Stage { paint: Paint::Colors, channel: 4, wire: true, ..d() }), ("all", Stage { normals: true, backs: true, pivots: true, solids: true, wire: true, bones: true, ..d() })];
+        all.extend(levels.iter().map(|&lod| (["l0", "l1", "l2", "l3"][lod as usize % 4], Stage { lod, solids: true, ..d() })));
+        let (mut targets, name) = (None, std::path::Path::new(v[0]).file_stem().unwrap().to_string_lossy().into_owned());
+        for (what, stage) in all {
+            let mut cam = Orbit { yaw: v.get(2).map_or(0.6, |a| a.parse().unwrap()), ..Default::default() };
+            let pose = m.motion.is_some().then_some(&reel.pose);
+            let (min, max) = m.room(stage.lod, pose);
+            cam.frame((min + max) * 0.5, (max - min).length() * 0.5, size);
+            cam.zoom(v.get(3).map_or(1.3, |a| a.parse().unwrap()), (min + max) * 0.5);
+            let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            let mut ms = vec![];
+            for _ in 0..20 {
+                let at = std::time::Instant::now();
+                pipes.draw(&g, &t.create_view(&Default::default()), size, &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None, pose });
+                g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                ms.push(at.elapsed().as_secs_f32() * 1000.0);
+            }
+            ms.sort_by(f32::total_cmp);
+            println!("{what}: {:.2} ms", ms[10]);
+            save(&g, &t, format!("{}/{name}_{what}.bmp", v[1]));
         }
     }
 
@@ -867,11 +1088,11 @@ mod tests {
         pipes.extra(&g);
         println!("pipelines in {} ms", t.elapsed().as_millis());
         let size = (1280, 800);
-        for (i, (paint, look, light, turn)) in [(Paint::Clay, Look::Lit, false, 0.0), (Paint::Materials, Look::Lit, false, 0.0), (Paint::Slots, Look::Lit, false, 0.0), (Paint::Materials, Look::Wire, false, 0.0), (Paint::Clay, Look::Lit, true, 0.0), (Paint::Materials, Look::Lit, true, 0.0), (Paint::Materials, Look::Lit, true, 120.0), (Paint::Slots, Look::Lit, true, 0.0)].into_iter().enumerate() {
+        for (i, (paint, wire, light, turn)) in [(Paint::Clay, false, false, 0.0), (Paint::Materials, false, false, 0.0), (Paint::Slots, false, false, 0.0), (Paint::Materials, true, false, 0.0), (Paint::Clay, false, true, 0.0), (Paint::Materials, false, true, 0.0), (Paint::Materials, false, true, 120.0), (Paint::Slots, false, true, 0.0)].into_iter().enumerate() {
             let mut cam = Orbit::default();
             cam.frame(m.center(), m.radius(), size);
             cam.zoom(1.3, m.center());
-            let stage = Stage { paint, look, light: clio_viewer::Light { image: light.then(|| pano.into()), turn, ev: 0.0, back: true }, ..Default::default() };
+            let stage = Stage { paint, wire, light: clio_viewer::Light { image: light.then(|| pano.into()), turn, ev: 0.0, back: true }, ..Default::default() };
             let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &skins, paint);
             let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
             let (mut targets, mut v) = (None, vec![]);
@@ -882,7 +1103,7 @@ mod tests {
                 v.push(at.elapsed().as_secs_f32() * 1000.0);
             }
             v.sort_by(f32::total_cmp);
-            println!("{paint:?} {look:?} panorama {light}: {:.2} ms", v[20]);
+            println!("{paint:?} lines {wire} panorama {light}: {:.2} ms", v[20]);
             save(&g, &t, format!("{out}/{i}.bmp"));
         }
     }
@@ -925,8 +1146,8 @@ mod tests {
             let to = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT);
             let mut line = format!("{} {n} triangles: read {read_ms} ms, on the GPU after {all_ms} ms; one picture", file.rsplit(['/', '\\']).next().unwrap());
             let mut targets = None;
-            for look in [Look::Lit, Look::Wire, Look::Uv] {
-                let stage = Stage { look, ..Default::default() };
+            for (look, wire, normals, backs) in [(Look::Lit, false, false, false), (Look::Lit, true, false, false), (Look::Uv, false, false, false), (Look::Lit, false, true, false), (Look::Lit, false, false, true)] {
+                let stage = Stage { look, wire, normals, backs, ..Default::default() };
                 let mut cam = Orbit::default();
                 cam.frame(m.center(), m.radius(), size);
                 let mut v = vec![];
@@ -938,7 +1159,7 @@ mod tests {
                     v.push(t.elapsed().as_secs_f32() * 1000.0);
                 }
                 v.sort_by(f32::total_cmp);
-                line += &format!(" {look:?} {:.1} (worst {:.1})", v[15], v[29]);
+                line += &format!(" {look:?}{}{}{} {:.2} (worst {:.1})", if wire { "+lines" } else { "" }, if normals { "+normals" } else { "" }, if backs { "+backs" } else { "" }, v[15], v[29]);
             }
             println!("{line}");
         }
@@ -965,7 +1186,7 @@ mod tests {
         if std::env::var("CLIO_DISTANCES").is_ok() {
             return;
         }
-        for (i, (view, zoom, look, pitch)) in [(View::Persp, 0.8, Look::Lit, 0.32), (View::Persp, 4.0, Look::Wire, 0.32), (View::Persp, 0.05, Look::Lit, 0.5), (View::Persp, 30.0, Look::Lit, 0.6), (View::Front, 0.7, Look::Lit, 0.0), (View::Side, 0.7, Look::Lit, 0.0), (View::Top, 0.7, Look::Lit, 0.0), (View::Persp, 1.0, Look::Uv, 0.0)].into_iter().enumerate() {
+        for (i, (view, zoom, look, pitch)) in [(View::Persp, 0.8, Look::Lit, 0.32), (View::Persp, 4.0, Look::Lit, 0.32), (View::Persp, 0.05, Look::Lit, 0.5), (View::Persp, 30.0, Look::Lit, 0.6), (View::Front, 0.7, Look::Lit, 0.0), (View::Side, 0.7, Look::Lit, 0.0), (View::Top, 0.7, Look::Lit, 0.0), (View::Persp, 1.0, Look::Uv, 0.0)].into_iter().enumerate() {
             let mut cam = Orbit { view, pitch, ..Default::default() };
             cam.frame(m.center(), m.radius(), size);
             cam.zoom(zoom, m.center().with_y(m.min.y));

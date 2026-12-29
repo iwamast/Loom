@@ -1,10 +1,11 @@
 //! The window of a model: a frame of our own around what the `clio-viewer` process draws. Each window has a process of
 //! its own, which ends with it. Nothing can be drawn on top of the picture, so everything else sits around it.
-use super::light::{LightEvent, LightPanel, column_head, column_width, unread};
-use super::frame::{button, icon_button, text, tip, window_button};
+use super::light::{Changed, LightPanel, unread};
+use super::frame::{button, icon_button, text, window_button};
+use super::panel::{Hint, Tab, dot, keyed, lit};
 use super::play::Playing;
-use super::quick::dimensions;
 use super::*;
+use crate::listing::fill;
 use crate::pictures::{self, Found};
 use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Paint, Stage, View};
 use windows::Win32::Foundation::HWND;
@@ -17,9 +18,8 @@ const QUIET: Duration = Duration::from_millis(500);
 /// The model before stays up this long before a message takes its place.
 const PATIENCE: Duration = Duration::from_millis(150);
 const SIZE: (f32, f32) = (1200.0, 800.0);
-const HELP_W: f32 = 272.0;
-/// Longer names have room on the buttons of windows at least this wide.
-const LONG_FROM: f32 = 1100.0;
+/// In windows narrower than this, the row above the picture says less.
+const ROOM: f32 = 800.0;
 
 /// What a window is told about a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -28,6 +28,10 @@ pub(super) struct Item {
     pub path: PathBuf,
     pub key: u64,
     pub online: bool,
+    /// Where it is, as the list shows it.
+    pub folder: String,
+    pub size: u64,
+    pub mtime: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -49,7 +53,7 @@ struct Skin {
 }
 
 pub(super) struct ModelWindow {
-    main: WeakEntity<Main>,
+    pub main: WeakEntity<Main>,
     /// Of the main window.
     home: AnyWindowHandle,
     focus: FocusHandle,
@@ -67,13 +71,22 @@ pub(super) struct ModelWindow {
     sent: Option<Stage>,
     help: bool,
     pub light: Entity<LightPanel>,
-    light_open: bool,
+    /// Whether the panel beside the picture is open, and which of its tabs.
+    pub panel: bool,
+    pub tab: Tab,
     pub playing: Playing,
+    /// For each collision: whether it has a hole, and whether it is dented.
+    pub flaws: Vec<(bool, bool)>,
+    /// Of which trouble the names are listed.
+    pub named: Option<&'static str>,
+    /// About what is pointed at. Next to the picture a help text would lie below it, so it is said beside the name.
+    pub hint: Option<SharedString>,
+    /// The same in the panel, where there is room below: which one, and whether the mouse has rested long enough.
+    pub tipped: Option<((&'static str, usize), bool)>,
     /// Only while the materials are shown.
     skins: Vec<Skin>,
     /// Files of the project with these names, and their keys.
     near: Vec<Vec<(String, u64)>>,
-    skins_open: bool,
     /// The last search for pictures.
     search: u64,
     viewer: Option<Client>,
@@ -90,7 +103,9 @@ pub(super) struct ModelWindow {
 impl Main {
     fn model_item(&self, rel: &str) -> Option<Item> {
         let (e, o) = (self.entry(rel)?, self.open.as_ref()?);
-        Some(Item { rel: e.rel.clone(), path: o.project.abs(&e.rel), key: e.key, online: e.online })
+        let at = o.project.display_path(&e.rel, false);
+        let folder = at.rfind(['/', '\\']).map_or("", |i| &at[..i.max(1)]).to_string();
+        Some(Item { rel: e.rel.clone(), path: o.project.abs(&e.rel), key: e.key, online: e.online, folder, size: e.size, mtime: e.mtime })
     }
 
     /// Shows a model in a window of its own.
@@ -121,18 +136,20 @@ impl Main {
         let paint = match self.layout.paint.as_deref() {
             Some("materials") => Paint::Materials,
             Some("slots") => Paint::Slots,
+            Some("colors") => Paint::Colors,
             _ => Paint::Clay,
         };
         let l = &self.layout;
         let look = Stage { paint, bones: l.bones, loops: l.loops, speed: l.speed, ..Default::default() };
         let start = self.open.as_ref().map(|o| (look.clone(), o.project.root.clone(), o.project.shared.viewer_light.clone().unwrap_or_default())).unwrap_or_default();
+        let panel = (l.model_panel, Tab::named(l.model_tab.as_deref()));
         let options = WindowOptions {
             window_bounds: Some(crate::place(self.layout.model, SIZE, cx)),
             window_min_size: Some(size(px(720.0), px(420.0))),
             titlebar: Some(TitlebarOptions { title: Some("Cliotheca".into()), appears_transparent: true, ..Default::default() }),
             ..Default::default()
         };
-        let opening = cx.open_window(options, move |window, cx| cx.new(|cx| ModelWindow::new(main, home, item, list, start, window, cx)));
+        let opening = cx.open_window(options, move |window, cx| cx.new(|cx| ModelWindow::new(main, home, item, list, start, panel, window, cx)));
         cx.spawn(async move |this, cx| {
             let r = opening.await;
             let new = r.as_ref().ok().copied();
@@ -216,11 +233,16 @@ impl Main {
 }
 
 impl ModelWindow {
-    fn new(main: WeakEntity<Main>, home: AnyWindowHandle, item: Item, list: Vec<String>, (look, root, saved): (Stage, PathBuf, clio_catalog::ModelLight), window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(main: WeakEntity<Main>, home: AnyWindowHandle, item: Item, list: Vec<String>, (look, root, saved): (Stage, PathBuf, clio_catalog::ModelLight), (panel, tab): (bool, Tab), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
             _ => 0,
         };
+        // GPUI asks for a picture with every refresh of the screen, and without this the window of the viewer is asked, too.
+        if hwnd != 0 {
+            let h = HWND(hwnd as *mut _);
+            unsafe { SetWindowLongPtrW(h, GWL_STYLE, GetWindowLongPtrW(h, GWL_STYLE) | WS_CLIPCHILDREN.0 as isize) };
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         cx.on_focus_lost(window, |m, w, cx| w.focus(&m.focus, cx)).detach();
@@ -234,20 +256,15 @@ impl ModelWindow {
         })
         .detach();
         let light = cx.new(|cx| LightPanel::new(main.clone(), root, saved, true, cx));
-        cx.subscribe(&light, |m, p, e, cx| {
-            match e {
-                LightEvent::Changed => {
-                    m.stage.light = p.read(cx).light();
-                    m.tell_stage();
-                }
-                LightEvent::Close => m.light_open = false,
-            }
+        cx.subscribe(&light, |m, p, _: &Changed, cx| {
+            m.stage.light = p.read(cx).light();
+            m.tell_stage();
             cx.notify();
         })
         .detach();
         let stage = Stage { light: light.read(cx).light(), ..look };
         let mut w = Self {
-            light, light_open: false, playing: Default::default(), skins: vec![], near: vec![], skins_open: false, search: 0,
+            light, panel, tab, playing: Default::default(), flaws: vec![], named: None, hint: None, tipped: None, skins: vec![], near: vec![], search: 0,
             main, home, focus, hwnd, item: item.clone(), list, load: Load::Waiting, info: None, again: false, note: None, stage, sent: None, help: false,
             viewer: None, _events: None, child: 0, placed: Default::default(), seq: 0, since: std::time::Instant::now(), asked: std::time::Instant::now(),
         };
@@ -312,13 +329,15 @@ impl ModelWindow {
         let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         window.set_window_title(&format!("{name} - Cliotheca"));
         self.since = std::time::Instant::now();
+        (self.hint, self.tipped) = (None, None);
         self.again = keep && self.load == Load::Done;
         self.note = None;
         let online = item.online;
         self.item = item;
         if !self.again {
             (self.load, self.info) = (Load::Waiting, None);
-            (self.skins, self.near) = (vec![], vec![]);
+            // What is said about collisions may come before the model itself.
+            (self.skins, self.near, self.flaws) = (vec![], vec![], vec![]);
             self.search += 1;
         }
         if online {
@@ -326,7 +345,7 @@ impl ModelWindow {
             self.visible(false);
             self.send(&Cmd::Close);
         } else if let Err(e) = self.start(cx) {
-            self.load = Load::Failed(format!("表示用プロセスを起動できません: {e:#}"));
+            self.load = Load::Failed(fill(words::NO_PROCESS, &[&format!("{e:#}")]));
         } else {
             self.send(&Cmd::Open { seq, path, keep });
             cx.spawn(async move |this, cx| {
@@ -390,27 +409,33 @@ impl ModelWindow {
             }
             ViewerEvent::Loaded { seq, info } if seq == self.seq => {
                 log(|| format!("model {} in {} ms", self.item.rel, self.since.elapsed().as_millis()));
+                // Another model begins with its first level of detail, and so does the same one without that level.
+                if !self.again || !info.lods.iter().any(|l| l.level == self.stage.lod) {
+                    self.stage.lod = 0;
+                }
                 self.info = Some(info);
+                self.tell_stage();
                 self.takes_came(self.again);
                 (self.load, self.again) = (Load::Done, false);
                 self.visible(true);
             }
+            ViewerEvent::Flaws { seq, flaws } if seq == self.seq => self.flaws = flaws,
             ViewerEvent::Failed { seq, error, busy, .. } if seq == self.seq => {
                 log(|| format!("model {} failed: {error}", self.item.rel));
                 // When the other program finishes writing, the change itself opens the file again.
-                let why = if busy { "ほかのアプリが書き込み中です".to_string() } else { error };
+                let why = if busy { words::BUSY.to_string() } else { error };
                 if std::mem::take(&mut self.again) {
-                    self.note = Some(format!("読み直せません: {why}"));
+                    self.note = Some(fill(words::NOT_RELOADED, &[&why]));
                 } else {
                     self.load = Load::Failed(why);
                     self.visible(false);
                 }
             }
-            ViewerEvent::Speed(v) => self.note = Some(format!("飛ぶ速さ {} m/秒", if v < 10.0 { format!("{v:.1}") } else { format!("{v:.0}") })),
+            ViewerEvent::Speed(v) => self.note = Some(fill(words::FLY_SPEED, &[&if v < 10.0 { format!("{v:.1}") } else { format!("{v:.0}") }])),
             ViewerEvent::Exited => {
                 log(|| "model viewer exited".into());
                 (self.viewer, self.child, self.sent, self.again) = (None, 0, None, false);
-                self.load = Load::Failed("表示用プロセスが終了しました".into());
+                self.load = Load::Failed(words::PROCESS_ENDED.into());
             }
             _ => {}
         }
@@ -423,7 +448,7 @@ impl ModelWindow {
             Some(_) if near != self.near => self.find_skins_in(near, cx),
             Some(_) => {}
             None => {
-                self.note = Some("このファイルは、元の場所に見つかりません".into());
+                self.note = Some(words::GONE.into());
                 cx.notify();
             }
         }
@@ -473,25 +498,44 @@ impl ModelWindow {
         .detach();
     }
 
+    /// What the surface looks like. Pressed once more, it is plain again.
     fn paint(&mut self, p: Paint, cx: &mut Context<Self>) {
-        let p = if self.stage.paint == p { Paint::Clay } else { p };
-        self.change(|s| s.paint = p, cx);
+        let same = self.stage.paint == p && self.stage.look == Look::Lit;
+        (self.stage.look, self.stage.paint) = (Look::Lit, if same { Paint::Clay } else { p });
+        self.painted(cx);
+    }
+
+    /// Tells everybody, and remembers it for the next window.
+    fn painted(&mut self, cx: &mut Context<Self>) {
+        self.change(|_| {}, cx);
         self.find_skins(cx);
+        let p = self.stage.paint;
         let _ = self.main.update(cx, |m, _| m.layout.paint = match p {
             Paint::Clay => None,
             Paint::Materials => Some("materials".into()),
             Paint::Slots => Some("slots".into()),
+            Paint::Colors => Some("colors".into()),
         });
     }
 
+    /// Without anything on the surface.
+    fn plain(&mut self, cx: &mut Context<Self>) {
+        (self.stage.look, self.stage.paint) = (Look::Lit, Paint::Clay);
+        self.painted(cx);
+    }
+
+    pub(super) fn colored(&self) -> bool {
+        self.info.as_ref().is_some_and(|i| i.colors)
+    }
+
     /// What is wrong with pictures, with their names.
-    fn troubles(&self) -> Vec<(&'static str, Vec<String>)> {
+    pub(super) fn lacking(&self) -> Vec<(&'static str, Vec<String>)> {
         let of = |f: &dyn Fn(&Skin) -> Option<String>| self.skins.iter().filter_map(f).collect::<Vec<_>>();
         let all = vec![
-            ("見つからないテクスチャ", of(&|s| (s.found == Found::Missing).then(|| s.name.clone()))),
-            ("読めないテクスチャ", of(&|s| s.error.as_ref().map(|e| format!("{}（{e}）", s.name)))),
-            ("オンラインのみ", of(&|s| matches!(s.found, Found::Online(_)).then(|| s.name.clone()))),
-            ("プロジェクト外", of(&|s| if let Found::Outside(p) = &s.found { Some(p.display().to_string()) } else { None })),
+            (words::MISSING, of(&|s| (s.found == Found::Missing).then(|| s.name.clone()))),
+            (words::UNREADABLE, of(&|s| s.error.as_ref().map(|e| fill(words::NAME_AND_WHY, &[&s.name, e])))),
+            (words::ONLINE, of(&|s| matches!(s.found, Found::Online(_)).then(|| s.name.clone()))),
+            (words::OUTSIDE, of(&|s| if let Found::Outside(p) = &s.found { Some(p.display().to_string()) } else { None })),
         ];
         all.into_iter().filter(|t| !t.1.is_empty()).collect()
     }
@@ -512,12 +556,16 @@ impl ModelWindow {
         self.help
     }
 
+    pub(super) fn close_help(&mut self) {
+        self.help = false;
+    }
+
     pub(super) fn list_takes(&mut self, cx: &mut Context<Self>) {
         (self.playing.listed, self.help) = (!self.playing.listed || self.help, false);
         cx.notify();
     }
 
-    fn change(&mut self, f: impl FnOnce(&mut Stage), cx: &mut Context<Self>) {
+    pub(super) fn change(&mut self, f: impl FnOnce(&mut Stage), cx: &mut Context<Self>) {
         f(&mut self.stage);
         self.tell_stage();
         cx.notify();
@@ -562,8 +610,8 @@ impl ModelWindow {
             "escape" => window.remove_window(),
             "f1" => self.toggle_help(cx),
             "f" => self.send(&Cmd::Fit),
-            "1" => self.change(|s| s.look = Look::Lit, cx),
-            "2" => self.change(|s| s.look = Look::Wire, cx),
+            "1" => self.plain(cx),
+            "2" => self.change(|s| s.wire = !s.wire, cx),
             "3" => self.change(|s| s.look = Look::Uv, cx),
             "4" => self.change(|s| s.view = View::Persp, cx),
             "5" => self.change(|s| s.view = View::Top, cx),
@@ -586,149 +634,79 @@ impl ModelWindow {
         let name = self.item.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         div().flex_none().h(s(32.0)).flex().items_center().bg(t.sheer(t.title, 0.18)).border_b_1().border_color(rgb(t.edge)).window_control_area(WindowControlArea::Drag)
             .child(div().flex_none().pl(s(12.0)).pr(s(8.0)).child(icon("logo", 16.0, t.logo)))
-            .child(text(name).flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)))
+            .child(text(name).min_w(s(80.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)))
+            .child(div().flex_1().min_w_0().flex().gap(s(12.0)).pl(s(14.0)).pr(s(8.0)).overflow_hidden().text_size(s(t.size_small)).children(self.said().into_iter().map(|(n, warn)| if warn { text(n).min_w_0().text_color(rgb(t.warn)) } else { text(n).min_w_0().quiet(t.faint) })))
             .child(window_button("minimize", WindowControlArea::Min, t.hover))
             .child(window_button(if window.is_maximized() { "restore" } else { "maximize" }, WindowControlArea::Max, t.hover))
             .child(window_button("close", WindowControlArea::Close, t.close))
     }
 
+    /// For now, beside the name: what is pointed at, or what happens; and whether it is a warning.
+    fn said(&self) -> Vec<(String, bool)> {
+        if let Some(h) = &self.hint {
+            return vec![(h.to_string(), false)];
+        }
+        let here: Vec<bool> = self.skins.iter().filter(|s| matches!(s.found, Found::Here(_) | Found::Outside(_))).map(|s| s.done).collect();
+        let reading = here.contains(&false).then(|| (fill(words::TEXTURES_LOADING, &[&here.iter().filter(|d| **d).count(), &here.len()]), false));
+        let flat = self.stage.look == Look::Uv && self.info.as_ref().is_some_and(|i| i.uv_sets == 0);
+        let note = if self.again { Some((words::RELOADING.into(), false)) } else if flat { Some((words::NO_UV.into(), true)) } else { self.note.clone().map(|n| (n, true)) };
+        note.into_iter().chain(reading).collect()
+    }
+
     fn tools(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let (t, st) = (th(), &self.stage);
-        let on = |b: Stateful<Div>, active: bool| b.when(active, |b| b.bg(rgb(t.selected)).border_color(rgb(t.accent)));
-        // These say nothing about UVs laid out flat.
-        let solid = st.look != Look::Uv;
-        let row = || div().flex_none().flex().items_center().gap(s(4.0));
-        let mut looks = row();
-        for (n, (look, label)) in [(Look::Lit, "Lit"), (Look::Wire, "Wire"), (Look::Uv, "UV")].into_iter().enumerate() {
-            looks = looks.child(on(button(("look", n), label), st.look == look).on_click(cx.listener(move |m, _, _, cx| m.change(|s| s.look = look, cx))));
-        }
-        let long = f32::from(window.viewport_size().width) / t.scale >= LONG_FROM;
-        let paints = row()
-            .child(on(button("materials", "マテリアル").debug_selector(|| "materials".into()), st.paint == Paint::Materials).on_click(cx.listener(|m, _, _, cx| m.paint(Paint::Materials, cx))))
-            .child(on(button("slots", if long { "マテリアルごとに色分け" } else { "色分け" }).debug_selector(|| "slots".into()), st.paint == Paint::Slots).on_click(cx.listener(|m, _, _, cx| m.paint(Paint::Slots, cx))));
-        let mut views = row();
-        for (n, (view, label)) in [(View::Persp, "パース"), (View::Top, "上"), (View::Front, "前"), (View::Side, "横")].into_iter().enumerate() {
-            views = views.child(on(button(("view", n), label), st.view == view).on_click(cx.listener(move |m, _, _, cx| m.change(|s| s.view = view, cx))));
-        }
-        let shown = row()
-            .child(on(button("grid", "グリッド"), st.grid).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.grid = !s.grid, cx))))
-            .child(on(button("numbers", "数値"), st.numbers && st.grid).when(!st.grid, |b| b.opacity(0.4)).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.numbers = !s.numbers, cx))))
-            .child(on(button("person", "人型"), st.person).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.person = !s.person, cx))))
-            .child(match self.info.as_ref().map(|i| (i.bones, i.triangles)) {
+        let slim = f32::from(window.viewport_size().width) / t.scale < ROOM;
+        let pad = move |b: Stateful<Div>| b.max_w_full().when(slim, |b| b.px(s(5.0)));
+        let row = || div().flex_none().max_w_full().flex().flex_wrap().items_center().gap(s(4.0));
+        let info = self.info.as_ref();
+        let solid = st.look == Look::Lit;
+        // Without colours a model is plain, and the next one that has some shows them again.
+        let bare = info.is_some() && !self.colored();
+        let now = |p: Paint| solid && if p == Paint::Clay { st.paint == p || st.paint == Paint::Colors && bare } else { st.paint == p };
+        let looks = row()
+            .child(pad(lit(button("lit", words::LIT), now(Paint::Clay))).debug_selector(|| "lit".into()).hint(keyed(words::LIT, "1"), cx).on_click(cx.listener(|m, _, _, cx| m.plain(cx))))
+            .child(pad(lit(button("materials", words::TEXTURES), now(Paint::Materials))).debug_selector(|| "materials".into()).on_click(cx.listener(|m, _, _, cx| m.paint(Paint::Materials, cx))))
+            .child(pad(lit(button("slots", words::SLOTS), now(Paint::Slots))).debug_selector(|| "slots".into()).on_click(cx.listener(|m, _, _, cx| m.paint(Paint::Slots, cx))))
+            .child({
+                let b = pad(lit(button("colors", if slim { words::COLORS_SHORT } else { words::COLORS }), now(Paint::Colors) && !bare)).debug_selector(|| "colors".into());
+                if bare { b.opacity(0.4).hint(words::NO_COLORS, cx) } else { b.on_click(cx.listener(|m, _, _, cx| m.paint(Paint::Colors, cx))) }
+            })
+            .child(pad(lit(button("uv", words::UV), !solid)).debug_selector(|| "uv".into()).hint(keyed(words::UV, "3"), cx).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.look = Look::Uv, cx))));
+        let over = row().when(!solid, |d| d.opacity(0.4))
+            .child(pad(lit(button("wire", words::WIRE), st.wire)).debug_selector(|| "wire".into()).hint(keyed(words::WIRE, "2"), cx).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.wire = !s.wire, cx))))
+            .child(pad(match info.map(|i| (i.bones, i.triangles)) {
                 // Without a mesh there is nothing else to see.
-                Some((1.., 0)) => on(button("bones", "骨"), true).tooltip(tip("骨だけのファイルです")),
-                Some((1.., _)) => on(button("bones", "骨"), st.bones).on_click(cx.listener(|m, _, _, cx| m.keep(|s| s.bones = !s.bones, cx))),
-                i => button("bones", "骨").opacity(0.4).when(i.is_some(), |b| b.tooltip(tip("骨がありません"))),
-            }.debug_selector(|| "bones".into()));
+                Some((1.., 0)) => lit(button("bones", words::BONES), true).hint(words::ONLY_BONES, cx),
+                Some((1.., _)) => lit(button("bones", words::BONES), st.bones).on_click(cx.listener(|m, _, _, cx| m.keep(|s| s.bones = !s.bones, cx))),
+                i => button("bones", words::BONES).opacity(0.4).when(i.is_some(), |b| b.hint(words::NO_BONES, cx)),
+            }).debug_selector(|| "bones".into()));
         let at = self.list.iter().position(|r| *r == self.item.rel);
-        let place = at.filter(|_| self.list.len() > 1).map(|i| format!("{} / {}", i + 1, self.list.len()));
-        let arrow = |id, name, by: isize, cx: &mut Context<Self>| {
+        let place = at.filter(|_| self.list.len() > 1 && !slim).map(|i| fill(words::PLACE, &[&(i + 1), &self.list.len()]));
+        let arrow = |id, name, word, key, by: isize, cx: &mut Context<Self>| {
             let more = at.and_then(|i| i.checked_add_signed(by)).is_some_and(|i| i < self.list.len());
-            icon_button(id, name, "", false).when(!more, |b| b.opacity(0.35)).on_click(cx.listener(move |m, _, w, cx| m.step(by, w, cx)))
+            icon_button(id, name, "", false).hint(keyed(word, key), cx).when(!more, |b| b.opacity(0.35)).on_click(cx.listener(move |m, _, w, cx| m.step(by, w, cx)))
         };
+        let warn = !self.beside() && !self.troubles().is_empty();
         // A second row where one is too narrow for it all.
-        div().flex_none().min_h(s(36.0)).flex().flex_wrap().items_center().gap_x(s(14.0)).gap_y(s(4.0)).px(s(8.0)).py(s(4.0)).bg(t.sheer(t.side, 0.0)).border_b_1().border_color(rgb(t.edge))
+        div().flex_none().min_h(s(36.0)).flex().flex_wrap().items_center().gap_x(s(if slim { 10.0 } else { 14.0 })).gap_y(s(4.0)).px(s(8.0)).py(s(4.0)).bg(t.sheer(t.side, 0.0)).border_b_1().border_color(rgb(t.edge))
             .child(looks)
-            .child(paints.when(!solid, |d| d.opacity(0.4)))
-            .child(views.when(!solid, |d| d.opacity(0.4)))
-            .child(shown.when(!solid, |d| d.opacity(0.4)))
-            .child(button("focus", "フォーカス（F）").on_click(cx.listener(|m, _, _, _| m.send(&Cmd::Fit))))
+            .child(over)
             .child(row().ml_auto()
-            .children(place.map(|p| div().flex_none().pr(s(4.0)).text_size(s(t.size_small)).quiet(t.dim).child(p)))
-            .child(arrow("before", "back", -1, cx))
-            .child(arrow("after", "forward", 1, cx))
-            .child(on(button("light", "環境光").debug_selector(|| "light".into()), self.light_open && !self.help).on_click(cx.listener(|m, _, _, cx| {
-                (m.light_open, m.help) = (!m.light_open || m.help, false);
-                cx.notify();
-            })))
-            .child(on(button("help", "？"), self.help).on_click(cx.listener(|m, _, _, cx| m.toggle_help(cx)))))
-    }
-
-    fn facts(&self, cx: &mut Context<Self>) -> Div {
-        let t = th();
-        let mut v: Vec<(&str, String)> = vec![];
-        if let Some(i) = &self.info {
-            let size = i.size.map_or(String::new(), |s| dimensions(s, true));
-            v = vec![
-                ("寸法", if i.meters { size } else { format!("{size}（単位不明: 1 = 1 m として表示）") }),
-                ("ポリゴン（三角形）", listing::thousands(i.triangles)), ("頂点", listing::thousands(i.vertices)),
-                ("マテリアル", i.materials.to_string()), ("UV セット", i.uv_sets.to_string()), ("パーツ", i.parts.to_string()),
-            ];
-        }
-        if let Some(i) = self.info.as_ref().filter(|i| i.bones > 0) {
-            if i.triangles == 0 {
-                v.truncate(1);
-            }
-            v.push(("骨", i.bones.to_string()));
-        }
-        let note = if self.again { Some("読み直しています…".to_string()) } else if self.stage.look == Look::Uv && self.info.as_ref().is_some_and(|i| i.uv_sets == 0) { Some("このモデルには UV がありません".into()) } else { self.note.clone() };
-        let here: Vec<bool> = self.skins.iter().filter(|s| matches!(s.found, Found::Here(_) | Found::Outside(_))).map(|s| s.done).collect();
-        let reading = here.contains(&false).then(|| format!("テクスチャを読み込み中 {} / {}", here.iter().filter(|d| **d).count(), here.len()));
-        let part = |(k, v): (&'static str, String)| div().flex_none().flex().gap(s(6.0)).child(div().quiet(t.faint).child(k)).child(div().text_color(rgb(t.item)).child(v));
-        // A second row where one is too narrow for it all.
-        div().flex_none().min_h(s(26.0)).flex().flex_wrap().items_center().gap_x(s(16.0)).gap_y(s(1.0)).px(s(12.0)).py(s(4.0)).bg(t.sheer(t.window, 0.0)).border_t_1().border_color(rgb(t.edge)).text_size(s(t.size_small))
-            .children(v.into_iter().map(part))
-            .children(self.troubles().into_iter().enumerate().map(|(n, (what, v))| {
-                div().id(("trouble", n)).flex_none().cursor_pointer().text_color(rgb(t.warn)).hover(|d| d.text_color(rgb(t.item))).child(format!("{what} {}", v.len())).on_click(cx.listener(|m, _, _, cx| {
-                    (m.skins_open, m.help) = (!m.skins_open || m.help, false);
-                    cx.notify();
-                }))
-            }))
-            .children(reading.map(|n| div().flex_none().quiet(t.faint).child(n)))
-            .children(note.map(|n| div().flex_none().text_color(rgb(t.warn)).child(n)))
-    }
-
-    fn help_panel(&self) -> Div {
-        let t = th();
-        let part = |title: &'static str, rows: &[(&'static str, &'static str)]| {
-            div().flex().flex_col().gap(s(4.0))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.heading)).child(title))
-                .children(rows.iter().map(|(k, v)| div().flex().gap(s(8.0)).child(div().w(s(108.0)).flex_none().text_color(rgb(t.item)).child(*k)).child(div().flex_1().min_w_0().quiet(t.dim).child(*v))))
-        };
-        div().w(s(HELP_W)).flex_none().h_full().border_l_1().border_color(rgb(t.edge)).bg(t.sheer(t.side, 0.0)).child(
-            div().id("model-help").size_full().overflow_y_scroll().flex().flex_col().gap(s(12.0)).p(s(12.0)).text_size(s(t.size_small))
-                .child(part("視点", &[("左ドラッグ", "回転"), ("Alt＋左ドラッグ", "パン"), ("中ドラッグ", "パン"), ("ホイール", "カーソルの方へズーム"), ("Alt＋右ドラッグ", "ズーム"), ("Shift＋右ドラッグ", "環境光を回す"), ("F", "モデルにフォーカス")]))
-                .child(part("飛んで見る", &[("右ドラッグ", "見回す"), ("右を押しながら\nW A S D", "前・左・後ろ・右へ"), ("Q E", "下・上へ"), ("ホイール", "速さを変える")]))
-                .child(part("表示", &[("1  2  3", "Lit・Wire・UV"), ("4  5  6  7", "パース・上・前・横"), ("G", "グリッド"), ("N", "グリッドの数値"), ("H", "人型（180 cm）")]))
-                .child(part("アニメーション", &[("Space", "再生・停止"), (",  .", "1フレーム戻す・進める")]))
-                .child(part("ファイル", &[("← →", "前後のモデル"), ("Esc", "閉じる")]))
-                .child(div().quiet(t.faint).child("上・前・横では回転できないので、左と右のドラッグもパンになります。数値の単位は m です。")),
-        )
-    }
-
-    /// Beside the picture: one thing below the other.
-    fn column(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        if self.help {
-            return Some(self.help_panel());
-        }
-        let t = th();
-        let troubles = self.troubles();
-        let list = self.take_list(cx);
-        let takes = list.is_some();
-        let list = list.map(|l| l.when(self.light_open, |d| d.border_t_1().border_color(rgb(t.edge))));
-        let names = (self.skins_open && !troubles.is_empty()).then(|| {
-            div().flex_none().p(s(10.0)).flex().flex_col().gap(s(8.0)).text_size(s(t.size_small)).when(self.light_open || takes, |d| d.border_t_1().border_color(rgb(t.edge)))
-                .child(column_head("テクスチャ", "names-close", cx.listener(|m, _, _, cx| {
-                    m.skins_open = false;
-                    cx.notify();
-                })))
-                .children(troubles.into_iter().map(|(what, v)| div().flex().flex_col().gap(s(2.0)).child(div().text_color(rgb(t.warn)).child(format!("{what} {}", v.len()))).children(v.into_iter().map(|n| div().text_color(rgb(t.item)).child(n)))))
-        });
-        if !self.light_open && !takes && names.is_none() {
-            return None;
-        }
-        Some(div().w(s(column_width(window))).flex_none().h_full().border_l_1().border_color(rgb(t.edge)).bg(t.sheer(t.side, 0.0)).child(
-            div().id("model-column").size_full().overflow_y_scroll().flex().flex_col().children(self.light_open.then(|| self.light.clone())).children(list).children(names),
-        ))
+                .children(place.map(|p| div().flex_none().pr(s(4.0)).text_size(s(t.size_small)).quiet(t.dim).child(p)))
+                .child(arrow("before", "back", words::BEFORE, "←", -1, cx))
+                .child(arrow("after", "forward", words::AFTER, "→", 1, cx))
+                .child(lit(button("help", words::HELP), self.help).hint(keyed(words::HELP_TIP, "F1"), cx).on_click(cx.listener(|m, _, _, cx| m.toggle_help(cx))))
+                .child(icon_button("panel", "panel", "", self.beside()).hint(words::PANEL, cx).debug_selector(|| "panel".into()).relative().children(warn.then(|| dot().absolute().top(s(1.0)).right(s(1.0))))
+                    .on_click(cx.listener(|m, _, _, cx| m.arrange(!m.beside(), cx)))))
     }
 
     fn message(&self, cx: &mut Context<Self>) -> Option<Div> {
         let t = th();
         let (main, why, act) = match &self.load {
             Load::Done => return None,
-            Load::Waiting => ("読み込み中…", None, None),
-            Load::Failed(w) => ("このモデルを表示できません", Some(w.clone()), Some(button("again", "もう一度開く").on_click(cx.listener(|m, _, w, cx| m.show(m.item.clone(), false, w, cx))))),
-            Load::Online => ("オンラインのみのファイルかもしれません。表示するとダウンロードします", None, Some(button("fetch", "ダウンロードして表示").on_click(cx.listener(|m, _, w, cx| m.fetch(w, cx))))),
+            Load::Waiting => (words::LOADING, None, None),
+            Load::Failed(w) => (words::CANNOT_SHOW, Some(w.clone()), Some(button("again", words::AGAIN).on_click(cx.listener(|m, _, w, cx| m.show(m.item.clone(), false, w, cx))))),
+            Load::Online => (words::ONLINE_FILE, None, Some(button("fetch", words::FETCH).on_click(cx.listener(|m, _, w, cx| m.fetch(w, cx))))),
         };
         Some(div().absolute().size_full().flex().flex_col().items_center().justify_center().gap(s(8.0)).px(s(24.0)).text_center()
             .child(div().text_color(rgb(t.text)).child(main))
@@ -770,7 +748,6 @@ impl Render for ModelWindow {
             .child(self.tools(window, cx))
             .child(div().flex_1().min_h_0().flex().child(view).children(self.column(window, cx)))
             .children(self.play_bar(window, cx))
-            .child(self.facts(cx))
     }
 }
 
@@ -799,7 +776,7 @@ impl ModelWindow {
 
     /// What is said about pictures.
     pub fn lacks(&self) -> Vec<(&'static str, Vec<String>)> {
-        self.troubles()
+        self.lacking()
     }
 
     pub fn failed(&mut self, error: &str) {
