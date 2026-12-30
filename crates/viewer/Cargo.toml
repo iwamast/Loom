@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# A person made of simple shapes, for copies that are given to others: who may pass on `person.bin` is not known.
+plain-person = []
+
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
