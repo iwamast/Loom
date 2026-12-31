@@ -1595,7 +1595,7 @@ fn sections_of_the_side_bar(cx: &mut TestAppContext) {
 #[gpui::test]
 fn own_filters_and_what_folders_offer(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["A/B/rock.png", "A/rock.fbx", "tree.png", "rock.png"]);
-    u.main.update_in(u.cx, |m, w, cx| m.open_form(0, w, cx));
+    u.main.update_in(u.cx, |m, w, cx| m.open_form(0, false, w, cx));
     u.settle();
     // Nothing is saved without a name.
     u.keys("enter");
@@ -1631,9 +1631,9 @@ fn own_filters_and_what_folders_offer(cx: &mut TestAppContext) {
     u.main.update(u.cx, |m, cx| m.set_offers("A/B", None, cx));
     assert_eq!(sees(&mut u, "A/B"), (false, true));
     // Copied, and deleted with a way back.
-    u.main.update(u.cx, |m, cx| m.copy_filter(id, cx));
+    u.main.update(u.cx, |m, cx| m.copy_filter(id, false, cx));
     assert!(u.main.read_with(u.cx, |m, _| m.mine.list.iter().any(|f| f.name == "岩の絵 のコピー")));
-    u.main.update(u.cx, |m, cx| m.delete_filter(id, cx));
+    u.main.update(u.cx, |m, cx| m.delete_filter(id, false, cx));
     assert!(u.main.read_with(u.cx, |m, _| !m.mine.list.iter().any(|f| f.id == id)));
     u.main.update(u.cx, |m, cx| m.undo(false, cx));
     assert!(u.main.read_with(u.cx, |m, _| m.mine.list.iter().any(|f| f.id == id)));

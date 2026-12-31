@@ -155,6 +155,7 @@ impl Main {
     /// After the current pane got another folder.
     pub(super) fn arrived(&mut self, cx: &mut Context<Self>) {
         self.leave_setup();
+        self.note_opened(&self.tabs.cur().p.folder.clone());
         self.recall();
         self.reveal();
         self.list_pane(self.tabs.tab().at);
@@ -223,6 +224,7 @@ impl Main {
 
     /// A folder in a tab of its own, beside the current one.
     pub(super) fn open_tab(&mut self, folder: String, cx: &mut Context<Self>) {
+        self.note_opened(&folder);
         self.change_tabs(|m| {
             m.tabs.add();
             m.tabs.cur_mut().go(folder);

@@ -606,7 +606,7 @@ impl Main {
             m.tabs.cur_mut().selected.clear();
             m.open_context(On::Blank, vec![], e.position, w, cx);
         }));
-        pane.child(self.toolbar(i, w, cx)).children(self.place_bar(i, cx)).children(self.tabs.pane(i).filters_open.then(|| self.filter_bar(i, cx))).child(files.children(self.form_panel(i, w - 2.0, window, cx))).child(self.bottom_bar(i, w, cx))
+        pane.child(self.toolbar(i, w, cx)).children(self.place_bar(i, cx)).children(self.tabs.pane(i).filters_open.then(|| self.filter_bar(i, cx))).child(files.children(self.form_panel(self.tabs.pane(i).id, w - 2.0, window, cx))).child(self.bottom_bar(i, w, cx))
     }
 
     fn toolbar(&self, p: usize, width: f32, cx: &mut Context<Self>) -> Div {

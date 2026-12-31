@@ -162,6 +162,8 @@ impl Main {
         self.folders = load(project, &mut notes);
         self.external = load(project, &mut notes);
         self.spaces = load(project, &mut notes);
+        self.opened = load(project, &mut notes);
+        self.visits.clear();
         (self.tabs_before, self.tab_gone) = (None, None);
         let mut all = self.error.take().into_iter().chain(notes).collect::<Vec<_>>();
         self.error = (!all.is_empty()).then(|| if all.len() == 1 { all.remove(0) } else { all.join("　") });
@@ -212,13 +214,7 @@ impl Main {
             _ => {
                 let Some(c) = id.parse().ok().and_then(|i| self.colls.get(i)) else { return vec![] };
                 let Some(r) = &c.rule else { return c.items.iter().filter_map(|p| self.entries.get(&p.path)).collect() };
-                // One made by a newer version, or by hand, shows nothing rather than everything.
-                let Ok(f) = serde_json::from_value::<Filter>(r.filter.clone()) else { return vec![] };
-                let dir = r.dir.as_ref().map_or("", |d| d.path.as_str());
-                let mut v = filter::searched(&self.entries, dir, if r.dir.is_none() || r.deep { Scope::Below } else { Scope::Folder });
-                filter::narrow(&mut v, &self.marks, &f, if dir.is_empty() { 0 } else { dir.len() + 1 });
-                v.retain(|e| e.kind != Kind::Dir);
-                v
+                self.rule_files(r)
             }
         }
     }
@@ -352,11 +348,14 @@ impl Main {
     /// The current search, or without one the filters, as a collection that fills itself.
     pub(super) fn save_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let v = self.tabs.cur();
+        if v.narrowed() && self.is_rule(&v.p.folder) && v.asks().1 != Scope::Project {
+            return self.add_to_rule(cx);
+        }
         let (dir, (f, scope)) = (&v.p.folder, v.asks());
         let why = if !f.active() {
             Some("先に、検索かフィルタで絞り込んでください")
         } else if scope != Scope::Project && (coll_of(dir).is_some() || outside(dir)) {
-            Some("条件のコレクションにできるのは、プロジェクトのフォルダでの絞り込みだけです")
+            Some("オートコレクションにできるのは、プロジェクトのフォルダでの絞り込みだけです")
         } else {
             None
         };
@@ -367,8 +366,8 @@ impl Main {
         let dir = (scope != Scope::Project && !(dir.is_empty() && scope == Scope::Below)).then(|| self.entries.get(dir).map_or_else(|| Place::at(dir), Place::of));
         let mut names: Vec<String> = f.my.iter().map(|f| f.name.clone()).chain(f.tags.iter().cloned()).collect();
         names.extend(Some(f.text.trim().to_string()).filter(|t| !t.is_empty()));
-        let name = if names.is_empty() { "条件のコレクション".into() } else { names.join("・") };
-        let rule = Rule { dir, deep: scope == Scope::Below, filter: serde_json::to_value(f).unwrap() };
+        let name = if names.is_empty() { "オートコレクション".into() } else { names.join("・") };
+        let rule = Rule { dir, deep: scope == Scope::Below, from: None, days: 0, filter: serde_json::to_value(f).unwrap() };
         let r = self.colls.edit(|c| Some(c.create(&name, Some(rule))));
         self.name_coll(r, window, cx);
     }

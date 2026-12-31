@@ -26,6 +26,7 @@ pub(super) enum Dialog {
     Variable { input: Entity<input::TextInput>, rels: Vec<String>, error: Option<String> },
     /// The user's data goes to another place; `used`: some is there already.
     Home { to: PathBuf, used: bool, error: Option<String> },
+    Rule(super::rules::RuleForm),
     /// A name for saved tabs.
     Name { input: Entity<input::TextInput>, what: super::spaces::Naming },
     Moved { text: String, new: PathBuf, old: PathBuf, aside: Option<String> },
@@ -95,9 +96,10 @@ impl Main {
             ("enter", Some(Dialog::Many { .. })) if !e.is_held => self.open_many(window, cx),
             ("enter", Some(Dialog::Merge { from, to, .. })) => self.merge_now(from.clone(), to.clone(), window, cx),
             ("enter", Some(Dialog::DropShelf { id })) => self.drop_shelf_now(*id, window, cx),
-            ("enter" | "escape", Some(Dialog::Variable { input, .. } | Dialog::Name { input, .. })) if input.read(cx).composing() => {}
+            ("enter" | "escape", Some(Dialog::Variable { input, .. } | Dialog::Name { input, .. } | Dialog::Rule(super::rules::RuleForm { name: input, .. }))) if input.read(cx).composing() => {}
             ("enter", Some(Dialog::Variable { .. })) => self.save_variable(window, cx),
             ("enter", Some(Dialog::Name { .. })) => self.named(window, cx),
+            ("enter", Some(Dialog::Rule(_))) => self.save_rule_form(window, cx),
             // It cannot be stopped halfway.
             ("escape", Some(Dialog::Home { .. })) if self.moving => {}
             ("escape", _) | ("enter", Some(Dialog::Failed { .. } | Dialog::Moved { .. })) => self.close_dialog(window, cx),
@@ -177,6 +179,7 @@ impl Main {
             Dialog::Variable { input, error, .. } => ("変数つきパスの変数名", 560.0, self.variable_body(input, error.as_deref(), window, cx)),
             Dialog::Home { to, used, error } => ("個人データの保存先を変える", 600.0, self.home_body(to, *used, error.as_deref(), cx)),
             Dialog::Moved { text, new, old, aside } => ("個人データの保存先", 600.0, self.moved_body(text, new, old, aside.as_deref(), cx)),
+            Dialog::Rule(f) => (f.title(), 620.0, self.rule_body(f, window, cx)),
             Dialog::Name { input, what } => (what.title(), 420.0, self.name_body(input, window, cx)),
             Dialog::Quit => ("処理中です", 460.0, self.quit_body(cx)),
             Dialog::Merge { from, to, files } => ("タグの統合", 460.0, self.merge_body(from, to, *files, cx)),

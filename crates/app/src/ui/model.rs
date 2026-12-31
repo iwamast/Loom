@@ -113,6 +113,7 @@ impl Main {
     /// Shows a model in a window of its own.
     pub(super) fn open_model(&mut self, rel: &str, cx: &mut Context<Self>) {
         let Some(item) = self.model_item(rel) else { return };
+        self.note_opened(rel);
         self.close_quick(cx);
         let mut list: Vec<String> = self.tabs.cur().items.iter().filter(|r| self.entry(r).is_some_and(|e| e.kind == Kind::Mesh)).cloned().collect();
         if !list.contains(&item.rel) {

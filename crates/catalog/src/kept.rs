@@ -423,6 +423,48 @@ impl Shelves {
 
 // ---- collections ----
 
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// What the user has opened, the last one first.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Opened {
+    pub files: Vec<Visit>,
+    pub dirs: Vec<Visit>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Visit {
+    pub place: Place,
+    /// In steps of 100 ns since 1970.
+    pub at: i64,
+}
+
+impl Kept for Opened {
+    const FILE: &'static str = "opened";
+    const WHAT: &'static str = "開いたものの記録";
+    fn places(&mut self, f: &mut dyn FnMut(&mut Place)) {
+        self.files.iter_mut().chain(&mut self.dirs).for_each(|v| f(&mut v.place));
+    }
+    fn tidy(&mut self) {
+        once(&mut self.files, |v| &v.place);
+        once(&mut self.dirs, |v| &v.place);
+    }
+}
+
+impl Opened {
+    const MOST: usize = 300;
+
+    pub fn push(&mut self, place: Place, dir: bool, at: i64) {
+        let v = if dir { &mut self.dirs } else { &mut self.files };
+        v.retain(|o| o.place.path != place.path);
+        v.insert(0, Visit { place, at });
+        v.truncate(Self::MOST);
+    }
+}
+
 /// What an automatic collection holds: whatever passes the filters now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
@@ -432,6 +474,12 @@ pub struct Rule {
     /// Look into sub-folders too.
     #[serde(default)]
     pub deep: bool,
+    /// Not all files, but those that were opened, added or changed lately, as the app calls it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// How long ago at most; 0 for no limit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub days: u32,
     /// Filters as the app writes them.
     pub filter: serde_json::Value,
 }
@@ -484,6 +532,11 @@ impl Collections {
         let name = named(name)?;
         let c = self.list.iter_mut().find(|c| c.id == id)?;
         (std::mem::replace(&mut c.name, name.clone()) != name).then_some(())
+    }
+
+    pub fn set_rule(&mut self, id: u64, r: Rule) -> Option<()> {
+        let old = self.list.iter_mut().find(|c| c.id == id)?.rule.as_mut()?;
+        (std::mem::replace(old, r.clone()) != r).then_some(())
     }
 
     fn manual(&mut self, id: u64) -> Option<&mut Collection> {
@@ -867,6 +920,9 @@ pub enum Look {
     Time,
     Res,
     Tris,
+    /// Only of materials of Unreal: the path there, and the name of the texture that is shown.
+    Place,
+    Texture,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -901,6 +957,16 @@ pub struct MyFilters {
 impl Kept for MyFilters {
     const FILE: &'static str = "filters";
     const WHAT: &'static str = "マイフィルタ";
+}
+
+/// The same for materials of Unreal.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct UeFilters(pub MyFilters);
+
+impl Kept for UeFilters {
+    const FILE: &'static str = "ue_filters";
+    const WHAT: &'static str = "マテリアルのマイフィルタ";
 }
 
 impl MyFilters {
@@ -1085,7 +1151,7 @@ mod tests {
         c.add(a, &[Place::at("new")]);
         c.put_back(a, &out).unwrap();
         assert_eq!(c.list[0].items.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), ["0", "1", "2", "3", "4", "5", "new"]);
-        let auto = c.create("自動", Some(Rule { dir: None, deep: false, filter: serde_json::json!({"text": "x"}) }));
+        let auto = c.create("自動", Some(Rule { dir: None, deep: false, from: None, days: 0, filter: serde_json::json!({"text": "x"}) }));
         assert!(c.add(auto, &v).is_none() && c.remove(auto, |_| true).is_none());
         assert_eq!(c.delete(b).unwrap().0, 1);
         assert!(c.rename(a, "  ").is_none() && c.rename(a, "森").is_some());

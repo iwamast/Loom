@@ -26,6 +26,7 @@ mod model;
 mod quick;
 mod setup;
 mod shelf;
+mod rules;
 mod sidebar;
 mod slides;
 mod spaces;
@@ -111,6 +112,9 @@ pub struct Main {
     folders: Store<Folders>,
     external: Store<External>,
     spaces: Store<clio_catalog::Spaces>,
+    opened: Store<clio_catalog::Opened>,
+    /// What was opened since that was written.
+    visits: Vec<(String, i64)>,
     /// The tabs before a workspace took their place, and the one in front.
     tabs_before: Option<(Vec<clio_catalog::TabPref>, usize)>,
     /// The tab that was closed a moment ago.
@@ -284,7 +288,13 @@ impl Main {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                if this.update(cx, |m, _| m.save_prefs()).is_err() {
+                let r = this.update(cx, |m, cx| {
+                    m.save_prefs();
+                    if m.keep_opened() && m.colls.list.iter().any(|c| c.rule.as_ref().is_some_and(|r| r.from.is_some())) {
+                        m.colls_changed(cx);
+                    }
+                });
+                if r.is_err() {
                     break;
                 }
             }
@@ -296,6 +306,7 @@ impl Main {
         window.on_window_should_close(cx, move |w, cx| {
             me.update(cx, |m, cx| {
                 m.save_prefs();
+                m.keep_opened();
                 m.may_close(w, cx)
             })
             .unwrap_or(true)
@@ -347,7 +358,7 @@ impl Main {
         let ue = materials::Materials::new(cx);
         let boot = set_error.or(menu_error).or(mine_error).filter(|_| homeless.is_none());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), spaces: Store::default(), tabs_before: None, tab_gone: None, mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), spaces: Store::default(), opened: Store::default(), visits: vec![], tabs_before: None, tab_gone: None, mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
@@ -428,6 +439,7 @@ impl Main {
 
     fn switch_to(&mut self, mut project: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
+        self.keep_opened();
         self.close_quick(cx);
         self.close_models(cx);
         self.set_light = Default::default();
@@ -592,7 +604,8 @@ impl Main {
         let (f, scope) = v.asks();
         let (mut seen, skip) = self.seen_by(&v.p.folder, if f.active() { scope } else { Scope::Folder });
         filter::narrow(&mut seen, &self.marks, f, skip);
-        let items = filter::order(seen, v.p.sort, v.p.descending);
+        let own = self.by_opening(&v.p.folder) && v.p.sort == clio_catalog::SortKey::Name && !v.p.descending;
+        let items = if own { seen.into_iter().map(|e| e.rel.clone()).collect() } else { filter::order(seen, v.p.sort, v.p.descending) };
         let gone = v.anchor.as_ref().is_some_and(|a| self.entry(a).is_none());
         let v = &mut self.tabs.tab_mut().panes[i];
         v.items = items;

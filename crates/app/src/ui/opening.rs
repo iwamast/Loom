@@ -40,7 +40,10 @@ impl Main {
         if let Some(r) = anchor.filter(|a| look.contains(a)).or(look.first().cloned()) {
             match self.entry(&r).map(|e| way(e.kind)) {
                 Some(Way::Model) => self.open_model(&r, cx),
-                _ => self.look_at(&r, false, cx),
+                _ => {
+                    self.note_opened(&r);
+                    self.look_at(&r, false, cx)
+                }
             }
         }
     }
@@ -50,6 +53,7 @@ impl Main {
         let path = o.project.abs(rel);
         let name = path.file_name().map_or(rel.to_string(), |n| n.to_string_lossy().into_owned());
         log(|| format!("opening {rel} {how:?}"));
+        self.note_opened(rel);
         self.note = (how != How::Ask).then(|| format!("開いています: {name}"));
         cx.notify();
         // Tests must not start what is installed here.

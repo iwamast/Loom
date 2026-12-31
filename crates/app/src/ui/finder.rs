@@ -439,7 +439,7 @@ impl Main {
         let bar = || div().flex_none().w(px(1.0)).h(s(16.0)).bg(rgb(t.raised_edge));
         let gap = (!mine.is_empty() && !kinds.is_empty()).then(bar);
         let make = div().id("make").flex_none().h(s(24.0)).px(s(8.0)).flex().items_center().rounded(s(3.0)).border_1().border_dashed().border_color(rgb(t.popup_edge)).quiet(t.dim).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.raised)).text_color(rgb(t.dim_on)))
-            .tooltip(tip("条件を組み合わせて、自分のフィルタを作る")).child("＋ 作成").on_click(cx.listener(|m, _, w, cx| m.open_form(0, w, cx)));
+            .tooltip(tip("条件を組み合わせて、自分のフィルタを作る")).child("＋ 作成").on_click(cx.listener(|m, _, w, cx| m.open_form(0, false, w, cx)));
         let idle = v.searching();
         // With little height some lines have to be scrolled to, or no file would be seen.
         let rows = match self.shelf.height() {
@@ -447,7 +447,7 @@ impl Main {
             h if h < 600.0 => 2.0,
             _ => 4.0,
         };
-        let keep = v.narrowed().then(|| icon_button("save-rule", "auto", if idle { "いまの検索を「条件のコレクション」として保存" } else { "いまのフィルタを「条件のコレクション」として保存" }, false).on_click(cx.listener(|m, _, w, cx| m.save_rule(w, cx))));
+        let keep = v.narrowed().then(|| icon_button("save-rule", "auto", if self.is_rule(&v.p.folder) { "いまの絞り込みを、このオートコレクションの条件に加える" } else if idle { "いまの検索をオートコレクションとして保存" } else { "いまのフィルタをオートコレクションとして保存" }, false).on_click(cx.listener(|m, _, w, cx| m.save_rule(w, cx))));
         let coll = places::coll_of(&v.p.folder).is_some();
         let below = (!coll).then(|| {
             chip(("below", 0), "サブフォルダも".into(), v.p.below).tooltip(tip("サブフォルダの中も数えて、絞り込む"))

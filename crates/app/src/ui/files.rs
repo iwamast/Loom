@@ -144,7 +144,8 @@ pub(super) enum Back {
     Shelf { tab: u64, at: usize, item: ShelfItem },
     /// And where it was open: part of the shelf and place there.
     ShelfTab { at: usize, tab: ShelfTab, open: Vec<(usize, usize)> },
-    Filter { at: usize, filter: MyFilter },
+    /// `ue`: one for materials.
+    Filter { at: usize, filter: MyFilter, ue: bool },
     Space { at: usize, space: clio_catalog::Space },
 }
 
@@ -442,12 +443,12 @@ impl Main {
                 x.list.insert((*at).min(x.list.len()), space.clone());
                 Some(())
             }),
-            Back::Filter { filter, .. } if redo => self.mine.edit(|m| {
+            Back::Filter { filter, ue, .. } if redo => self.edit_mine(*ue, |m| {
                 let i = m.list.iter().position(|f| f.id == filter.id)?;
                 m.list.remove(i);
                 Some(())
             }),
-            Back::Filter { at, filter } => self.mine.edit(|m| {
+            Back::Filter { at, filter, ue } => self.edit_mine(*ue, |m| {
                 m.list.insert((*at).min(m.list.len()), filter.clone());
                 Some(())
             }),
@@ -462,6 +463,7 @@ impl Main {
             match &b {
                 Back::ShelfTab { tab, open, .. } if !redo => self.reopen(tab.id, open),
                 Back::ShelfTab { .. } => self.tidy_splits(),
+                Back::Filter { ue: true, .. } => self.sift_materials(cx),
                 _ => {}
             }
             self.note = Some(format!("{}: {title}が終わりました", if redo { "やり直し" } else { "元に戻す" }));

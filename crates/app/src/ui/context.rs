@@ -1,7 +1,7 @@
 //! The context menu: what it shows for what was clicked, and what its commands do.
 use super::memory::{COLUMNS, NAME, column_name};
 use super::frame::{text, tip};
-use super::places::coll_of;
+use super::places::{COLL, coll_of};
 use super::sidebar::{Section, SideRow};
 use super::*;
 use crate::launch::How;
@@ -45,6 +45,8 @@ pub(super) enum On {
     Offers,
     /// An own filter in the row of filters.
     Chip,
+    /// The same for materials of Unreal.
+    UeChip,
     /// Lists that follow from a command: collections to choose from.
     Collect,
     /// Programs for a file.
@@ -245,6 +247,7 @@ impl Main {
             On::Shelf(_) if !kinds.is_empty() && kinds[0].0 != Kind::Dir && self.can_link(one) && !(outside(one) && is_program(one)) => &["goto", "label", "bar-here", "gap-here", "unshelve"],
             On::Shelf(_) => &["label", "bar-here", "gap-here", "unshelve"],
             On::Items if self.own_coll().is_some() => &["uncollect"],
+            On::Coll if self.is_rule(&format!("{COLL}{one}")) => &["coll-rule"],
             On::Coll if self.lost_in(one) > 0 => &["coll-lost"],
             _ => &[],
         };
@@ -278,6 +281,7 @@ impl Main {
             "unpack" if rels.len() > 1 && c.scene.is_some() => "それぞれのフォルダに解凍".into(),
             "unshelve" => "シェルフから外す".into(),
             "uncollect" => "コレクションから外す".into(),
+            "coll-rule" => "条件を編集…".into(),
             "coll-lost" => format!("見つからない {} 件を外す", self.lost_in(one)),
             "delete" if in_coll => format!("ファイルを{}", self.menu_set.label(&id)),
             _ => match id.strip_prefix("group:").and_then(|g| self.menu_set.set(c.scene?).items.get(g.parse::<usize>().ok()?)) {
@@ -654,7 +658,8 @@ impl Main {
             On::CollAdd => vec![
                 off(!v.selected.is_empty(), row("coll-with", "選択中のファイルで作る", "", None)),
                 row("coll-new", "空のコレクションを作る", "", None),
-                off(v.narrowed(), row("save-rule", if v.searching() || !v.narrowed() { "いまの検索を「条件のコレクション」に" } else { "いまのフィルタを「条件のコレクション」に" }, "", None)),
+                row("coll-auto", "オートコレクションを作る…", "", None),
+                off(v.narrowed(), row("save-rule", if v.searching() || !v.narrowed() { "いまの検索をオートコレクションに" } else { "いまのフィルタをオートコレクションに" }, "", None)),
             ],
             On::Collect => {
                 let own: Vec<_> = self.colls.list.iter().filter(|c| c.rule.is_none()).map(|c| row(format!("into:{}", c.id), c.name.clone(), "", None)).collect();
@@ -688,7 +693,7 @@ impl Main {
                     row("filter-new", "＋ マイフィルタを作る…", "", None),
                 ]).collect()
             }
-            On::Chip => vec![
+            On::Chip | On::UeChip => vec![
                 row("filter-edit", "編集…", "", None),
                 row("filter-copy", "複製", "", None),
                 row("filter-left", "左へ", "", None),
@@ -1048,6 +1053,8 @@ impl Main {
                 }
             }
             "coll-lost" => self.uncollect_lost(number, cx),
+            "coll-auto" => self.open_rule(None, window, cx),
+            "coll-rule" => self.open_rule(Some(number), window, cx),
             "coll-new" => self.new_coll(&[], window, cx),
             "coll-with" => {
                 let rels = if c.on == On::Collect { c.rels.clone() } else { self.selection() };
@@ -1059,11 +1066,11 @@ impl Main {
                 self.set_offers(&c.folder, Some(all), cx);
             }
             "offer-parent" => self.set_offers(&c.folder, None, cx),
-            "filter-new" => self.open_form(0, window, cx),
-            "filter-edit" => self.open_form(number, window, cx),
-            "filter-copy" => self.copy_filter(number, cx),
-            "filter-left" | "filter-right" => self.move_filter(number, if id == "filter-left" { -1 } else { 1 }, cx),
-            "filter-drop" => self.delete_filter(number, cx),
+            "filter-new" => self.open_form(0, false, window, cx),
+            "filter-edit" => self.open_form(number, c.on == On::UeChip, window, cx),
+            "filter-copy" => self.copy_filter(number, c.on == On::UeChip, cx),
+            "filter-left" | "filter-right" => self.move_filter(number, if id == "filter-left" { -1 } else { 1 }, c.on == On::UeChip, cx),
+            "filter-drop" => self.delete_filter(number, c.on == On::UeChip, cx),
             "tag-name" => self.start_naming(SideRow::Tag(one), window, cx),
             "tag-filter" => self.toggle_tag_filter(&one, cx),
             "full-paths" => {
@@ -1114,7 +1121,7 @@ impl Main {
         let l = &c.levels[n];
         let wide = match l.on {
             On::ShelfTab | On::ShelfPart | On::Saved => 270.0,
-            On::Side | On::Chip | On::Sort => 210.0,
+            On::Side | On::Chip | On::UeChip | On::Sort => 210.0,
             On::Spaces | On::Space(_) => 270.0,
             On::Path | On::Tab | On::View => 240.0,
             On::Offers => 330.0,
