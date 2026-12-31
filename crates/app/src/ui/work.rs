@@ -28,6 +28,8 @@ pub struct View {
     pub asked: ([usize; 5], Option<(String, Scope)>),
     /// What is listed. Empty while the tab is in the background.
     pub items: Vec<String>,
+    /// The textures among them.
+    pub sets: sets::Sets,
     pub selected: BTreeSet<String>,
     /// Last clicked item: shift-range anchor and the one shown in the details panel.
     pub anchor: Option<String>,
@@ -40,7 +42,7 @@ pub struct View {
 impl View {
     pub fn new(p: PanePref) -> Self {
         Self {
-            id: next_id(), p, query: Filter::default(), filter: Filter::default(), filters_open: false, kinds: [0; 5], mine: HashMap::new(), counted: None, asked: ([0; 5], None), items: vec![], selected: BTreeSet::new(), anchor: None,
+            id: next_id(), p, query: Filter::default(), filter: Filter::default(), filters_open: false, kinds: [0; 5], mine: HashMap::new(), counted: None, asked: ([0; 5], None), items: vec![], sets: Default::default(), selected: BTreeSet::new(), anchor: None,
             scroll: UniformListScrollHandle::new(), slider: Rc::default(), back: vec![], forward: vec![],
         }
     }
@@ -98,6 +100,7 @@ impl View {
     fn land(&mut self, rel: String) {
         self.p.folder = rel;
         self.selected.clear();
+        self.sets.open.clear();
         self.anchor = None;
         self.to_top();
     }
@@ -313,7 +316,10 @@ impl Tabs {
     pub fn rest(&mut self) {
         let at = self.at;
         for (_, t) in self.list.iter_mut().enumerate().filter(|(i, _)| *i != at) {
-            t.panes.iter_mut().for_each(|v| v.items = vec![]);
+            t.panes.iter_mut().for_each(|v| {
+                v.items = vec![];
+                (v.sets.all, v.sets.inner) = Default::default();
+            });
         }
     }
 

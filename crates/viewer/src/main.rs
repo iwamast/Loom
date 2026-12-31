@@ -457,6 +457,10 @@ fn load_loop() {
                     }
                     s.skins.count += 1;
                     let old = s.shown.take();
+                    // Another picture of the same thing: the same part of it stays in sight, however many pixels it has.
+                    if let (true, Some(Content::Tex(a)), Content::Tex(b)) = (keep, old.as_ref().map(|o| &o.content), &content) {
+                        s.flat.resize(a.size, b.size);
+                    }
                     match old.filter(|_| keep) {
                         Some(o) => s.play.keep(&o.info.takes, &info.takes),
                         None => s.play = Play { turn: s.play.turn, frame: info.takes.first().map_or(0.0, |t| t.start as f64), ..Default::default() },

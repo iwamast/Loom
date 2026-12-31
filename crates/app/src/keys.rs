@@ -52,6 +52,8 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
         c("list", "リスト表示", "Ctrl+2", true),
         c("larger", "サムネイルを大きく", "Ctrl+↑", true),
         c("smaller", "サムネイルを小さく", "Ctrl+↓", true),
+        c("fold-set", "テクスチャのセットを展開／たたむ", "Ctrl+E", false),
+        c("sets", "テクスチャをセットにまとめる／まとめない", "", true),
         c("sort", "並び順を選ぶ", "Ctrl+Shift+O", true),
         c("filters", "フィルタを出す／隠す", "Ctrl+Shift+L", true),
         c("refresh", "最新の状態に更新", "F5", true),

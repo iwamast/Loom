@@ -452,7 +452,7 @@ impl Main {
         let t = th();
         let Some(r) = self.tree_at.get(rel).and_then(|i| self.tree.get(*i)) else { return div().into_any_element() };
         let (go, toggle, ask) = (rel.to_string(), rel.to_string(), rel.to_string());
-        let name = self.rename_box(files::TREE, rel).map_or_else(|| text(self.place_name(rel)), |b| b);
+        let name = self.rename_box(files::TREE, rel, cx).map_or_else(|| text(self.place_name(rel)), |b| b);
         let root = out && r.depth == 0;
         let full = root.then(|| self.place_text(rel));
         let name = if root { name.flex_none().max_w(relative(0.6)) } else { name.flex_1().min_w_0() };

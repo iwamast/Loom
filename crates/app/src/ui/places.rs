@@ -64,6 +64,9 @@ pub(super) fn shades(c: u32) -> [u32; 4] {
 
 impl Main {
     pub(super) fn entry(&self, rel: &str) -> Option<&Entry> {
+        if super::sets::is_set(rel) {
+            return self.set(rel).map(|x| &x.entry);
+        }
         if outside(rel) { self.outside.get(rel) } else { self.entries.get(rel) }
     }
 

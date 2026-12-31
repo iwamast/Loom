@@ -153,6 +153,7 @@ impl Main {
                 }
                 None => say("変数名を入れると、ここに例が出ます"),
             })
+            .child(self.ends_section(window, cx))
             .child(self.light_section(cx))
             .text_color(rgb(t.item))
     }

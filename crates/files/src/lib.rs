@@ -6,7 +6,7 @@ pub mod clip;
 pub mod ops;
 pub mod win;
 
-pub use ops::{Answer, Choice, Clash, Failure, Host, Mode, Outcome, Step, check_name, gather, new_folder, recycle, rename, transfer, undo};
+pub use ops::{Answer, Choice, Clash, Failure, Host, Mode, Outcome, Step, check_name, gather, new_folder, recycle, rename, rename_all, transfer, undo};
 
 /// What `clio-helper menu` reads: where to show Explorer's menu, and for what.
 #[derive(serde::Serialize, serde::Deserialize)]

@@ -75,7 +75,7 @@ impl Remember {
 }
 
 /// Id, name, and whether it is in the bar below the files.
-pub const PARTS: [(&str, &str, bool); 12] = [
+pub const PARTS: [(&str, &str, bool); 13] = [
     ("back", "戻る", false),
     ("forward", "進む", false),
     ("up", "上へ", false),
@@ -86,6 +86,7 @@ pub const PARTS: [(&str, &str, bool); 12] = [
     ("split-v", "上下に分割", false),
     ("apart", "別々のタブに分ける", false),
     ("close", "ペインを閉じる", false),
+    ("sets", "テクスチャをまとめる", true),
     ("view", "表示の切り替え", true),
     ("size", "サムネイルのサイズ", true),
 ];
@@ -239,7 +240,7 @@ mod tests {
         let mut b: Bars = serde_json::from_str(r#"{"top":["filter","path","filter","view","new thing","back"],"bottom":[],"off":["path","size","up"]}"#).unwrap();
         b.tidy();
         assert_eq!(b.top.join(" "), "filter path back forward star split-h split-v apart close");
-        assert_eq!((b.bottom.join(" "), b.off.join(" ")), ("view".into(), "size up".into()));
+        assert_eq!((b.bottom.join(" "), b.off.join(" ")), ("sets view".into(), "size up".into()));
         let mut b = Bars::default();
         b.tidy();
         assert_eq!(b, Bars::default());

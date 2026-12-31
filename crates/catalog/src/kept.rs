@@ -617,6 +617,9 @@ pub struct Shown {
 pub struct View {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub view: Option<ViewMode>,
+    /// The pictures of a texture are one item. It goes with the view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sets: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<f32>,
     /// And whether it goes down.
@@ -638,6 +641,7 @@ impl View {
     /// What `o` has replaces what is here.
     fn take(&mut self, o: Self) {
         self.view = o.view.or(self.view);
+        self.sets = o.sets.or(self.sets);
         self.size = o.size.or(self.size);
         self.sort = o.sort.or(self.sort);
         if o.columns.is_some() {
@@ -647,7 +651,7 @@ impl View {
 
     fn drop(&mut self, what: Seen) {
         match what {
-            Seen::View => self.view = None,
+            Seen::View => (self.view, self.sets) = (None, None),
             Seen::Size => self.size = None,
             Seen::Sort => self.sort = None,
             Seen::Columns => (self.columns, self.widths) = Default::default(),
@@ -657,7 +661,7 @@ impl View {
 
     fn has(&self, what: Seen) -> bool {
         match what {
-            Seen::View => self.view.is_some(),
+            Seen::View => self.view.is_some() || self.sets.is_some(),
             Seen::Size => self.size.is_some(),
             Seen::Sort => self.sort.is_some(),
             Seen::Columns => self.columns.is_some(),

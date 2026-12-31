@@ -5,12 +5,14 @@ mod ignore;
 mod kept;
 mod marks;
 mod project;
+mod sets;
 
 pub use catalog::{Catalog, Delta, Dress, Entry, Kind, Meta, ONLINE, ThumbState, entry_at, hides_all, look, watch};
 pub use home::{Cache, caches, copy_home, drop_cache_of, first_place, places, target, use_home};
 pub use kept::{BAR, Excluded, GAP, ROOT, Seen, View, is_bar, is_program, Collection, Collections, Cond, External, Folders, Kept, Look, MyFilter, MyFilters, Place, Rule, ShelfItem, ShelfTab, Shelves, Space, Spaces, UeFilters, Opened, Visit, Store, shift};
 pub use marks::{Done, Favorite, Marks, Retag, Trail};
-pub use project::{is_key_of, Layout, PanePref, TabPref, Prefs, Project, ShelfPane, Recent, SavedWindow, Scope, ModelLight, SHARED, SharedConfig, SortKey, ViewMode, save_light, save_shared, save_ue_project, change_json, UePref, valid_variable, data_roots, config_dir, load_config, outside, save_config, use_data_dir, Base};
+pub use sets::{EndRow, Ends, Holds, Part, doubled, first_table, read_ends};
+pub use project::{is_key_of, Layout, PanePref, TabPref, Prefs, Project, ShelfPane, Recent, SavedWindow, Scope, ModelLight, SHARED, SharedConfig, SortKey, ViewMode, save_light, save_ends, save_shared, save_ue_project, change_json, UePref, valid_variable, data_roots, config_dir, load_config, outside, save_config, use_data_dir, Base};
 
 /// Stable across runs and Rust versions, unlike `DefaultHasher`.
 pub(crate) fn fnv1a(parts: &[&[u8]]) -> u64 {

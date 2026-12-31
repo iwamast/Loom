@@ -114,7 +114,8 @@ impl Main {
     pub(super) fn pick_up(&mut self, rel: &str, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let Some(o) = &self.open else { return };
         let v = self.tabs.cur();
-        let paths = if v.selected.contains(rel) { v.selected.iter().map(|r| o.project.abs(r)).collect() } else { vec![o.project.abs(rel)] };
+        let rels = if v.selected.contains(rel) { v.chosen() } else { v.rels_of(rel) };
+        let paths = rels.iter().map(|r| o.project.abs(r)).collect();
         self.carry = Some(Carry { paths, at: e.position, outside: false, keys: (e.modifiers.control, e.modifiers.shift), shelf: None, link: false });
         cx.notify();
     }

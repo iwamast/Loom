@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 use serde_json::Value;
+use crate::EndRow;
 
 thread_local! {
     static OWN_DATA: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
@@ -59,6 +60,9 @@ pub struct SharedConfig {
     /// The project of Unreal Engine whose materials are shown: below the root with `/`, or a whole path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ue_project: Option<String>,
+    /// What the ends of the names of textures mean; none for the first table.
+    #[serde(deserialize_with = "lenient_rows", skip_serializing_if = "Option::is_none")]
+    pub texture_ends: Option<Vec<EndRow>>,
 }
 
 /// Light around a model.
@@ -85,6 +89,12 @@ fn lenient<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<ModelLight>,
     }))
 }
 
+fn lenient_rows<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<EndRow>>, D::Error> {
+    let v = Value::deserialize(d)?;
+    let rows: Option<Vec<EndRow>> = serde_json::from_value(v).ok();
+    Ok(rows.map(|v| v.into_iter().map(|r| EndRow { ends: crate::read_ends(&r.ends.join(",")), ..r }).filter(|r| !r.ends.is_empty()).collect()))
+}
+
 pub fn valid_variable(s: &str) -> bool {
     !s.is_empty() && !s.starts_with(|c: char| c.is_ascii_digit()) && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
@@ -102,6 +112,15 @@ pub fn save_light(root: &Path, light: &ModelLight) -> Result<SharedConfig> {
     // By way of text, or 0.1 is written as 0.10000000149011612.
     let v = (*light != ModelLight::default()).then(|| serde_json::from_str(&serde_json::to_string(light)?)).transpose()?;
     change_shared(root, [("viewer_light", v)])
+}
+
+/// The same for what the ends of the names of textures mean. The first table is not written.
+pub fn save_ends(root: &Path, rows: &[EndRow]) -> Result<SharedConfig> {
+    if !crate::doubled(rows).is_empty() {
+        bail!("同じ末尾が 2 つの行にあります");
+    }
+    let v = (rows != crate::first_table()).then(|| serde_json::to_value(rows)).transpose()?;
+    change_shared(root, [("texture_ends", v)])
 }
 
 /// The same for the project of Unreal Engine.
@@ -178,6 +197,9 @@ pub struct PanePref {
     /// Those that the user has changed. They count together with `columns`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub widths: BTreeMap<String, f32>,
+    /// The pictures of a texture are one item.
+    #[serde(skip_serializing_if = "Clone::clone")]
+    pub sets: bool,
     /// Searches also look into sub-folders.
     pub deep: bool,
     /// Searches look through the whole project, whatever `deep` says.
@@ -215,6 +237,7 @@ impl Default for PanePref {
             descending: false,
             columns: None,
             widths: BTreeMap::new(),
+            sets: true,
             deep: true,
             whole: false,
             below: false,
@@ -652,6 +675,23 @@ mod tests {
         assert!(!std::fs::read_to_string(&f).unwrap().contains("viewer_light") && read().name.as_deref() == Some("Q"));
         std::fs::write(&f, r#"{"viewer_light":{"turn":-20,"brightness":99,"image":"","new":1}}"#).unwrap();
         assert_eq!(read().viewer_light, Some(ModelLight { brightness: 4.0, ..Default::default() }));
+    }
+
+    #[test]
+    fn ends_of_names_in_the_shared_file() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join(SHARED);
+        std::fs::write(&f, r#"{"name":"P","mine":1,"texture_ends":[{"ends":["mra","_MRA",""],"channels":["metallic","roughness","soon","nothing"]},{"ends":[]}]}"#).unwrap();
+        let read = || read_json::<SharedConfig>(&f).unwrap().unwrap();
+        let rows = read().texture_ends.unwrap();
+        assert_eq!((rows.len(), rows[0].ends.join(" "), rows[0].channels[2]), (1, "_mra".into(), crate::Holds::Nothing));
+        assert_eq!(save_ends(d.path(), &rows).unwrap().texture_ends, Some(rows.clone()));
+        assert!(save_ends(d.path(), &[rows.clone(), rows].concat()).is_err());
+        let s = save_ends(d.path(), &crate::first_table()).unwrap();
+        assert_eq!((s.texture_ends, s.name.as_deref()), (None, Some("P")));
+        assert!(std::fs::read_to_string(&f).unwrap().contains("\"mine\""));
+        std::fs::write(&f, r#"{"name":"P","texture_ends":7}"#).unwrap();
+        assert_eq!((read().texture_ends, read().name.as_deref()), (None, Some("P")));
     }
 
     #[test]

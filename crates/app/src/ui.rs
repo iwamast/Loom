@@ -6,6 +6,7 @@ mod details;
 mod dialog;
 mod drop;
 mod editor;
+mod ends;
 mod files;
 mod find;
 mod finder;
@@ -25,6 +26,7 @@ mod play;
 mod model;
 mod quick;
 mod skins;
+mod sets;
 mod setup;
 mod shelf;
 mod rules;
@@ -77,6 +79,8 @@ enum Menu {
     /// Folders of Unreal, and where its materials come from.
     UeFolders,
     UeSource,
+    /// What a channel holds, in a line of the table of the ends of names.
+    Ends(u16, u8),
 }
 
 struct Open {
@@ -108,6 +112,10 @@ pub struct Main {
     /// Where the panes of the current tab are, all together.
     panes_at: Rc<Cell<Bounds<Pixels>>>,
     marks: Marks,
+    /// What the ends of the names of textures mean in this project.
+    ends: clio_catalog::Ends,
+    /// The set in the details panel, and which of its pictures is shown there.
+    looked_at: Option<(String, String)>,
     shelves: Store<Shelves>,
     colls: Store<Collections>,
     folders: Store<Folders>,
@@ -359,7 +367,7 @@ impl Main {
         let ue = materials::Materials::new(cx);
         let boot = set_error.or(menu_error).or(mine_error).filter(|_| homeless.is_none());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), spaces: Store::default(), opened: Store::default(), visits: vec![], tabs_before: None, tab_gone: None, mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), ends: Default::default(), looked_at: None, shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), spaces: Store::default(), opened: Store::default(), visits: vec![], tabs_before: None, tab_gone: None, mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
@@ -496,6 +504,7 @@ impl Main {
             }
         });
         self.open = Some(Open { project, engine, _events: events });
+        self.take_ends();
         self.relist();
     }
 
@@ -604,12 +613,19 @@ impl Main {
         let v = self.tabs.pane(i);
         let (f, scope) = v.asks();
         let (mut seen, skip) = self.seen_by(&v.p.folder, if f.active() { scope } else { Scope::Folder });
+        let sets = v.p.sets;
+        let whole = (sets && f.active()).then(|| seen.clone());
         filter::narrow(&mut seen, &self.marks, f, skip);
         let own = self.by_opening(&v.p.folder) && v.p.sort == clio_catalog::SortKey::Name && !v.p.descending;
-        let items = if own { seen.into_iter().map(|e| e.rel.clone()).collect() } else { filter::order(seen, v.p.sort, v.p.descending) };
-        let gone = v.anchor.as_ref().is_some_and(|a| self.entry(a).is_none());
+        let (items, all) = if sets {
+            self.gather(seen, whole, (!own).then_some((v.p.sort, v.p.descending)))
+        } else {
+            (if own { seen.into_iter().map(|e| e.rel.clone()).collect() } else { filter::order(seen, v.p.sort, v.p.descending) }, HashMap::new())
+        };
+        let gone = v.anchor.as_ref().is_some_and(|a| if sets::is_set(a) { !all.contains_key(a) } else { self.entry(a).is_none() });
         let v = &mut self.tabs.tab_mut().panes[i];
-        v.items = items;
+        v.sets.all = all;
+        v.items = Self::unfold(items, &mut v.sets);
         log(|| format!("listed {} of {} in {:.1} ms", v.items.len(), self.entries.len(), t.elapsed().as_secs_f64() * 1e3));
         if self.loaded && !v.selected.is_empty() {
             // What is not listed must not be copied or dragged along unseen.
@@ -665,7 +681,7 @@ impl Main {
             self.press = None;
             let v = self.tabs.cur_mut();
             (v.selected, v.anchor) = ([rel.to_string()].into(), Some(rel.to_string()));
-            return self.open_files(&[rel.to_string()], false, window, cx);
+            return self.open_files(&self.selection(), false, window, cx);
         }
         let mut narrow = false;
         if e.modifiers.control {
@@ -966,7 +982,7 @@ impl Main {
             "z" if m.control => self.undo(false, cx),
             "y" if m.control => self.undo(true, cx),
             "delete" if !m.control && !m.shift && !m.alt => match (places::coll_of(&self.tabs.cur().p.folder), self.own_coll()) {
-                (None, _) => self.delete(&self.selection(), cx),
+                (None, _) => self.ask_delete(&self.selection(), window, cx),
                 (_, Some(id)) => self.uncollect(id, &self.selection(), cx),
                 _ => {
                     self.note = Some("自動のコレクションからは外せません（ごみ箱へは右クリックから）".into());
@@ -1078,6 +1094,8 @@ impl Main {
             "smaller" => self.resize_tiles(-12.0, cx),
             "sort" => self.open_context(context::On::Sort, vec![], self.pane_at[self.tabs.tab().at].get().origin + point(s(20.0), s(10.0)), window, cx),
             "filters" => self.toggle_filters(cx),
+            "fold-set" => self.turn_sets_chosen(cx),
+            "sets" => self.turn_sets(cx),
             "star" => self.toggle_folder_favorite(cx),
             "split-h" => self.split(false, cx),
             "split-v" => self.split(true, cx),

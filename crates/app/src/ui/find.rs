@@ -60,6 +60,7 @@ impl Main {
     pub(super) fn show_in_folder(&mut self, rel: String, window: &Window, cx: &mut Context<Self>) {
         self.clear_filter(cx);
         self.go(rel.rsplit_once('/').map_or("", |(d, _)| d).to_string(), cx);
+        self.show_part(&rel);
         self.tabs.cur_mut().anchor = Some(rel);
         self.step(0, false, window, cx);
     }
@@ -117,7 +118,7 @@ impl Main {
         let found = v.searching().then(|| {
             let more = finder::conditions(&v.query);
             let more = (!more.is_empty()).then(|| div().id("asked").px(s(6.0)).rounded(s(3.0)).bg(rgb(t.selected)).text_color(rgb(t.dim_on)).tooltip(tip(more.join("、"))).child(format!("条件 {}", v.query.count())));
-            div().flex_none().flex().items_center().text_size(s(t.size_small)).gap(s(6.0)).quiet(t.dim).children(more).child(format!("{} 件", listing::thousands(self.tabs.cur().items.len() as u64)))
+            div().flex_none().flex().items_center().text_size(s(t.size_small)).gap(s(6.0)).quiet(t.dim).children(more).child(format!("{} 件", listing::thousands(self.tabs.cur().count() as u64)))
                 .child(icon_button("clear-text", "close", "検索をやめる", false).on_click(cx.listener(|m, _, _, cx| m.stop_search(cx))))
         });
         let (at, open) = (self.search_at.clone(), self.finder.open);

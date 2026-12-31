@@ -180,12 +180,12 @@ impl Main {
     pub(super) fn cell_text(&self, id: &str, e: &Entry) -> String {
         let dir = e.kind == Kind::Dir;
         match id {
-            NAME => e.name().to_string(),
-            "tags" => self.marks.tags(&e.rel).collect::<Vec<_>>().join(", "),
-            "dims" => pane::resolution(e),
+            NAME => self.shown_name(e).to_string(),
+            "tags" => self.tags_of(e).join(", "),
+            "dims" => pane::resolution(self.front_of(&e.rel).unwrap_or(e)),
             "tris" => e.meta.triangles.map_or(String::new(), listing::thousands),
             "path" => pane::place_line(&e.rel),
-            "kind" => if dir { kind_name(e) } else { e.ext().to_uppercase() },
+            "kind" => if sets::is_set(&e.rel) { words::TEXTURE_SET.into() } else if dir { kind_name(e) } else { e.ext().to_uppercase() },
             "time" | "added" => {
                 let t = if id == "time" { e.mtime } else { e.added };
                 if dir || t == 0 && id == "added" { String::new() } else { local_time(t) }
@@ -212,7 +212,8 @@ impl Main {
             f32::from(window.text_system().shape_line(x.to_string().into(), s(size), &[run], None).width) / t.scale
         };
         // Beside the name: its picture, the star and the cloud.
-        let beside = if id == NAME { t.list_row - 6.0 + 8.0 + 19.0 + if v.items.iter().filter_map(|i| self.entry(i)).any(|e| e.online) { 20.0 } else { 0.0 } } else { 0.0 };
+        let sets = if v.sets.all.is_empty() { 0.0 } else { pane::TURN_W + 4.0 + 52.0 + if v.sets.inner.is_empty() { 0.0 } else { pane::INDENT + 24.0 } };
+        let beside = if id == NAME { sets + t.list_row - 6.0 + 8.0 + 19.0 + if v.items.iter().filter_map(|i| self.entry(i)).any(|e| e.online) { 20.0 } else { 0.0 } } else { 0.0 };
         let widest = all.iter().map(|x| measure(&x.1, &font, size)).fold(0.0, f32::max) + beside;
         let head = measure(&format!("{} ▾", column_name(id)), &Font { weight: FontWeight::BOLD, ..t.font.clone() }, t.size_small);
         let w = widest.max(head).ceil() + 2.0;

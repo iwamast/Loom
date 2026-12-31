@@ -211,7 +211,7 @@ impl Main {
             On::Tree if outside(&rels[0]) => Scene::Outside,
             On::Tree | On::Favorite | On::Tag | On::Coll => Scene::Side,
             On::Blank => Scene::Blank,
-            On::Items if rels.len() > 1 => Scene::Many,
+            On::Items if rels.len() > 1 && v.lone_set().is_none() => Scene::Many,
             On::Items if rels.first().is_some_and(|r| outside(r)) => Scene::Outside,
             On::Items if v.searching() || v.looks_below() => Scene::Found,
             On::Items if kinds.first().is_some_and(|k| k.0 == Kind::Dir) => Scene::Folder,
@@ -252,6 +252,7 @@ impl Main {
             _ => &[],
         };
         let mut ids: Vec<String> = ids;
+        let first: Vec<&str> = first.iter().copied().chain((on == On::Items && self.set_in_menu().is_some()).then_some("fold-set")).collect();
         if !first.is_empty() {
             let line = (!ids.is_empty()).then(|| LINE.to_string());
             ids.splice(0..0, first.iter().map(|x| x.to_string()).chain(line));
@@ -274,6 +275,7 @@ impl Main {
             "goto" if matches!(on, On::Shelf(_)) => "置いてあるフォルダを開く".into(),
             "label" if matches!(on, On::Shelf(_)) => "シェルフの表示名を変更".into(),
             "bar-here" => BAR_HERE.into(),
+            "fold-set" => if self.set_in_menu() == Some(true) { words::FOLD } else { words::UNFOLD }.into(),
             "gap-here" => GAP_HERE.into(),
             "favorite" if self.all_favorite(on, rels, folder) => "お気に入りから外す".into(),
             "favorite" if matches!(on, On::Shelf(_)) => "お気に入りに追加／外す".into(),
@@ -470,6 +472,8 @@ impl Main {
     fn offered(&self, id: &str, on: On, rels: &[String], kinds: &[(Kind, String)]) -> bool {
         let (one, blank) = (rels.len() == 1, on == On::Blank);
         let first = rels.first().map_or("", String::as_str);
+        // One thing, too, though there are many files in it.
+        let lone = on == On::Items && self.tabs.cur().lone_set().is_some();
         match on {
             On::Tag => return ["tag-filter", "tag-name"].contains(&id),
             // Those that are always there cannot be changed.
@@ -515,14 +519,14 @@ impl Main {
             "open" => one && (dir || movable) || on == On::Items && kinds.iter().any(|k| k.0 != Kind::Dir),
             "open-tab" | "open-split" => dir,
             "open-with" => one && !dir && movable,
-            "goto" | "goto-tab" => one && movable && (on == On::Items && self.tabs.cur().flat() || on == On::Favorite && !dir),
-            "quick" => on == On::Items && one && !dir,
+            "goto" | "goto-tab" => (one || lone) && movable && (on == On::Items && self.tabs.cur().flat() || on == On::Favorite && !dir),
+            "quick" => on == On::Items && (one || lone) && !dir,
             "cut" | "delete" => movable && !link && !root,
             "copy" | "zip" => movable,
             "paste" => blank || dir || on == On::Items && one && real_folder,
             "copy-path" => true,
             "copy-var" => !out && !(blank && outside(folder)),
-            "rename" => movable && one && !link && !root,
+            "rename" => movable && (one || lone) && !link && !root,
             "new-folder" => blank || dir && matches!(on, On::Tree | On::Items),
             "unpack" | "unpack-here" => movable && !dir && rels.iter().zip(kinds).all(|(r, k)| k.0 != Kind::Dir && is_archive(r.as_ref())),
             "tag" => mine && on == On::Items,
@@ -935,6 +939,7 @@ impl Main {
             }
             return;
         }
+        let lone = self.tabs.cur().lone_set().filter(|_| c.on == On::Items).map(|x| x.entry.rel.clone());
         match id {
             "open" if self.trouble(&one).is_some() && matches!(c.on, On::Favorite | On::Shelf(_)) => match c.on {
                 On::Shelf(t) => self.open_shelved(t, one, window, cx),
@@ -944,6 +949,7 @@ impl Main {
             "open" => self.open_files(&rels, false, window, cx),
             "open-split" => self.open_beside_pane(one, cx),
             "goto-tab" => {
+                let one = lone.unwrap_or(one);
                 self.open_tab(parent(&one).to_string(), cx);
                 self.show_in_folder(one, window, cx);
             }
@@ -965,13 +971,14 @@ impl Main {
             }
             "properties" => self.properties(if c.on == On::Blank { &[] } else { &rels }, &c.folder, c.at, window, cx),
             "drop-root" => self.drop_root(&one, cx),
+            "fold-set" => self.turn_sets_chosen(cx),
             "refresh" | "tiles" | "list" | "larger" | "smaller" | "filters" => self.run(id, window, cx),
             "open-with" => {
                 self.find_apps(&one, cx);
                 self.open_context(On::OpenWith, vec![one], c.at, window, cx);
             }
             "with-ask" => self.launch(&one, How::Ask, cx),
-            "goto" => self.show_in_folder(one, window, cx),
+            "goto" => self.show_in_folder(lone.unwrap_or(one), window, cx),
             "open-tab" => self.open_tab(one, cx),
             "quick" => self.open_quick(false, cx),
             "cut" | "copy" => self.copy_files(&c.rels, id == "cut", cx),
@@ -1000,7 +1007,8 @@ impl Main {
                     window.focus(&self.shelf.focus, cx);
                 }
             }
-            "rename" => self.start_rename(if c.on == On::Tree { files::TREE } else { self.tabs.cur().id }, one, window, cx),
+            "rename" => self.start_rename(if c.on == On::Tree { files::TREE } else { self.tabs.cur().id }, lone.unwrap_or(one), window, cx),
+            "delete" if c.on == On::Items => self.ask_delete(&c.rels, window, cx),
             "delete" => self.delete(&c.rels, cx),
             "new-folder" => self.new_folder(if c.on == On::Items { &one } else { &c.folder }, cx),
             "zip" => self.zip(&c.rels, cx),

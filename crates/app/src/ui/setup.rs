@@ -54,6 +54,8 @@ pub(super) struct Setup {
     pub ext_for: Option<usize>,
     pub menus: super::editor::Menus,
     pub excluded: Store<Excluded>,
+    /// The ends of the names of textures.
+    pub ends: Vec<super::ends::Line>,
     /// Its text file is not there.
     pub list_lost: bool,
     pub caches: Option<Vec<Cache>>,
@@ -68,8 +70,8 @@ pub(super) struct Setup {
 }
 
 impl Setup {
-    pub fn inputs(&self) -> [&Entity<input::TextInput>; 5] {
-        [&self.name, &self.variable, &self.skip, &self.ext, &self.menus.name]
+    pub fn inputs(&self) -> impl Iterator<Item = &Entity<input::TextInput>> {
+        [&self.name, &self.variable, &self.skip, &self.ext, &self.menus.name].into_iter().chain(self.ends.iter().map(|l| &l.input))
     }
 
     pub fn recording(&self) -> bool {
@@ -77,7 +79,7 @@ impl Setup {
     }
 
     pub fn typing(&self, window: &Window, cx: &App) -> bool {
-        self.inputs().iter().any(|i| i.read(cx).focus.is_focused(window))
+        self.inputs().any(|i| i.read(cx).focus.is_focused(window))
     }
 }
 
@@ -113,6 +115,17 @@ pub(super) fn field(i: &Entity<input::TextInput>, window: &Window, cx: &App) -> 
     let t = th();
     let on = i.read(cx).focus.is_focused(window);
     div().flex_1().min_w(s(120.0)).max_w(s(420.0)).h(s(28.0)).px(s(8.0)).rounded(s(t.r_button)).bg(rgb(t.field)).border_1().border_color(rgb(if on { t.focus } else { t.raised_edge })).child(i.clone())
+}
+
+/// A box of the settings, reached with the Tab key.
+pub(super) fn new_input(hint: &'static str, cx: &mut Context<Main>) -> Entity<input::TextInput> {
+    let i = cx.new(input::TextInput::new);
+    i.update(cx, |i, _| {
+        i.placeholder = hint.into();
+        i.focus = i.focus.clone().tab_index(0).tab_stop(true);
+    });
+    cx.subscribe(&i, |_, _, _: &input::Changed, cx| cx.notify()).detach();
+    i
 }
 
 /// One of several things to choose from.
@@ -163,22 +176,15 @@ impl Main {
         self.close_finder(cx);
         (self.menu, self.context, self.arranging, self.form) = (Menu::None, None, false, None);
         if self.setup.is_none() {
-            let new = |hint: &'static str, cx: &mut Context<Self>| {
-                let i = cx.new(input::TextInput::new);
-                i.update(cx, |i, _| {
-                    i.placeholder = hint.into();
-                    i.focus = i.focus.clone().tab_index(0).tab_stop(true);
-                });
-                cx.subscribe(&i, |_, _, _: &input::Changed, cx| cx.notify()).detach();
-                i
-            };
+            let new = new_input;
             let ext = new("例: glb", cx);
             let (name, variable, skip) = (new("フォルダの名前", cx), new("例: TEST_PROJ", cx), new("例: backup", cx));
             let group = new("グループの名前", cx);
             let focus = group.read(cx).focus.clone();
             cx.on_blur(&focus, window, |m, _, cx| m.finish_group(true, cx)).detach();
-            self.setup = Some(Setup { menus: super::editor::Menus::new(group), front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), list_lost: false, caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default(), steps: HashMap::new() });
+            self.setup = Some(Setup { menus: super::editor::Menus::new(group), front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), ends: vec![], list_lost: false, caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default(), steps: HashMap::new() });
             self.fill_setup(cx);
+            self.fill_ends(cx);
         }
         let x = self.setup.as_mut().unwrap();
         x.front = true;
@@ -242,6 +248,7 @@ impl Main {
         match e.keystroke.key.as_str() {
             "tab" if e.keystroke.modifiers.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
+            "escape" if self.menu != Menu::None => self.menu = Menu::None,
             "escape" if self.arranging => self.end_arranging(cx),
             k @ ("enter" | "escape") if self.setup.as_ref().is_some_and(|x| x.menus.name.read(cx).focus.is_focused(window)) => {
                 self.finish_group(k == "enter", cx);
@@ -255,6 +262,7 @@ impl Main {
             }
             "enter" if self.setup.as_ref().is_some_and(|x| x.skip.read(cx).focus.is_focused(window)) => self.exclude_typed(cx),
             "enter" if self.setup.as_ref().is_some_and(|x| x.ext.read(cx).focus.is_focused(window)) => self.add_ext(cx),
+            "enter" if self.setup.as_ref().is_some_and(|x| x.ends.iter().any(|l| l.input.read(cx).focus.is_focused(window))) => self.save_ends(cx),
             "enter" if typing => self.save_shared(cx),
             _ => return,
         }

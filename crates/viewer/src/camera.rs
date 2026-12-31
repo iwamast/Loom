@@ -74,6 +74,15 @@ impl Flat {
         self.zoom.unwrap_or_else(|| (view / image).min_element().min(1.0)).max(1e-4)
     }
 
+    /// The picture has another size from now on, and the same part of it stays in sight.
+    pub fn resize(&mut self, old: Vec2, new: Vec2) {
+        if old.min_element() > 0.0 && new.min_element() > 0.0 {
+            let k = new / old;
+            self.at *= k;
+            self.zoom = self.zoom.map(|z| z / k.x);
+        }
+    }
+
     pub fn pan(&mut self, d: Vec2, image: Vec2, view: Vec2) {
         self.at -= d / self.scale(image, view);
     }
@@ -92,6 +101,16 @@ impl Flat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_size_shows_the_same_part() {
+        let mut f = Flat { at: Vec2::new(100.0, -50.0), zoom: Some(2.0) };
+        f.resize(Vec2::splat(1024.0), Vec2::splat(2048.0));
+        assert_eq!((f.at, f.zoom), (Vec2::new(200.0, -100.0), Some(1.0)));
+        let mut f = Flat::default();
+        f.resize(Vec2::splat(1024.0), Vec2::splat(512.0));
+        assert_eq!((f.at, f.zoom), (Vec2::ZERO, None));
+    }
 
     #[test]
     fn pan_keeps_model_under_cursor() {

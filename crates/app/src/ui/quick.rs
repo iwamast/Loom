@@ -30,6 +30,8 @@ enum Load {
 
 struct Item {
     rel: String,
+    /// What it is in the list: the set that it belongs to, or the file itself.
+    from: String,
     key: u64,
     /// Request number; replies to older ones are ignored.
     seq: u64,
@@ -163,8 +165,13 @@ impl Main {
         self.look_at(&e.rel, keep, cx);
     }
 
-    /// Also at what is not in the list, as from the shelf.
+    /// Also at what is not in the list, as from the shelf. A set begins with the picture in front.
     pub(super) fn look_at(&mut self, rel: &str, keep: bool, cx: &mut Context<Self>) {
+        let front = self.front_of(rel).map_or(rel, |e| &e.rel).to_string();
+        self.look_from(rel, &front, keep, cx);
+    }
+
+    pub(super) fn look_from(&mut self, from: &str, rel: &str, keep: bool, cx: &mut Context<Self>) {
         let Some(e) = self.entry(rel).cloned() else { return };
         let Some(path) = self.open.as_ref().map(|o| o.project.abs(&e.rel)) else { return };
         self.menu = Menu::None;
@@ -203,7 +210,7 @@ impl Main {
             })
             .detach();
         }
-        self.quick.item = Some(Item { rel: e.rel, key: e.key, seq, load, facts: None });
+        self.quick.item = Some(Item { rel: e.rel, from: from.to_string(), key: e.key, seq, load, facts: None });
         cx.notify();
     }
 
@@ -235,8 +242,8 @@ impl Main {
         match self.entry(&i.rel) {
             None => self.close_quick(cx),
             Some(e) if e.key != i.key => {
-                let rel = i.rel.clone();
-                self.look_at(&rel, true, cx);
+                let (rel, from) = (i.rel.clone(), i.from.clone());
+                self.look_from(&from, &rel, true, cx);
             }
             _ => {}
         }
@@ -294,13 +301,63 @@ impl Main {
 
     fn quick_step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
         let before = self.tabs.cur().anchor.clone();
-        if self.quick.item.as_ref().map(|i| &i.rel) != before.as_ref() {
+        if self.quick.item.as_ref().map(|i| &i.from) != before.as_ref() {
             return; // from elsewhere: it has no neighbours
         }
-        self.step(by, true, window, cx);
-        if self.tabs.cur().anchor != before {
-            self.open_quick(false, cx);
+        // Past the other pictures of the same set.
+        let own = before.as_deref().and_then(|b| self.block(b));
+        let mut last = before.clone();
+        loop {
+            self.step(by, true, window, cx);
+            let now = self.tabs.cur().anchor.clone();
+            if now == last {
+                // Nothing else is there.
+                let v = self.tabs.cur_mut();
+                (v.selected, v.anchor) = (before.iter().cloned().collect(), before.clone());
+                return self.step(0, false, window, cx);
+            }
+            let block = now.as_deref().and_then(|b| self.block(b));
+            if own.is_none() || block != own {
+                // From below one comes to the set, not to its last picture.
+                if let Some(id) = block.filter(|_| by < 0) {
+                    let v = self.tabs.cur_mut();
+                    (v.selected, v.anchor) = ([id.clone()].into(), Some(id));
+                    self.step(0, false, window, cx);
+                }
+                break;
+            }
+            last = now;
         }
+        self.open_quick(false, cx);
+    }
+
+    /// The set that an item of the list is, or belongs to while it is unfolded.
+    fn block(&self, id: &str) -> Option<String> {
+        let v = self.tabs.cur();
+        if v.sets.all.contains_key(id) { Some(id.to_string()) } else { v.sets.inner.get(id).map(|x| x.0.clone()) }
+    }
+
+    /// The pictures of the set that is looked at, and which one it is.
+    fn quick_parts(&self) -> Option<(Vec<(String, String)>, usize)> {
+        let i = self.quick.item.as_ref()?;
+        let x = self.set(&self.block(&i.from)?)?;
+        let at = x.parts.iter().position(|p| p.rel == i.rel)?;
+        Some((x.parts.iter().map(|p| (p.rel.clone(), self.ends.role(p.row))).collect(), at))
+    }
+
+    /// Another picture of the same set, seen in the same way.
+    fn quick_part(&mut self, n: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some((parts, at)) = self.quick_parts() else { return };
+        let Some((rel, _)) = parts.get(n).filter(|_| n != at) else { return };
+        let Some(from) = self.quick.item.as_ref().map(|i| i.from.clone()) else { return };
+        // The list goes along where the pictures are in it.
+        let from = if sets::is_set(&from) { from } else {
+            let v = self.tabs.cur_mut();
+            (v.selected, v.anchor) = ([rel.clone()].into(), Some(rel.clone()));
+            self.step(0, false, window, cx);
+            rel.clone()
+        };
+        self.look_from(&from, rel, true, cx);
     }
 
     pub(super) fn quick_key(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
@@ -331,6 +388,12 @@ impl Main {
                 let rel = self.quick.item.as_ref().map(|i| i.rel.clone());
                 if let Some(r) = rel.filter(|r| self.entry(r).is_some_and(|e| e.kind == Kind::Mesh)) {
                     self.open_model(&r, cx);
+                }
+            }
+            k @ ("up" | "down") if self.quick_parts().is_some() => {
+                let at = self.quick_parts().map_or(0, |p| p.1);
+                if let Some(n) = at.checked_add_signed(if k == "up" { -1 } else { 1 }) {
+                    self.quick_part(n, window, cx);
                 }
             }
             "left" | "up" => self.quick_step(-1, window, cx),
@@ -416,7 +479,8 @@ impl Main {
         // Inset, so that the square viewer window leaves the panel's round corners alone.
         let stage = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(t.quick)).rounded_l(s(9.0))
             // Other files have no tools.
-            .when(entry.kind != Kind::Other, |d| d.child(self.quick_tools(&entry, info.as_ref(), cx)))
+            .children(self.quick_strip(cx))
+            .when(entry.kind != Kind::Other, |d| d.child(self.quick_tools(&entry, info.as_ref(), self.quick_parts().is_some(), cx)))
             .child(div().flex_1().min_h_0().p(s(4.0)).flex().flex_col().child(view));
         let panel = div()
             .w(s(w))
@@ -454,12 +518,23 @@ impl Main {
         .into_any_element()
     }
 
+    /// The pictures of a set, above everything about the one that is seen.
+    fn quick_strip(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let (t, (parts, at)) = (th(), self.quick_parts()?);
+        let parts = parts.into_iter().enumerate().map(|(n, (rel, role))| {
+            let (d, on) = segment(("part", n), role, n == at, false);
+            let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+            (d.debug_selector(move || format!("part-{n}")).tooltip(super::frame::tip(name)).on_click(cx.listener(move |m, _, w, cx| m.quick_part(n, w, cx))), on)
+        }).collect();
+        Some(div().h(s(TOOLS_H)).flex_none().flex().items_center().px(s(10.0)).bg(rgb(t.side)).rounded_tl(s(9.0)).child(joined(parts)))
+    }
+
     /// Above the picture: nothing can be drawn on top of it.
-    fn quick_tools(&self, e: &Entry, info: Option<&Info>, cx: &mut Context<Self>) -> Div {
+    fn quick_tools(&self, e: &Entry, info: Option<&Info>, below: bool, cx: &mut Context<Self>) -> Div {
         let t = th();
         let o = self.quick.opts;
         let on = |b: Stateful<Div>, active: bool| b.when(active, |b| b.bg(rgb(t.selected)).border_color(rgb(t.accent)));
-        let mut bar = div().h(s(TOOLS_H)).flex_none().flex().items_center().gap(s(4.0)).px(s(10.0)).bg(rgb(t.side)).rounded_tl(s(9.0)).border_b_1().border_color(rgb(t.edge));
+        let mut bar = div().h(s(TOOLS_H)).flex_none().flex().items_center().gap(s(4.0)).px(s(10.0)).bg(rgb(t.side)).when(!below, |d| d.rounded_tl(s(9.0))).border_b_1().border_color(rgb(t.edge));
         let gap = || div().w(s(8.0)).flex_none();
         let mut help = "";
         if e.kind == Kind::Image {
@@ -551,6 +626,9 @@ impl Main {
         let title = |x: &'static str| div().text_size(s(t.size_small)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.heading)).child(x);
         let mut rows: Vec<Div> = parts.into_iter().map(|p| group().children(p.into_iter().map(row))).collect();
         rows.extend(i.tones.as_ref().map(|x| group().child(title(words::HISTOGRAM)).child(chart(x, self.quick.opts.channel)).children(tone_range(x).into_iter().map(row))));
+        if let Some(r) = self.end_row(e).map(Self::channels).filter(|c| !c.is_empty()) {
+            rows.push(group().child(title(words::CHANNELS)).children(r.into_iter().map(row)));
+        }
         // Only their names: where the pictures are and what is in them is told in the window for models.
         let names = i.slots.iter().map(|x| name_text(if x.name.is_empty() { words::NO_NAME } else { &x.name }).text_size(s(t.size_small)).text_color(rgb(t.item)));
         rows.extend((!i.slots.is_empty()).then(|| group().child(title(words::MATERIALS)).children(names)));
@@ -559,7 +637,8 @@ impl Main {
             Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　T　テクスチャ　　U　UV", "W　ワイヤー", "F　視点を戻す", "Enter　3D ビューアで開く"],
             _ => &[],
         };
-        let help: Vec<_> = help.iter().chain(&["← →　前後のアセット", "Space / Esc　閉じる"]).copied().collect();
+        let turn: &[&str] = if self.quick_parts().is_some() { &["↑ ↓　セットの中の画像"] } else { &[] };
+        let help: Vec<_> = help.iter().chain(turn).chain(&["← →　前後のアセット", "Space / Esc　閉じる"]).copied().collect();
         // The picture is another window that nothing can be drawn over: the text stays in this column.
         let help = self.help_in("quick-help", "クイックルックの操作", &help, FACTS_W - 24.0, true, cx);
         div().w(s(FACTS_W)).flex_none().h_full().flex().flex_col().border_l_1().border_color(rgb(t.edge))

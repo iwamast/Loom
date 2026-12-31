@@ -29,6 +29,8 @@ pub(super) enum Dialog {
     Rule(super::rules::RuleForm),
     /// A name for saved tabs.
     Name { input: Entity<input::TextInput>, what: super::spaces::Naming },
+    /// Files that are about to go, with all of a texture among them.
+    Delete { rels: Vec<String>, sets: usize },
     Moved { text: String, new: PathBuf, old: PathBuf, aside: Option<String> },
 }
 
@@ -94,6 +96,7 @@ impl Main {
         match (e.keystroke.key.as_str(), self.dialogs.front()) {
             ("enter", Some(Dialog::Lost { link, path })) => self.relocate(*link, path.clone(), window, cx),
             ("enter", Some(Dialog::Many { .. })) if !e.is_held => self.open_many(window, cx),
+            ("enter", Some(Dialog::Delete { .. })) if !e.is_held => self.delete_now(window, cx),
             ("enter", Some(Dialog::Merge { from, to, .. })) => self.merge_now(from.clone(), to.clone(), window, cx),
             ("enter", Some(Dialog::DropShelf { id })) => self.drop_shelf_now(*id, window, cx),
             ("enter" | "escape", Some(Dialog::Variable { input, .. } | Dialog::Name { input, .. } | Dialog::Rule(super::rules::RuleForm { name: input, .. }))) if input.read(cx).composing() => {}
@@ -181,6 +184,7 @@ impl Main {
             Dialog::Moved { text, new, old, aside } => ("個人データの保存先", 600.0, self.moved_body(text, new, old, aside.as_deref(), cx)),
             Dialog::Rule(f) => (f.title(), 620.0, self.rule_body(f, window, cx)),
             Dialog::Name { input, what } => (what.title(), 420.0, self.name_body(input, window, cx)),
+            Dialog::Delete { rels, sets } => (words::DELETE_SET, 520.0, self.delete_body(rels, *sets, cx)),
             Dialog::Quit => ("処理中です", 460.0, self.quit_body(cx)),
             Dialog::Merge { from, to, files } => ("タグの統合", 460.0, self.merge_body(from, to, *files, cx)),
             Dialog::Tool(f) => (if f.id.is_empty() { "外部ツールを追加" } else { "外部ツールを編集" }, 640.0, self.tool_form(f, cx)),
@@ -314,6 +318,39 @@ impl Main {
                     .child(button("keep-tags", "キャンセル").h(s(28.0)).px(s(12.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
                     .child(main_button("merge-tags", format!("{} 件をまとめる", n(files.0))).on_click(cx.listener(move |m, _, w, cx| m.merge_now(names.0.clone(), names.1.clone(), w, cx)))),
             )
+    }
+
+    /// Asks first if a texture is among them: it looks like one thing, and is many files.
+    pub(super) fn ask_delete(&mut self, rels: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let v = self.tabs.cur();
+        let sets = v.selected.iter().filter(|r| v.sets.all.contains_key(*r)).count();
+        if sets == 0 {
+            return self.delete(rels, cx);
+        }
+        self.show_dialog(Dialog::Delete { rels: rels.to_vec(), sets }, window, cx);
+    }
+
+    fn delete_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Dialog::Delete { rels, .. }) = self.dialogs.front() else { return };
+        let rels = rels.clone();
+        self.close_dialog(window, cx);
+        self.delete(&rels, cx);
+    }
+
+    fn delete_body(&self, rels: &[String], sets: usize, cx: &mut Context<Self>) -> Div {
+        let (t, n) = (th(), rels.len());
+        let lone = sets == 1 && self.tabs.cur().selected.len() == 1;
+        let pictures = rels.iter().all(|r| self.entry(r).is_some_and(|e| e.kind == Kind::Image));
+        let ask = if lone { listing::fill(words::DELETE_ASK_ONE, &[&n]) } else { listing::fill(words::DELETE_ASK, &[&sets, &n]) };
+        let flat = self.tabs.cur().flat();
+        let rows = rels.iter().take(300).map(|r| div().py(s(2.0)).text_color(rgb(t.item)).child(if flat { r.clone() } else { r.rsplit('/').next().unwrap_or(r).to_string() }));
+        let more = (n > 300).then(|| div().py(s(2.0)).quiet(t.dim).child(format!("ほか {} 件", n - 300)));
+        div().flex().flex_col().min_h_0()
+            .child(div().flex_none().child(ask).child(words::DELETE_NOTE))
+            .child(div().id("doomed").flex_1().min_h_0().overflow_y_scroll().px(s(10.0)).py(s(4.0)).rounded(s(t.r_button)).bg(rgb(t.field)).children(rows).children(more))
+            .child(div().flex_none().flex().justify_end().gap(s(6.0))
+                .child(button("keep-files", words::CANCEL).h(s(28.0)).px(s(12.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
+                .child(main_button("delete-files", listing::fill(if pictures { words::DELETE_PICTURES } else { words::DELETE_FILES }, &[&n])).on_click(cx.listener(|m, _, w, cx| m.delete_now(w, cx)))))
     }
 
     fn quit_body(&self, cx: &mut Context<Self>) -> Div {
