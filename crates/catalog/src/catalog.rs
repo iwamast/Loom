@@ -808,11 +808,11 @@ mod tests {
         assert!(t.c.sync_paths(&d).unwrap().is_empty());
         t.p.exclude.clear();
         // From a text file, which is read again when it is written.
-        fs::write(t.p.abs("no.txt"), "*.png\n!new.png\nno.txt\n").unwrap();
+        fs::write(t.p.abs("no.txt"), "*.fbx\n*.hda\n!c.hda\nno.txt\n").unwrap();
         t.p.exclude_file = Some("no.txt".into());
         t.c.set_skip(&t.p);
         t.c.sync_all().unwrap();
-        assert_eq!(names(&t.c), ["Tex", "Tex/Sub", "Tex/Sub/b.fbx", "Tex/Sub/new.png", "Tex/c.hda"]);
+        assert_eq!(names(&t.c), ["Tex", "Tex/Sub", "Tex/Sub/new.png", "Tex/a.png", "Tex/c.hda"]);
         assert!(!t.c.skip_changed());
         fs::write(t.p.abs("no.txt"), "Sub/").unwrap();
         assert!(t.c.skip_changed());

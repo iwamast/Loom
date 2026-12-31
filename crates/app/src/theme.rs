@@ -201,7 +201,10 @@ impl Theme {
             t.selected = (37..100).map(|i| mix(look.accent, 0, i as f32 / 100.0)).find(|c| contrast(LIT, *c) >= 4.8).unwrap();
             // From a pale colour of a scene it would be like the gray of the headings.
             if scene.is_some() && (0.08..0.25).contains(&saturation(t.selected)) {
-                t.selected = (10..40).rev().map(|l| hsl(hue(look.accent), 0.38, l as f32 / 100.0)).find(|c| contrast(LIT, *c) >= 4.8).unwrap();
+                // Not that much in red, which stands for errors.
+                let h = hue(look.accent);
+                let sat = if (30.0..330.0).contains(&h) { 0.38 } else { 0.2 };
+                t.selected = (10..40).rev().map(|l| hsl(h, sat, l as f32 / 100.0)).find(|c| contrast(LIT, *c) >= 4.8).unwrap();
             }
             t.focus = mix(look.accent, 0xffffff, 0.4);
         }
