@@ -16,7 +16,7 @@ pub struct Thumb {
     pub float: bool,
 }
 
-fn reader(path: &Path) -> Result<ImageReader<BufReader<std::fs::File>>> {
+pub(crate) fn reader(path: &Path) -> Result<ImageReader<BufReader<std::fs::File>>> {
     let mut r = ImageReader::open(path)?.with_guessed_format()?;
     // The default 512 MiB limit rejects 8K float images; the worker's budget guards memory instead.
     r.no_limits();
@@ -119,16 +119,19 @@ fn tonemap(v: f32) -> u8 {
     (s * 255.0 + 0.5) as u8
 }
 
+/// Light as it is written for screens. What is brighter than white is white.
+pub fn screen(v: f32) -> f32 {
+    let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
 /// Eight bits for each channel, with the longer side no longer than `max`. Light in floats is written as on screen.
 pub fn rgba(path: &Path, max: u32) -> Result<image::RgbaImage> {
     let img = decode(path, true)?.img;
     let img = match img {
         DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
             let i = img.into_rgba32f();
-            let screen = |v: f32| {
-                let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
-                raw(if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })
-            };
+            let screen = |v: f32| raw(screen(v));
             ImageBuffer::from_fn(i.width(), i.height(), |x, y| { let p = i.get_pixel(x, y).0; image::Rgba([screen(p[0]), screen(p[1]), screen(p[2]), raw(p[3])]) })
         }
         i => i.into_rgba8(),

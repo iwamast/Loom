@@ -12,13 +12,20 @@ pub enum Coat {
 }
 
 /// One slot of a mesh in Unreal: its name, the one it had in the file, and what is on it.
-pub type Slot = (String, String, Option<Coat>);
+pub type Slot<T = Coat> = (String, String, Option<T>);
 
-/// Several things of one name that do not look the same tell nothing: these have `None`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Looks {
-    materials: HashMap<String, Option<Coat>>,
-    meshes: HashMap<String, Option<Vec<Slot>>>,
+/// Several things of one name that do not look the same tell nothing: these have `None`. With something else than a
+/// `Coat`, that is what is found by the same names.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Looks<T = Coat> {
+    materials: HashMap<String, Option<T>>,
+    meshes: HashMap<String, Option<Vec<Slot<T>>>>,
+}
+
+impl<T> Default for Looks<T> {
+    fn default() -> Self {
+        Self { materials: HashMap::new(), meshes: HashMap::new() }
+    }
 }
 
 /// As Unreal names it when it takes in a file. Upper and lower case are the same to it.
@@ -32,12 +39,12 @@ fn put<T: PartialEq>(all: &mut HashMap<String, Option<T>>, name: &str, v: T) {
     all.entry(plain(name)).and_modify(|o| if o.as_ref() != Some(&v) { *o = None }).or_insert(Some(v));
 }
 
-impl Looks {
-    pub fn material(&mut self, name: &str, coat: Coat) {
+impl<T: PartialEq> Looks<T> {
+    pub fn material(&mut self, name: &str, coat: T) {
         put(&mut self.materials, name, coat);
     }
 
-    pub fn mesh(&mut self, name: &str, slots: Vec<Slot>) {
+    pub fn mesh(&mut self, name: &str, slots: Vec<Slot<T>>) {
         put(&mut self.meshes, name, slots.into_iter().map(|(a, b, c)| (plain(&a), plain(&b), c)).collect());
     }
 
@@ -47,7 +54,7 @@ impl Looks {
 
     /// The material of that name; if there is none, what the mesh with the name of the file has in that slot.
     /// `only`: the model has no other, so that it goes with the only slot of the mesh whatever their names are.
-    pub fn of(&self, model: &str, material: &str, only: bool) -> Option<&Coat> {
+    pub fn of(&self, model: &str, material: &str, only: bool) -> Option<&T> {
         let name = plain(material);
         if let Some(Some(c)) = self.materials.get(&name) {
             return Some(c);
@@ -56,6 +63,9 @@ impl Looks {
         slots.iter().find(|s| s.1 == name).or_else(|| slots.iter().find(|s| s.0 == name)).or_else(|| slots.first().filter(|_| only && slots.len() == 1))?.2.as_ref()
     }
 
+}
+
+impl Looks {
     /// Tells whether a model would look different from when it was last drawn.
     pub fn sign(&self, model: &str, materials: &[String]) -> u64 {
         let all: Vec<_> = materials.iter().map(|m| self.of(model, m, materials.len() == 1)).collect();
@@ -72,7 +82,7 @@ mod tests {
     #[test]
     fn found_by_name() {
         let (red, blue, green) = (Coat::Color([255, 0, 0]), Coat::Color([0, 0, 255]), Coat::Picture("D:/g.png".into(), 7));
-        let mut l = Looks::default();
+        let mut l = Looks::<Coat>::default();
         l.material("MI_Roof", red.clone());
         l.material("MI_Twice", red.clone());
         l.material("MI_Twice", blue.clone());

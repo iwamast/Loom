@@ -12,6 +12,7 @@ fast_image_resize = "6.2.0"
 glam = "0.30"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tga", "tiff", "hdr", "exr"] }
 rayon = "1.12"
+serde.workspace = true
 tobj = "4.0.5"
 ufbx = "0.11.8"
 

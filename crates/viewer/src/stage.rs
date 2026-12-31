@@ -570,7 +570,7 @@ impl Pipes {
                 // Without UVs there are no pictures either, and it does not matter what is read there.
                 pass.set_vertex_buffer(2, m.uvs.as_ref().unwrap_or(&m.corners).slice(..));
                 if s.stage.paint == Paint::Clay {
-                    pass.set_bind_group(1, dress.of(None), &[]);
+                    pass.set_bind_group(1, &dress.plain, &[]);
                     self.model(&mut pass, m, lod);
                 } else {
                     pass.set_vertex_buffer(0, m.corners.slice(..));
@@ -582,7 +582,7 @@ impl Pipes {
                         }
                     }
                 }
-                pass.set_bind_group(1, dress.of(None), &[]);
+                pass.set_bind_group(1, &dress.plain, &[]);
                 pass.set_vertex_buffer(2, self.person.0.slice(..));
             } else {
                 if let Some((b, x)) = &colors {
@@ -663,6 +663,7 @@ impl Pipes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clio_viewer::Cover;
     use crate::gpu::tests::read;
 
     const SIZE: (u32, u32) = (640, 400);
@@ -783,7 +784,7 @@ mod tests {
         let (sky, strip) = crate::skin::panorama(&g, &f).unwrap();
         let px = |x: usize| strip[(128 * 512 + x) * 3];
         assert!(px(384) > 200 && px(128) < 60 && px(256) < 60, "{} {} {}", px(384), px(128), px(256));
-        let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &[], Paint::Clay);
+        let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &[], &[], Paint::Clay);
         let shot = |yaw: f32, turn: f32, ev: f32, back: bool| {
             let stage = Stage { grid: false, person: false, light: clio_viewer::Light { image: Some(f.clone()), turn, ev, back }, ..Default::default() };
             let mut cam = Orbit { yaw, pitch: 0.0, ..Default::default() };
@@ -831,27 +832,31 @@ mod tests {
         let model = clio_media::model::load(&p).unwrap();
         let m = upload(&g, &model, None).unwrap();
         let skin = || vec![Some(std::sync::Arc::new(crate::skin::load(&g, &d.path().join("a.png")).unwrap()))];
-        let shot = |paint: Paint, skins: &[Option<std::sync::Arc<crate::skin::Skin>>]| {
+        let shot = |paint: Paint, skins: &[Option<std::sync::Arc<crate::skin::Skin>>], covers: &[Option<Cover>]| {
             let stage = Stage { grid: false, person: false, paint, view: View::Front, ..Default::default() };
             let mut cam = Orbit { view: View::Front, ..Default::default() };
             cam.frame(m.center(), m.radius(), SIZE);
-            let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), skins, paint);
+            let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), skins, covers, paint);
             let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
             pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky: None, pose: None });
             let p = read(&g, &t);
             // Left and right half of the first quad above, its right half below, and the second.
             [(180, 150), (290, 150), (290, 250), (420, 200)].map(|(x, y)| { let c = p[y * 640 + x]; [c[0], c[1], c[2]] })
         };
-        let v = shot(Paint::Materials, &skin());
+        let v = shot(Paint::Materials, &skin(), &[]);
         assert!(v[0] == [0x13; 3] && v[1][0] > 150 && v[1][1] < 10 && v[2][1] > 150 && v[2][0] < 10 && v[3][2] > 150 && v[3][0] < 10, "{v:?}");
         // Until the picture is there, or if it never comes: grey, and nothing is cut.
-        let v = shot(Paint::Materials, &[None]);
+        let v = shot(Paint::Materials, &[None], &[]);
         assert!(v[0] == v[1] && v[0][0].abs_diff(v[0][2]) < 16 && v[0][0] > 100 && v[3][2] > 150, "{v:?}");
-        let v = shot(Paint::Slots, &[]);
+        let v = shot(Paint::Slots, &[], &[]);
         assert!(v[0] == v[1] && v[1] == v[2] && (0..3).any(|i| v[2][i].abs_diff(v[3][i]) > 60), "{v:?}");
-        assert_eq!(v, shot(Paint::Slots, &skin()));
+        assert_eq!(v, shot(Paint::Slots, &skin(), &[]));
+        // What Unreal has on them comes first; holes stay, and a picture that is not there changes nothing.
+        let v = shot(Paint::Materials, &skin(), &[Some(Cover::Color([0, 0, 255])), Some(Cover::Picture(0))]);
+        assert!(v[0] == [0x13; 3] && v[1][2] > 150 && v[1][0] < 10 && v[3][2] < 10, "{v:?}");
+        assert_eq!(shot(Paint::Materials, &skin(), &[Some(Cover::Picture(9)), None]), shot(Paint::Materials, &skin(), &[]));
         // Without a paint it is what it always was.
-        let c = shot(Paint::Clay, &skin());
+        let c = shot(Paint::Clay, &skin(), &[]);
         assert!(c[0] == c[3] && c[0][0] > 100);
     }
 
@@ -1093,7 +1098,7 @@ mod tests {
             cam.frame(m.center(), m.radius(), size);
             cam.zoom(1.3, m.center());
             let stage = Stage { paint, wire, light: clio_viewer::Light { image: light.then(|| pano.into()), turn, ev: 0.0, back: true }, ..Default::default() };
-            let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &skins, paint);
+            let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &skins, &[], paint);
             let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
             let (mut targets, mut v) = (None, vec![]);
             for _ in 0..40 {

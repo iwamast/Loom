@@ -3,7 +3,7 @@
 use crate::gpu::{DEPTH, Gpu, SAMPLES};
 use anyhow::{Result, bail};
 use clio_media::model::Material;
-use clio_viewer::{Paint, STRIP};
+use clio_viewer::{Cover, Paint, STRIP};
 use glam::Vec3;
 use rayon::prelude::*;
 use std::path::Path;
@@ -41,12 +41,18 @@ pub struct Extra {
     white: wgpu::TextureView,
 }
 
-/// Every material of a model, ready to be drawn. The first is for what has none.
-pub struct Dress(Vec<wgpu::BindGroup>);
+/// Every material of a model, ready to be drawn.
+pub struct Dress {
+    /// The grey that everything has without one.
+    pub plain: wgpu::BindGroup,
+    all: Vec<wgpu::BindGroup>,
+    /// There are no materials: the only one of `all` stands for them.
+    one: bool,
+}
 
 impl Dress {
     pub fn of(&self, material: Option<u32>) -> &wgpu::BindGroup {
-        material.and_then(|i| self.0.get(i as usize + 1)).unwrap_or(&self.0[0])
+        material.or(self.one.then_some(0)).and_then(|i| self.all.get(i as usize)).unwrap_or(&self.plain)
     }
 }
 
@@ -275,8 +281,11 @@ impl Extra {
         }
     }
 
-    /// `skins` as in `Model::textures`, those that are there.
-    pub fn dress(&self, g: &Gpu, materials: &[Material], uvs: bool, skins: &[Option<Arc<Skin>>], paint: Paint) -> Dress {
+    /// `skins` as in `Model::textures` and then for `covers`, those that are there.
+    pub fn dress(&self, g: &Gpu, materials: &[Material], uvs: bool, skins: &[Option<Arc<Skin>>], covers: &[Option<Cover>], paint: Paint) -> Dress {
+        let bare = [Material::default()];
+        let one = materials.is_empty() && paint == Paint::Materials;
+        let materials = if one { &bare[..] } else { materials };
         let sampler = g.device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -301,8 +310,7 @@ impl Extra {
                 ],
             })
         };
-        let mut v = vec![make([0.0; 3], None, None, false)];
-        v.extend(materials.iter().enumerate().filter(|_| paint != Paint::Clay).map(|(i, m)| {
+        let all = materials.iter().enumerate().filter(|_| paint != Paint::Clay).map(|(i, m)| {
             if paint == Paint::Slots {
                 return make(sign(i), None, None, true);
             }
@@ -312,14 +320,19 @@ impl Extra {
                 // The same picture without an alpha channel says nothing about holes.
                 false => (m.cut != m.base).then_some((s, 2.0)),
             });
-            match (skin(m.base), m.color) {
+            let cover = covers.get(i).copied().flatten();
+            if let Some(Cover::Color(c)) = cover {
+                return make(c.map(|v| light(v as f32 / 255.0)), None, cut, true);
+            }
+            let over = if let Some(Cover::Picture(n)) = cover { skin(Some(n as u32)) } else { None };
+            match (over.or_else(|| skin(m.base)), m.color) {
                 (Some(s), _) => make([1.0; 3], Some(s), cut, true),
                 // Next to a picture the colour is often black, and means nothing.
                 (None, Some(c)) if m.base.is_none() => make(c, None, cut, true),
                 _ => make([0.0; 3], None, cut, false),
             }
-        }));
-        Dress(v)
+        }).collect();
+        Dress { plain: make([0.0; 3], None, None, false), all, one }
     }
 
     /// For one of the two pipelines. Without a panorama there is still something in its place.

@@ -24,6 +24,7 @@ mod places;
 mod play;
 mod model;
 mod quick;
+mod skins;
 mod setup;
 mod shelf;
 mod rules;

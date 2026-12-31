@@ -53,6 +53,7 @@ pub(super) struct Materials {
     pub front: bool,
     pub uproject: Option<PathBuf>,
     pub list: Option<Listing>,
+    pub known: super::skins::Known,
     /// The list has been looked for, whether or not there is one.
     read: bool,
     /// Counts the readings; only the last one matters.
@@ -91,7 +92,7 @@ impl Materials {
             m.sift_materials(cx)
         }).detach();
         Self {
-            open: false, front: false, uproject: None, list: None, read: false, asked: 0, chosen: 0, error: None, failed: None, run: None, next: None, only: Only::All, folder: None, search, shown: vec![], counts: [0; 6], at: None,
+            open: false, front: false, uproject: None, list: None, known: Default::default(), read: false, asked: 0, chosen: 0, error: None, failed: None, run: None, next: None, only: Only::All, folder: None, search, shown: vec![], counts: [0; 6], at: None,
             scroll: UniformListScrollHandle::new(), slider: Rc::default(), adding: None, asks: vec![],
             mine: clio_catalog::config_dir().map_or_else(|_| Store::default(), |d| Store::load(&d).0), my: vec![], my_counts: HashMap::new(),
         }
@@ -203,7 +204,7 @@ impl Main {
         let Some(p) = self.find_uproject() else {
             self.ue.read = self.loaded;
             if self.loaded {
-                self.give_looks();
+                self.give_looks(cx);
             }
             return;
         };
@@ -236,7 +237,7 @@ impl Main {
                 }
                 // While it cannot be read, the pictures stay as they are.
                 if m.ue.error.is_none() {
-                    m.give_looks();
+                    m.give_looks(cx);
                 }
                 m.sift_materials(cx);
             });
@@ -245,10 +246,14 @@ impl Main {
     }
 
     /// Models show on their pictures what is chosen here.
-    fn give_looks(&self) {
+    fn give_looks(&mut self, cx: &mut Context<Self>) {
+        let list = self.ue.list.as_ref();
+        self.ue.known = super::skins::Known { looks: list.map(Listing::looks).unwrap_or_default(), places: list.map(Listing::places).unwrap_or_default() };
         if let Some(o) = &self.open {
-            o.engine.looks(self.ue.list.as_ref().map(Listing::looks).unwrap_or_default());
+            o.engine.looks(self.ue.known.looks.clone());
         }
+        self.sync_models(cx);
+        self.find_quick(cx);
     }
 
     pub(super) fn sift_materials(&mut self, cx: &mut Context<Self>) {
@@ -304,7 +309,7 @@ impl Main {
         match ue::save_choice(up, path, n.map(|i| m.choices[i].key())) {
             Ok(()) => {
                 (m.picked, m.stale) = (n, false);
-                self.give_looks();
+                self.give_looks(cx);
                 self.pass_on(cx);
             }
             Err(e) => self.error = Some(format!("保存できません: {e:#}")),

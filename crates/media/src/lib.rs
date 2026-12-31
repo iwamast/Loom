@@ -5,6 +5,7 @@ pub mod model;
 pub mod places;
 pub mod roles;
 pub mod tex;
+pub mod tones;
 use std::path::Path;
 
 pub fn is_mesh(p: &Path) -> bool {

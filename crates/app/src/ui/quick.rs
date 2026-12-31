@@ -2,8 +2,11 @@
 //! child window. GPUI cannot draw on top of that window, so all controls sit around it.
 use super::details::kind_name;
 use super::frame::{button, icon_button, text};
+use super::light::unread;
+use super::panel::{check, joined, paints, segment};
+use super::skins::{Asked, Sought, chart, depth, material_list, path_text, seek, tone_facts, tone_range};
 use super::*;
-use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts};
+use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts, Paint, Stage};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -38,7 +41,11 @@ struct Item {
 #[derive(Default)]
 pub struct QuickLook {
     item: Option<Item>,
+    /// How pictures are shown, and how models are.
     opts: Opts,
+    pub stage: Stage,
+    sought: Sought,
+    asked: Asked,
     zoom: f32,
     viewer: Option<Client>,
     _events: Option<Task<()>>,
@@ -86,7 +93,11 @@ impl Main {
         self.quick._events = Some(cx.spawn(async move |this, cx| {
             while let Some(e) = rx.next().await {
                 let r = this.update(cx, |m, cx| {
+                    let new = matches!(e, ViewerEvent::Loaded { .. });
                     m.viewer_event(e);
+                    if new {
+                        m.find_quick(cx);
+                    }
                     cx.notify();
                 });
                 if r.is_err() {
@@ -122,8 +133,14 @@ impl Main {
                 }
             }
             ViewerEvent::Zoom(z) => q.zoom = z,
+            ViewerEvent::Texture { seq, n, error } => if q.item.as_ref().is_some_and(|i| i.seq == seq) {
+                if let Some(s) = q.sought.skins.get_mut(n) {
+                    (s.done, s.error) = (true, error.map(|e| unread(&e)));
+                }
+            },
+            ViewerEvent::Tones { path, tones } => q.asked.hear(path, tones.map_err(|e| unread(&e))),
             // Only in a window for models.
-            ViewerEvent::Speed(_) | ViewerEvent::Flaws { .. } | ViewerEvent::Texture { .. } | ViewerEvent::Turned(_) | ViewerEvent::Frame { .. } | ViewerEvent::Panorama { .. } | ViewerEvent::NoPanorama { .. } => {}
+            ViewerEvent::Speed(_) | ViewerEvent::Flaws { .. } | ViewerEvent::Turned(_) | ViewerEvent::Frame { .. } | ViewerEvent::Panorama { .. } | ViewerEvent::NoPanorama { .. } => {}
             ViewerEvent::Exited => {
                 log(|| "viewer exited".into());
                 (q.viewer, q.hwnd) = (None, 0);
@@ -157,6 +174,10 @@ impl Main {
         self.quick.generation += 1;
         let seq = self.quick.seq;
         self.quick.opened_at = Some(std::time::Instant::now());
+        self.quick.asked = Asked::default();
+        if !keep {
+            self.quick.sought = Sought::default();
+        }
         let mut load = Load::Waiting;
         if !matches!(e.kind, Kind::Image | Kind::Mesh) {
             load = Load::Failed(String::new());
@@ -169,6 +190,11 @@ impl Main {
         } else if let Err(e) = self.start_viewer(cx) {
             load = Load::Failed(format!("表示用プロセスを起動できません: {e:#}"));
         } else {
+            if e.kind == Kind::Mesh {
+                // The window of a model may have changed it.
+                self.quick.stage.paint = self.paint_of_models();
+                self.tell_quick();
+            }
             self.quick.send(&Cmd::Open { seq, path, keep });
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PATIENCE).await;
@@ -227,6 +253,55 @@ impl Main {
         cx.notify();
     }
 
+    /// Of a model there is nothing to see here but the model.
+    fn tell_quick(&mut self) {
+        let t = th();
+        let st = &mut self.quick.stage;
+        (st.quick, st.grid, st.numbers, st.person) = (true, false, false, false);
+        (st.ground, st.ink, st.font) = (t.quick, t.quick, t.font.family.to_string());
+        let st = st.clone();
+        self.quick.send(&Cmd::Stage(st));
+    }
+
+    fn set_stage(&mut self, f: impl FnOnce(&mut Stage), cx: &mut Context<Self>) {
+        let before = self.quick.stage.paint;
+        f(&mut self.quick.stage);
+        self.tell_quick();
+        let now = self.quick.stage.paint;
+        self.keep_paint(now);
+        if now != before && now == Paint::Materials {
+            self.find_quick(cx);
+        }
+        cx.notify();
+    }
+
+    /// Looks for the pictures of the model that is seen, and has them read if they are to be seen.
+    pub(super) fn find_quick(&mut self, cx: &mut Context<Self>) {
+        let Some((rel, seq, info)) = self.quick.item.as_ref().and_then(|i| if let Load::Done(x) = &i.load { Some((i.rel.clone(), i.seq, x.clone())) } else { None }) else { return };
+        let Some(root) = self.open.as_ref().map(|o| o.project.root.clone()).filter(|_| !info.slots.is_empty()) else { return };
+        let (near, path) = (self.near(&rel, &info), self.open.as_ref().unwrap().project.abs(&rel));
+        let job = cx.background_executor().spawn(async move { seek(&root, &path, &rel, &info, near) });
+        cx.spawn(async move |this, cx| {
+            let found = job.await;
+            let _ = this.update(cx, |m, cx| if m.quick.item.as_ref().is_some_and(|i| i.seq == seq) {
+                m.quick.sought = found;
+                if m.quick.stage.paint == Paint::Materials {
+                    let c = m.quick.sought.textures(seq);
+                    m.quick.send(&c);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn ask_quick(&mut self, p: PathBuf, cx: &mut Context<Self>) {
+        if let Some(c) = self.quick.asked.turn(p) {
+            self.quick.send(&c);
+        }
+        cx.notify();
+    }
+
     fn quick_step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
         let before = self.tabs.cur().anchor.clone();
         if self.quick.item.as_ref().map(|i| &i.rel) != before.as_ref() {
@@ -247,6 +322,18 @@ impl Main {
             }
             return;
         }
+        let mesh = self.quick.item.as_ref().and_then(|i| self.entry(&i.rel)).is_some_and(|e| e.kind == Kind::Mesh);
+        if mesh {
+            let paint = |p: Paint| move |s: &mut Stage| (s.look, s.paint) = (Look::Lit, p);
+            match e.keystroke.key.as_str() {
+                "l" => return self.set_stage(paint(Paint::Clay), cx),
+                "t" => return self.set_stage(paint(Paint::Materials), cx),
+                "w" => return self.set_stage(|s| s.wire = !s.wire, cx),
+                "u" => return self.set_stage(|s| s.look = if s.look == Look::Uv { Look::Lit } else { Look::Uv }, cx),
+                "r" | "g" | "b" | "a" | "[" | "]" | "1" => return,
+                _ => {}
+            }
+        }
         let channel = |n: u8| move |o: &mut Opts| o.channel = if o.channel == n { 0 } else { n };
         match e.keystroke.key.as_str() {
             "space" | "escape" if !e.is_held => self.close_quick(cx),
@@ -263,9 +350,6 @@ impl Main {
             "b" => self.set_opts(channel(3), cx),
             "a" => self.set_opts(channel(4), cx),
             "t" => self.set_opts(|o| o.tiles = o.tiles % 3 + 1, cx),
-            "l" => self.set_opts(|o| o.look = Look::Lit, cx),
-            "w" => self.set_opts(|o| o.look = if o.look == Look::Wire { Look::Lit } else { Look::Wire }, cx),
-            "u" => self.set_opts(|o| o.look = if o.look == Look::Uv { Look::Lit } else { Look::Uv }, cx),
             "[" => self.set_opts(|o| o.ev -= 0.5, cx),
             "]" => self.set_opts(|o| o.ev += 0.5, cx),
             "f" => self.quick.send(&Cmd::Fit),
@@ -404,17 +488,27 @@ impl Main {
                 .child(button("fit", "全体").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))))
                 .child(button("actual", "100%").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::ActualSize))));
         } else if e.kind == Kind::Mesh {
-            for (n, (look, label)) in [(Look::Lit, "Lit"), (Look::Wire, "Wire"), (Look::Uv, "UV")].into_iter().enumerate() {
-                bar = bar.child(on(button(("look", n), label), o.look == look).px(s(10.0)).on_click(cx.listener(move |m, _, _, cx| m.set_opts(|o| o.look = look, cx))));
-            }
-            bar = bar.child(gap()).child(button("fit", "視点を戻す").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))))
+            // As above the picture of the window for models.
+            let (st, bare) = (&self.quick.stage, info.is_some_and(|i| !i.colors));
+            let uv = st.look == Look::Uv;
+            let mut looks: Vec<_> = paints(true).into_iter().map(|(id, word, paint)| {
+                let off = paint == Paint::Colors && bare;
+                let now = !uv && !off && (st.paint == paint || paint == Paint::Clay && st.paint == Paint::Colors && bare);
+                let (d, now) = segment(id, word, now, off);
+                let d = d.px(s(7.0)).debug_selector(move || format!("quick-{id}"));
+                (if off { d } else { d.on_click(cx.listener(move |m, _, _, cx| m.set_stage(|s| (s.look, s.paint) = (Look::Lit, paint), cx))) }, now)
+            }).collect();
+            let (d, now) = segment("uv", words::UV, uv, false);
+            looks.push((d.px(s(7.0)).on_click(cx.listener(|m, _, _, cx| m.set_stage(|s| s.look = Look::Uv, cx))), now));
+            bar = bar.h_auto().min_h(s(TOOLS_H)).py(s(4.0)).flex_wrap().child(joined(looks))
+                .child(check("wire", words::WIRE, st.wire).when(uv, |d| d.opacity(0.4)).on_click(cx.listener(|m, _, _, cx| m.set_stage(|s| s.wire = !s.wire, cx)))).child(gap()).child(button("fit", "視点を戻す").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))))
                 .child(button("open-model", "3D ビューアで開く").on_click({
                     let rel = e.rel.clone();
                     cx.listener(move |m, _, _, cx| m.open_model(&rel, cx))
                 }));
-            help = match (o.look, info) {
-                (Look::Uv, Some(i)) if i.uv_sets == 0 => "このモデルには UV がありません",
-                (Look::Uv, _) => "青: 表向き　橙: 反転した面",
+            help = match (uv, info) {
+                (true, Some(i)) if i.uv_sets == 0 => words::NO_UV,
+                (true, _) => "青: 表向き　橙: 反転した面",
                 _ => "",
             };
         }
@@ -424,45 +518,55 @@ impl Main {
     fn quick_facts(&self, e: &Entry, info: Option<Info>, cx: &mut Context<Self>) -> Div {
         let t = th();
         let place = self.open.as_ref().map_or(String::new(), |o| o.project.display_path(e.rel.rsplit_once('/').map_or("", |(d, _)| d), self.prefs.full_paths));
-        let mut rows = vec![("種類", if e.kind == Kind::Other { kind_name(e) } else { format!("{}（{}）", kind_name(e), e.ext().to_uppercase()) }), ("場所", place)];
+        // Each part stands by itself, with room between them.
+        let kind = if e.kind == Kind::Other { kind_name(e) } else { format!("{}（{}）", kind_name(e), e.ext().to_uppercase()) };
+        let mut parts: Vec<Vec<(&'static str, String)>> = vec![vec![("種類", kind), ("場所", place), ("サイズ", listing::file_size(e.size)), ("更新日時", local_time(e.mtime))]];
         // What the thumbnail worker knows already stands in until the viewer has read the file.
         let i = info.unwrap_or_else(|| Info {
             width: e.meta.width.unwrap_or(0), height: e.meta.height.unwrap_or(0), bits: e.meta.bits.unwrap_or(0) as _, channels: e.meta.channels.unwrap_or(0) as _, float: e.meta.float,
             triangles: e.meta.triangles.unwrap_or(0), vertices: e.meta.vertices.unwrap_or(0), parts: e.meta.parts.unwrap_or(0), materials: u32::MAX, ..Default::default()
         });
         if e.kind == Kind::Image && i.width > 0 {
-            rows.push(("解像度", format!("{} × {}", i.width, i.height)));
-            rows.push(("ビット深度", format!("{} bit{} × {} ch", i.bits, if i.float { " float" } else { "" }, i.channels)));
-            rows.push(("表示倍率", format!("{:.0}%", self.quick.zoom * 100.0)));
+            let mut v = match &i.tones {
+                Some(t) => tone_facts(t),
+                None => vec![(words::RESOLUTION, format!("{} × {}", i.width, i.height)), (words::BIT_DEPTH, depth(i.bits, i.float, i.channels)), (words::SPACE, "…".into())],
+            };
+            v.push(("表示倍率", format!("{:.0}%", self.quick.zoom * 100.0)));
+            parts.push(v);
         }
         if e.kind == Kind::Mesh && i.triangles > 0 {
-            rows.push(("頂点", listing::thousands(i.vertices)));
-            rows.push(("三角形", listing::thousands(i.triangles)));
+            parts.extend(i.size.map(|s| dimensions(s, i.meters)));
+            parts.push(vec![("三角形", listing::thousands(i.triangles)), ("頂点", listing::thousands(i.vertices))]);
             let known = i.materials != u32::MAX;
-            rows.push(("マテリアル", if known { i.materials.to_string() } else { "…".into() }));
-            rows.push(("UV", match i.uv_sets {
-                _ if !known => "…".into(),
-                0 => "なし".into(),
-                n => format!("{n} セット"),
-            }));
-            rows.push(("メッシュ数", i.parts.to_string()));
-            if let Some(s) = i.size {
-                rows.push(("寸法", dimensions(s, i.meters)));
-            }
+            parts.push(vec![
+                ("マテリアル", if known { i.materials.to_string() } else { "…".into() }),
+                ("UV", match i.uv_sets {
+                    _ if !known => "…".into(),
+                    0 => "なし".into(),
+                    n => format!("{n} セット"),
+                }),
+                ("メッシュ数", i.parts.to_string()),
+            ]);
         }
         if let Some(t) = i.takes.first() {
             let first = super::play::length(t, i.fps);
-            rows.push(("アニメーション", if i.takes.len() > 1 { format!("{} 本。最初は {first}", i.takes.len()) } else { first }));
+            parts.push(vec![("アニメーション", if i.takes.len() > 1 { format!("{} 本。最初は {first}", i.takes.len()) } else { first })]);
         }
-        rows.push(("サイズ", listing::file_size(e.size)));
-        rows.push(("更新日時", local_time(e.mtime)));
-        let rows = rows.into_iter().map(|(k, v)| {
+        let group = || div().flex_none().flex().flex_col().gap(s(6.0));
+        let row = |(k, v): (&'static str, String)| {
+            let v = if k == "場所" { path_text(&v).into_any_element() } else { v.into_any_element() };
             div().flex().gap(s(8.0)).child(div().w(s(84.0)).flex_none().quiet(t.faint).child(k))
                 .child(div().flex_1().min_w_0().pt(s(1.0)).font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(v))
-        });
+        };
+        let title = |x: &'static str| div().text_size(s(t.size_small)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.heading)).child(x);
+        let mut rows: Vec<Div> = parts.into_iter().map(|p| group().children(p.into_iter().map(row))).collect();
+        rows.extend(i.tones.as_ref().map(|x| group().child(title(words::HISTOGRAM)).child(chart(x, self.quick.opts.channel)).children(tone_range(x).into_iter().map(row))));
+        let root = self.open.as_ref().map(|o| o.project.root.clone()).unwrap_or_default();
+        let worn = material_list(&i, &self.quick.sought, &root, &self.quick.asked, Self::ask_quick, cx);
+        rows.extend((!worn.is_empty()).then(|| group().child(title(words::MATERIALS)).children(worn)));
         let help: &[&str] = match e.kind {
             Kind::Image => &["ドラッグ　移動", "ホイール　拡大・縮小", "R G B A　チャンネル", "T　タイル表示", "[ ]　明るさ", "F　全体　　1　等倍"],
-            Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　W　Wire　　U　UV", "F　視点を戻す", "Enter　3D ビューアで開く"],
+            Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　T　テクスチャ　　U　UV", "W　ワイヤー", "F　視点を戻す", "Enter　3D ビューアで開く"],
             _ => &[],
         };
         let help: Vec<_> = help.iter().chain(&["← →　前後のアセット", "Space / Esc　閉じる"]).copied().collect();
@@ -475,23 +579,26 @@ impl Main {
                     .child(help)
                     .child(icon_button("close-quick", "close", "閉じる（Space / Esc）", false).on_click(cx.listener(|m, _, _, cx| m.close_quick(cx)))),
             )
-            .child(div().id("quick-facts").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(s(6.0)).px(s(14.0)).py(s(6.0)).children(rows))
+            .child(div().id("quick-facts").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(s(14.0)).px(s(14.0)).py(s(6.0)).children(rows))
     }
 }
 
-/// Width (X), height (Y) and depth (Z).
-pub(super) fn dimensions(s: [f32; 3], meters: bool) -> String {
+/// Width (X), height (Y) and depth (Z), one below the other.
+fn dimensions(s: [f32; 3], meters: bool) -> Vec<(&'static str, String)> {
     let largest = s.iter().copied().fold(0.0, f32::max);
     let (f, unit) = match meters {
         true if largest < 1.0 => (100.0, " cm"),
         true => (1.0, " m"),
-        false => (1.0, "（単位の情報なし）"),
+        false => (1.0, ""),
     };
-    let n = |v: f32| {
+    let mut v: Vec<_> = [words::WIDTH, words::HEIGHT, words::DEPTH].into_iter().zip(s).map(|(w, v)| {
         let v = v * f;
-        if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.2}") }
-    };
-    format!("幅 {} × 高さ {} × 奥行 {}{unit}", n(s[0]), n(s[1]), n(s[2]))
+        (w, if v >= 100.0 { format!("{v:.0}{unit}") } else { format!("{v:.2}{unit}") })
+    }).collect();
+    if !meters {
+        v.push(("単位", "情報なし".into()));
+    }
+    v
 }
 
 #[cfg(test)]
@@ -500,8 +607,9 @@ mod tests {
 
     #[test]
     fn sizes_are_readable() {
-        assert_eq!(dimensions([12.5, 3.0, 0.25], true), "幅 12.50 × 高さ 3.00 × 奥行 0.25 m");
-        assert_eq!(dimensions([0.5, 0.25, 0.1], true), "幅 50.00 × 高さ 25.00 × 奥行 10.00 cm");
-        assert_eq!(dimensions([250.4, 1.0, 1.0], false), "幅 250 × 高さ 1.00 × 奥行 1.00（単位の情報なし）");
+        let of = |s, m| dimensions(s, m).into_iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>();
+        assert_eq!(of([12.5, 3.0, 0.25], true), ["幅 12.50 m", "高さ 3.00 m", "奥行 0.25 m"]);
+        assert_eq!(of([0.5, 0.25, 0.1], true), ["幅 50.00 cm", "高さ 25.00 cm", "奥行 10.00 cm"]);
+        assert_eq!(of([250.4, 1.0, 1.0], false), ["幅 250", "高さ 1.00", "奥行 1.00", "単位 情報なし"]);
     }
 }

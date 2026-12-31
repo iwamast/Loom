@@ -217,6 +217,18 @@ impl Listing {
         }
         l
     }
+
+    /// Where Unreal has the materials of models.
+    pub fn places(&self) -> Looks<String> {
+        let mut l = Looks::default();
+        for m in &self.materials {
+            l.material(&m.name, m.path.clone());
+        }
+        for (path, slots) in &self.meshes {
+            l.mesh(path.rsplit('/').next().unwrap_or(path), slots.iter().map(|s| (s.slot.clone(), s.imported.clone(), s.has.clone())).collect());
+        }
+        l
+    }
 }
 
 pub type Stamp = [Option<SystemTime>; 2];
@@ -546,7 +558,9 @@ mod tests {
         let (solid, name) = l.materials.iter().find(|m| m.state() == State::Solid).map(|m| (m.path.clone(), m.name.clone())).unwrap();
         v["ue_meshes"] = serde_json::json!({"/Game/E/SM_A": [{"slot": "Wall", "imported": "lambert2", "default": solid}, {"slot": "x", "imported": "x", "default": null}]});
         fs::write(&list, v.to_string()).unwrap();
-        let l = read(&up).unwrap().unwrap().looks();
+        let all = read(&up).unwrap().unwrap();
+        let (l, p) = (all.looks(), all.places());
+        assert_eq!((p.of("", &name, false), p.of("SM_A", "lambert2", false), p.of("SM_A", "x", false)), (Some(&solid), Some(&solid), None));
         assert!(matches!(l.of("nothing", &name, false), Some(Coat::Color(_))));
         // The stand-in of Unreal is no look.
         let c = |t: &str| Choice { texture: Some(t.into()), file: Some("D:/a.png".into()), ..Default::default() }.coat().is_some();

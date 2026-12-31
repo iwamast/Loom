@@ -69,6 +69,24 @@ pub const PARTS: &str = "パーツ";
 pub const BONE_COUNT: &str = "骨";
 pub const SOLID_COUNT: &str = "コリジョン";
 
+// ───── 「詳細」とクイックルック：マテリアルの一覧と、画像の情報 ─────
+/// 名前のないマテリアル
+pub const NO_NAME: &str = "（名前なし）";
+pub const NO_PICTURE: &str = "テクスチャの情報なし";
+pub const PIC_MISSING: &str = "見つかりません";
+pub const PIC_ONLINE: &str = "オンラインのみのファイルかもしれないので、読みません";
+pub const RESOLUTION: &str = "解像度";
+pub const BIT_DEPTH: &str = "ビット深度";
+pub const SPACE: &str = "カラースペース";
+/// ファイルにカラースペースの記載がないとき
+pub const SPACE_UNSAID: &str = "記載なし";
+pub const SPACE_GAMMA: &str = "ガンマ {}";
+pub const SPACE_LINEAR: &str = "リニア";
+pub const HISTOGRAM: &str = "ヒストグラム";
+pub const RANGE: &str = "値の範囲";
+/// 1 より明るい画素の割合。float の画像だけに出ます
+pub const OVER: &str = "1 を超える画素";
+
 // ───── 「詳細」：ファイル ─────
 pub const FILE: &str = "ファイル";
 pub const NAME: &str = "名前";

@@ -9,6 +9,11 @@ use clio_viewer::{Cmd, Count, Look, Paint, Stage, View};
 
 const HELP_W: f32 = 272.0;
 
+/// What can be on the surface, besides UVs laid out flat.
+pub(super) fn paints(slim: bool) -> [(&'static str, &'static str, Paint); 4] {
+    [("lit", words::LIT, Paint::Clay), ("materials", words::TEXTURES, Paint::Materials), ("slots", words::SLOTS, Paint::Slots), ("colors", if slim { words::COLORS_SHORT } else { words::COLORS }, Paint::Colors)]
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Tab {
     #[default]
@@ -232,10 +237,13 @@ impl ModelWindow {
                 .children(names.filter(|_| self.named == Some(word)).map(|v| div().px(s(6.0)).pb(s(4.0)).flex().flex_col().text_size(s(t.size_small)).text_color(rgb(t.item)).children(v.into_iter().map(|n| div().child(n))))));
         }
         let model = self.info.as_ref().zip(self.count()).map(|(i, c)| {
+            // What belongs together stands together: how large, how heavy, and what it is made of.
             let numbers = [
-                (if i.lods.is_empty() { words::TRIANGLES.to_string() } else { fill(words::TRIANGLES_LOD, &[&c.level]) }, c.triangles), (words::VERTICES.into(), c.vertices), (words::MATERIALS.into(), c.materials as u64), (words::UV_SETS.into(), c.uv_sets as u64),
-                (words::PARTS.into(), c.parts as u64), (words::BONE_COUNT.into(), i.bones as u64), (words::SOLID_COUNT.into(), i.solids.len() as u64),
+                [(if i.lods.is_empty() { words::TRIANGLES.to_string() } else { fill(words::TRIANGLES_LOD, &[&c.level]) }, c.triangles), (words::VERTICES.into(), c.vertices)].to_vec(),
+                [(words::MATERIALS.to_string(), c.materials as u64), (words::UV_SETS.into(), c.uv_sets as u64)].to_vec(),
+                [(words::PARTS.to_string(), c.parts as u64), (words::BONE_COUNT.into(), i.bones as u64), (words::SOLID_COUNT.into(), i.solids.len() as u64)].to_vec(),
             ];
+            let numbers = numbers.map(|g| g.into_iter().filter(|n| n.1 > 0).map(|(w, n)| fact(w, thousands(n), false)).collect::<Vec<_>>());
             let size = i.size.map(|_| c.size).into_iter().flat_map(|s| {
                 let (f, unit) = if s.iter().all(|v| *v < 1.0) { (100.0, "cm") } else { (1.0, "m") };
                 [words::WIDTH, words::HEIGHT, words::DEPTH].into_iter().zip(s).map(move |(w, v)| {
@@ -243,12 +251,15 @@ impl ModelWindow {
                     fact(w, if v >= 100.0 { format!("{v:.0} {unit}") } else { format!("{v:.2} {unit}") }, false)
                 })
             });
-            part(words::MODEL).children(size).children(numbers.into_iter().filter(|n| n.1 > 0).map(|(w, n)| fact(w, thousands(n), false)))
+            let groups = [size.collect::<Vec<_>>()].into_iter().chain(numbers).filter(|g| !g.is_empty());
+            part(words::MODEL).child(div().flex().flex_col().gap(s(12.0)).children(groups.map(|g| div().flex().flex_col().gap(s(4.0)).children(g))))
                 .children((!i.meters && i.size.is_some()).then(|| div().text_size(s(t.size_small)).text_color(rgb(t.warn)).child(words::NO_UNIT)))
         });
+        let worn = self.info.as_ref().map(|i| super::skins::material_list(i, &self.sought, &self.root(cx), &self.asked_of, ModelWindow::ask, cx)).filter(|w| !w.is_empty())
+            .map(|w| part(words::MATERIALS).child(div().flex().flex_col().gap(s(8.0)).children(w)));
         let i = &self.item;
         let name = i.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        div().flex().flex_col().gap(s(12.0)).children(troubles).children(model).child(part(words::FILE)
+        div().flex().flex_col().gap(s(12.0)).children(troubles).children(model).children(worn).child(part(words::FILE)
             .child(fact(words::NAME, name, true)).child(fact(words::FOLDER, i.folder.clone(), true)).child(fact(words::SIZE, listing::file_size(i.size), false)).child(fact(words::CHANGED, local_time(i.mtime), false)))
     }
 

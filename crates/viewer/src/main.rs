@@ -14,7 +14,7 @@ mod skin;
 mod stage;
 
 use camera::{Camera, Flat};
-use clio_viewer::{Cmd, Count, Event, Info, Look, Opts, Paint, STRIP, Solid, Stage, Take, Texture};
+use clio_viewer::{Cmd, Count, Cover, Event, Info, Look, Opts, Paint, STRIP, Slot, Solid, Stage, Take, Texture};
 use controls::{Button, Drag, With};
 use glam::{Vec2, Vec3};
 use gpu::{Content, Gpu};
@@ -79,9 +79,10 @@ struct State {
 /// Pictures on the surface of the model that is shown.
 #[derive(Default)]
 struct Skins {
-    /// As in `Info::textures`.
+    /// As in `Info::textures`, and then for `covers`.
     all: Vec<Option<Arc<Skin>>>,
-    /// Counts up with every change of `all`.
+    covers: Vec<Option<Cover>>,
+    /// Counts up with every change of these.
     count: u64,
     /// Also while the next model comes: it may have the same ones.
     kept: HashMap<PathBuf, (Stamp, Arc<Skin>)>,
@@ -189,7 +190,14 @@ fn command(c: Cmd) {
             s.job = Some((seq, path, keep));
             S.load.notify_one();
         }
-        Cmd::Textures { seq, files } => textures(seq, files),
+        Cmd::Textures { seq, files, covers } => textures(seq, files, covers),
+        Cmd::Tones { path } => drop(std::thread::spawn(move || {
+            // One after the other, as each may be large.
+            static ONE: Mutex<()> = Mutex::new(());
+            let _one = ONE.lock();
+            let r = std::panic::catch_unwind(|| clio_media::tones::read(&path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+            send(&Event::Tones { tones: r.map_err(|e| said(&e)), path });
+        })),
         Cmd::Opts(o) => change(|s| {
             if o.tiles != s.opts.tiles {
                 s.flat = Flat::default();
@@ -242,7 +250,12 @@ fn want_colors(s: &State) {
 /// At most so many pictures are read at once: one of 8K takes hundreds of megabytes on its way.
 const READERS: usize = 3;
 
-fn textures(seq: u64, files: Vec<Option<PathBuf>>) {
+fn said(e: &anyhow::Error) -> String {
+    if clio_media::is_busy(e) { "ほかのアプリが書き込み中です".into() } else { format!("{e:#}") }
+}
+
+fn textures(seq: u64, files: Vec<Option<PathBuf>>, covers: Vec<Option<Cover>>) {
+    let count = files.len();
     let mut jobs: Vec<(PathBuf, Stamp, Vec<usize>)> = vec![];
     for (n, p) in files.into_iter().enumerate() {
         let Some(p) = p else { continue };
@@ -257,6 +270,8 @@ fn textures(seq: u64, files: Vec<Option<PathBuf>>) {
         return;
     }
     let k = &mut s.skins;
+    k.all.resize(count, None);
+    k.covers = covers;
     (0..k.all.len()).filter(|n| !jobs.iter().any(|j| j.2.contains(n))).collect::<Vec<_>>().into_iter().for_each(|n| k.all[n] = None);
     k.kept.retain(|p, x| jobs.iter().any(|j| j.0 == *p && j.1 == x.0));
     k.wanted.clear();
@@ -294,7 +309,7 @@ fn read_skins() {
         if S.state.lock().unwrap().latest != seq {
             continue; // the model is gone
         }
-        let error = r.as_ref().err().map(|e| if clio_media::is_busy(e) { "ほかのアプリが書き込み中です".into() } else { format!("{e:#}") });
+        let error = r.as_ref().err().map(said);
         if let Ok(x) = r.map(Arc::new) {
             change(|s| if s.latest == seq {
                 for &n in &places {
@@ -345,7 +360,7 @@ type Solids = Vec<Option<Vec<Vec3>>>;
 fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Solids)> {
     // Asked for after decoding: the drawing thread starts the GPU at the same time.
     let ready = || gpu().map_err(anyhow::Error::msg);
-    if let Some(colors) = stage {
+    if let Some(colors) = stage.filter(|_| clio_media::is_mesh(path)) {
         let mut m = clio_media::model::load_with(path, colors)?;
         let rig = m.rig.take();
         let takes: Vec<Take> = rig.iter().flat_map(|r| &r.takes).map(|t| Take { name: t.name.clone(), start: t.start, end: t.end, moves: t.moves }).collect();
@@ -362,6 +377,11 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
             Count { level, triangles: c.triangles, vertices: c.vertices, parts: c.parts, materials: c.materials, uv_sets: c.uv_sets, size: (c.max - c.min).into(), blunt: c.blunt }
         };
         let first = m.count(0);
+        let screen = |v: f32| (clio_media::tex::screen(v) * 255.0 + 0.5) as u8;
+        let mut slots: Vec<Slot> = m.materials.iter().map(|x| Slot { name: x.name.clone(), base: x.base, cut: x.cut, color: x.color.map(|c| c.map(screen)) }).collect();
+        if slots.is_empty() && m.triangles > 0 {
+            slots.push(Slot::default());
+        }
         let info = Info {
             lods: m.levels.iter().map(|&l| count(l)).collect(),
             colors: m.parts.iter().any(|p| !p.job.solid && m.meshes[p.mesh as usize].colors),
@@ -374,6 +394,7 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
             size: Some((m.max - m.min).into()),
             meters: m.meters,
             textures: m.textures.iter().map(|t| Texture { rel: t.rel.clone(), abs: t.abs.clone() }).collect(),
+            slots,
             bones: rig.as_ref().map_or(0, |r| r.bones.len() as u32),
             fps: rig.as_ref().map_or(0.0, |r| r.fps),
             takes,
@@ -402,8 +423,10 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
     }
     let d = clio_media::tex::decode(path, true)?;
     let (width, height) = (d.img.width(), d.img.height());
-    let info = Info { width, height, channels: d.channels, bits: d.bits, float: d.float, ..Default::default() };
-    Ok((info, Content::Tex(ready()?.upload_texture(d, clio_media::tex::is_data(path))?), vec![]))
+    let data = clio_media::tex::is_data(path);
+    let tones = clio_media::tones::count(&d, data, clio_media::tones::space(path));
+    let info = Info { width, height, channels: d.channels, bits: d.bits, float: d.float, tones: Some(tones), ..Default::default() };
+    Ok((info, Content::Tex(ready()?.upload_texture(d, data)?), vec![]))
 }
 
 fn load_loop() {
@@ -427,7 +450,7 @@ fn load_loop() {
                 if s.latest == seq {
                     // The same file again, with the same pictures: they stay on it until somebody says otherwise.
                     if !(keep && s.shown.as_ref().is_some_and(|x| x.info.textures == info.textures)) {
-                        s.skins.all = vec![None; info.textures.len()];
+                        (s.skins.all, s.skins.covers) = (vec![None; info.textures.len()], vec![]);
                     }
                     if s.stage.as_ref().is_some_and(|t| t.paint != Paint::Materials) {
                         s.skins.kept.clear();
@@ -574,7 +597,7 @@ fn draw_loop(hwnd: isize) {
                 s.play.go(past, &shown.info.takes, shown.info.fps, speed, loops);
             }
             let zoom = s.image().map(|(i, v)| s.flat.scale(i, v));
-            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom, s.stage.clone().map(|t| (t, s.orbit, s.zoom.take(), s.sky.as_ref().map(|k| k.1.clone()))), (s.skins.count, s.skins.all.clone()), std::mem::take(&mut s.turned), s.play)
+            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom, s.stage.clone().map(|t| (t, s.orbit, s.zoom.take(), s.sky.as_ref().map(|k| k.1.clone()))), (s.skins.count, s.skins.all.clone(), s.skins.covers.clone()), std::mem::take(&mut s.turned), s.play)
         };
         if size.0 == 0 || size.1 == 0 {
             continue;
@@ -623,7 +646,7 @@ fn draw_loop(hwnd: isize) {
                         if st.paint == Paint::Colors || st.paint == Paint::Clay && sky.is_none() {
                             dress = None;
                         } else if dress.as_ref().is_none_or(|d| d.0 != key) {
-                            dress = Some((key, p.extra(g).dress(g, &m.materials, m.has_uvs(), &skins.1, st.paint)));
+                            dress = Some((key, p.extra(g).dress(g, &m.materials, m.has_uvs(), &skins.1, &skins.2, st.paint)));
                         }
                         let mut scene = stage::Scene { model: m, letters: letters.as_ref().unwrap(), cam: *cam, uv, stage: st, dress: dress.as_ref().map(|d| &d.1), sky: sky.as_deref(), pose: m.motion.is_some().then_some(&reel.pose) };
                         if let Some((f, at)) = wheel {
@@ -704,7 +727,7 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
     unsafe {
         match msg {
             // The other button is only for flying and zooming.
-            WM_RBUTTONDOWN | WM_RBUTTONUP if S.state.lock().unwrap().stage.is_none() => {}
+            WM_RBUTTONDOWN | WM_RBUTTONUP if S.state.lock().unwrap().stage.as_ref().is_none_or(|s| s.quick) => {}
             WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
                 let (x, y) = xy(lp);
                 let button = match msg {
