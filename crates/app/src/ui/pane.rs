@@ -387,7 +387,7 @@ impl Main {
             // Over the edge where it goes on.
             let left = if first { PAD - GAP / 2.0 + at * (w + GAP) } else { 0.0 };
             let right = if last { PAD - GAP / 2.0 + (at + n) * (w + GAP) } else { PAD * 2.0 + (at + n) * (w + GAP) };
-            out.push(div().absolute().top(s(GAP / 2.0)).left(s(left)).w(s(right - left)).h(s(h)).bg(rgb(t.band))
+            out.push(div().absolute().top(s(GAP / 2.0)).left(s(left)).w(s(right - left)).h(s(h)).bg(rgb(t.raised_edge))
                 .when(first, |d| d.rounded_l(r)).when(last, |d| d.rounded_r(r)));
         }
         out

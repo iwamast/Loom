@@ -674,6 +674,12 @@ impl Main {
         let name = self.shown_name(e).to_string();
         self.files.plan.take();
         let stem = if e.kind == Kind::Dir || sets::is_set(&rel) { name.len() } else { name.rfind('.').filter(|i| *i > 0).unwrap_or(name.len()) };
+        // The box may be below the edge.
+        let v = self.tabs.cur();
+        if let Some(i) = v.items.iter().position(|r| *r == rel).filter(|_| v.id == view) {
+            let row = if v.p.view == ViewMode::Tile { i / self.columns(window) } else { i };
+            v.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
         self.files.renaming = Some((view, rel));
         self.rename_input.update(cx, |s, cx| {
             s.set_text(&name, cx);
@@ -768,13 +774,14 @@ impl Main {
             let bad = p.bad.is_some();
             let (head, end) = p.new.split_at(p.head.min(p.new.len()));
             div().flex().flex_col().child(div().flex().min_w_0()
-                .child(div().min_w_0().truncate().text_color(rgb(if bad { t.warn } else { t.strong })).child(head.to_string()))
-                .child(div().flex_none().text_color(rgb(if bad { t.warn } else { t.dim })).child(end.to_string())))
-                .children(p.bad.map(|b| div().text_size(s(t.size_small)).text_color(rgb(t.warn)).child(b)))
+                .child(div().min_w_0().truncate().text_color(rgb(if bad { t.bad } else { t.strong })).child(head.to_string()))
+                .child(div().flex_none().text_color(rgb(if bad { t.bad } else { t.dim })).child(end.to_string())))
+                .children(p.bad.map(|b| div().text_size(s(t.size_small)).text_color(rgb(t.bad)).child(b)))
         });
         let list = div().occlude().w(s(360.0)).px(s(10.0)).py(s(8.0)).flex().flex_col().gap(s(4.0)).bg(rgb(t.popup)).border_1().border_color(rgb(t.popup_edge)).rounded(s(t.r_band)).shadow_lg()
             .text_size(s(t.size_list)).font_weight(FontWeight::NORMAL).child(div().text_size(s(t.size_small)).text_color(rgb(t.heading)).child(words::NEW_NAMES)).children(rows);
-        div().absolute().left(px(-4.0)).top(s(20.0)).child(deferred(anchored().snap_to_window_with_margin(px(6.0)).child(list)).with_priority(1))
+        // Below the box or, where there is no room, above it: never on it.
+        div().absolute().left(px(-4.0)).top_0().child(deferred(anchored().child(div().pt(s(22.0)).pb(s(6.0)).child(list))).with_priority(1))
     }
 
     /// In place of the name of what is being renamed.

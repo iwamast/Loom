@@ -115,6 +115,8 @@ pub struct Theme {
     pub faint_on: u32,
     pub focus: u32,
     pub warn: u32,
+    /// What cannot be done.
+    pub bad: u32,
     // kinds of files, shown only as a thin strip
     pub mesh: u32,
     pub texture: u32,
@@ -159,7 +161,7 @@ impl Theme {
             raised: 0x3b3b3b, raised_edge: 0x4a4a4a, item_edge: 0x454545, lost_edge: 0x7c6c4c, bar: 0x5c5c5c, bar_w: 1.0, mute: 0x7c7c7c, quick: 0x181818, logo: 0xc8c8c8, close: 0xb03030, kind_other: 0x8c8c8c, shelf: 0x2e2e2e, shelf_tabs: 0x212121, hover: 0x4a4a4a, thumb: 0x3f3f3f, preview: 0x343434,
             popup: 0x373737, popup_edge: 0x5c5c5c, picked: 0x515151, key: 0x454545, pill: 0x414141, pill_edge: 0x5a5a5a, divider: 0x8c8c8c,
             text: 0xd0d0d0, item: 0xe0e0e0, strong: 0xececec, dim: 0xb0b0b0, faint: 0xa8a8a8, heading: 0xc2b291, help: 0xa2a2a2,
-            accent: 0x5f7ea3, on_accent: 0x0b0b0b, selected: 0x38506c, dim_on: LIT, faint_on: LIT, focus: 0x8ab4f0, warn: 0xe0b050,
+            accent: 0x5f7ea3, on_accent: 0x0b0b0b, selected: 0x38506c, dim_on: LIT, faint_on: LIT, focus: 0x8ab4f0, warn: 0xe0b050, bad: 0xf07070,
             mesh: 0x5f97a8, texture: 0xa86c66, hda: 0xb08a5c, sbsar: 0x8b7ca8, other: 0x5c5c5c,
             folder: [0xa07e4a, 0x937444, 0x8d6f41, 0x80653b],
             r_panel: 8.0, r_pane: 6.0, r_band: 5.0, r_button: 3.0,
@@ -249,7 +251,7 @@ impl Theme {
     /// Lightens text, and signs of the keyboard, until they stand out enough from everything they are drawn on.
     fn make_readable(&mut self) {
         let grounds = self.grounds();
-        for c in [&mut self.faint, &mut self.dim, &mut self.heading, &mut self.warn] {
+        for c in [&mut self.faint, &mut self.dim, &mut self.heading, &mut self.warn, &mut self.bad] {
             *c = lighten(*c, &grounds, TEXT);
         }
         (self.dim, self.dim_on, self.faint_on) = (lighten(self.dim, &[self.thumb, self.preview], TEXT), LIT, LIT);
@@ -415,7 +417,7 @@ mod tests {
                             worst = (c, format!("{} {accent:06x} {gradient} {what}", tint.0));
                         }
                     };
-                    for (what, c) in [("text", t.text), ("item", t.item), ("strong", t.strong), ("dim", t.dim), ("faint", t.faint), ("heading", t.heading), ("warn", t.warn)] {
+                    for (what, c) in [("text", t.text), ("item", t.item), ("strong", t.strong), ("dim", t.dim), ("faint", t.faint), ("heading", t.heading), ("warn", t.warn), ("bad", t.bad)] {
                         check(what, c, &g, TEXT);
                     }
                     for (what, c) in [("text", t.text), ("item", t.item), ("strong", t.strong), ("dim_on", t.dim_on), ("faint_on", t.faint_on)] {

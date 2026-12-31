@@ -286,3 +286,44 @@ fn long_paths() {
     let o = transfer(&[p.join("b.txt")], &p, true, None, &h);
     assert!(o.failed.is_empty() && p.join("b (2).txt").exists(), "{o:?}");
 }
+
+#[test]
+fn a_set_gets_its_name_whole_or_not_at_all() {
+    let d = dir();
+    let of = |n: &str| d.path().join(n);
+    let names = || {
+        let mut v: Vec<_> = fs::read_dir(d.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        v.sort();
+        v
+    };
+    ["a_D.png", "a_N.png", "a_ORM.png"].iter().for_each(|n| put(&of(n), n));
+    let to = |b: &str| ["_D.png", "_N.png", "_ORM.png"].map(|e| (of(&format!("a{e}")), format!("{b}{e}"))).to_vec();
+    let h = say(Choice::Replace);
+    let o = rename_all(&to("b"), None, &h);
+    assert_eq!((o.steps.len(), o.made.len(), names()), (3, 3, vec!["b_D.png".to_string(), "b_N.png".into(), "b_ORM.png".into()]));
+    // One step for the user, there and back.
+    let u = undo(&o.steps, &h);
+    assert_eq!((u.failed.len(), names()[0].as_str(), get(&of("a_N.png")).as_str()), (0, "a_D.png", "a_N.png"));
+    // Something is in the way: nothing is touched and nobody is asked.
+    put(&of("C_orm.png"), "mine");
+    let o = rename_all(&to("c"), None, &h);
+    assert_eq!((o.failed.len(), o.steps.len(), h.asked.get(), get(&of("C_orm.png")).as_str()), (1, 0, 0, "mine"));
+    assert_eq!(names().len(), 4);
+    // The last one is held by another program: the others get their names back, and whoever follows them hears of it.
+    h.moved.borrow_mut().clear();
+    let held = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(1).open(of("a_ORM.png")).unwrap()
+    };
+    let o = rename_all(&to("d"), None, &h);
+    drop(held);
+    assert_eq!((o.failed.len(), o.steps.len(), o.made.len()), (1, 0, 0), "{:?}", o.failed);
+    assert!(o.failed[0].path.ends_with("a_ORM.png") && o.failed[0].why.contains("元の名前に戻しました"));
+    assert_eq!(names(), ["C_orm.png", "a_D.png", "a_N.png", "a_ORM.png"]);
+    let m = h.moved.borrow();
+    assert_eq!((m.len(), &m[0].0, &m[3].1), (4, &of("a_D.png"), &of("a_D.png")));
+    // Only capitals change.
+    let o = rename_all(&to("A"), None, &say(Choice::Skip));
+    assert_eq!((o.failed.len(), names()[0].as_str()), (0, "A_D.png"));
+    assert_eq!(rename_all(&to("x?"), None, &say(Choice::Skip)).steps.len(), 0);
+}

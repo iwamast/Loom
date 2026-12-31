@@ -3922,3 +3922,208 @@ fn icons_of_the_user_and_a_tree_that_stays(cx: &mut TestAppContext) {
     u.go("A/B/C");
     assert!(open(&mut u));
 }
+
+const ROCK: [&str; 5] = ["T_Rock_D.png", "T_Rock_N.png", "T_Rock_ORM.png", "a.png", "z.txt"];
+const SET: &str = "T_Rock\u{1}";
+
+impl Ui<'_> {
+    fn chosen(&mut self) -> Vec<String> {
+        self.main.read_with(self.cx, |m, _| m.selection())
+    }
+    fn picked(&mut self) -> Vec<String> {
+        self.main.read_with(self.cx, |m, _| m.tabs.cur().selected.iter().cloned().collect())
+    }
+}
+
+#[gpui::test]
+fn textures_are_one_item(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &ROCK);
+    u.listed(&["a.png", SET, "z.txt"]);
+    // What is done to it is done to all of it.
+    u.select(&[SET]);
+    assert_eq!(u.chosen(), ROCK[..3]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().selection_text()), "1 セット・3 枚を選択");
+    u.keys("ctrl-shift-c");
+    let copied = u.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_eq!(copied.lines().count(), 3);
+    let p = u.row(0, SET);
+    assert!(u.right_click(p).iter().any(|i| i == "fold-set"));
+    let ids = u.menu();
+    assert!(["rename", "quick", "delete"].iter().all(|i| ids.iter().any(|x| x.0 == *i && x.1)), "{ids:?}");
+    u.keys("escape");
+    // Unfolded, in the order of what they are.
+    u.keys("ctrl-e");
+    u.listed(&["a.png", SET, ROCK[0], ROCK[1], ROCK[2], "z.txt"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| (m.tabs.cur().count(), m.role_in(m.tabs.cur(), ROCK[2]))), (3, Some("ORM".into())));
+    u.keys("ctrl-a");
+    assert_eq!(u.chosen().len(), 5);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().selection_text()), "1 セット・3 枚、ほか 2 個を選択");
+    // One picture is only that one; folded, the set is what is left of it.
+    u.select(&[ROCK[1]]);
+    assert_eq!(u.chosen(), [ROCK[1]]);
+    u.keys("ctrl-e");
+    assert_eq!((u.main.read_with(u.cx, |m, _| m.items().len()), u.picked()), (3, vec![SET.to_string()]));
+    // Tags of all of them.
+    u.main.update(u.cx, |m, _| {
+        let v = m.selection().iter().map(|r| m.entries[r].clone()).collect::<Vec<_>>();
+        m.marks.add_tag(&v, "x").unwrap();
+    });
+    assert_eq!(u.tags(ROCK[2]), ["x"]);
+    // One by one: the same files are selected.
+    click(&mut u, "gather");
+    u.listed(&["a.png", ROCK[0], ROCK[1], ROCK[2], "z.txt"]);
+    assert_eq!(u.picked(), ROCK[..3]);
+    click(&mut u, "gather");
+    assert_eq!((u.main.read_with(u.cx, |m, _| m.items().len()), u.picked()), (3, vec![SET.to_string()]));
+    // Another folder: all are folded again.
+    u.keys("ctrl-e");
+    u.main.update(u.cx, |m, cx| m.go("nowhere".into(), cx));
+    u.go("");
+    u.listed(&["a.png", SET, "z.txt"]);
+}
+
+#[gpui::test]
+fn a_search_finds_whole_textures(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/T_Rock_D.png", "A/T_Rock_N.png", "B/T_Rock_D.png", "B/other.png"]);
+    u.keys("ctrl-shift-f");
+    u.cx.simulate_input("rock_n");
+    u.listed(&["A/T_Rock\u{1}"]);
+    u.select(&["A/T_Rock\u{1}"]);
+    assert_eq!(u.chosen(), ["A/T_Rock_D.png", "A/T_Rock_N.png"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.set("A/T_Rock\u{1}").map(|x| (x.hits, x.parts.len()))), Some((1, 2)));
+    // Where it is.
+    u.main.update_in(u.cx, |m, w, cx| m.show_in_folder("A/T_Rock_N.png".into(), w, cx));
+    u.settle();
+    assert_eq!((u.folder(), u.picked()), ("A".into(), vec!["A/T_Rock_N.png".to_string()]));
+}
+
+#[gpui::test]
+fn a_texture_gets_another_name(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["T_Rock_D.png", "T_Rock_N_2k.png", "T_Rock_ORM.png", "T_Wall_N_2k.png"]);
+    u.tag("T_Rock_ORM.png", "x");
+    u.select(&[SET]);
+    u.keys("f2");
+    // One of the names is taken: Enter does nothing.
+    u.cx.simulate_input("T_Wall");
+    let plan = u.main.read_with(u.cx, |m, _| m.planned(SET, "T_Wall"));
+    assert_eq!(plan.iter().map(|p| (p.new.as_str(), p.bad.is_some())).collect::<Vec<_>>(), [("T_Wall_D.png", false), ("T_Wall_N_2k.png", true), ("T_Wall_ORM.png", false)]);
+    u.keys("enter");
+    assert!(u.main.read_with(u.cx, |m, _| m.files.renaming.is_some() && !m.busy()));
+    u.keys("ctrl-a");
+    u.cx.simulate_input("岩");
+    u.keys("enter");
+    u.listed(&["T_Wall_N_2k.png", "岩\u{1}"]);
+    u.until("selected", |m| m.tabs.cur().selected.contains("岩\u{1}"));
+    assert_eq!((u.chosen(), u.tags("岩_ORM.png")), (vec!["岩_D.png".to_string(), "岩_N_2k.png".into(), "岩_ORM.png".into()], vec!["x".to_string()]));
+    // All of it comes back at once.
+    u.keys("ctrl-z");
+    u.listed(&[SET, "T_Wall_N_2k.png"]);
+    assert_eq!(u.tags("T_Rock_ORM.png"), ["x"]);
+}
+
+#[gpui::test]
+fn deleting_a_texture_asks(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &ROCK);
+    u.select(&[SET]);
+    u.keys("delete");
+    assert!(u.dialog_is(|d| matches!(d, Dialog::Delete { rels, sets: 1 } if rels.len() == 3)));
+    u.keys("escape");
+    u.listed(&["a.png", SET, "z.txt"]);
+    u.keys("delete");
+    u.keys("enter");
+    u.listed(&["a.png", "z.txt"]);
+    u.keys("ctrl-z");
+    u.listed(&["a.png", SET, "z.txt"]);
+    // One alone goes without a question, and one that is left is an ordinary picture.
+    u.select(&[SET]);
+    u.keys("ctrl-e");
+    u.select(&[ROCK[2]]);
+    u.keys("delete");
+    u.until("gone", |m| !m.busy() && !m.entries.contains_key(ROCK[2]));
+    u.select(&[ROCK[1]]);
+    u.keys("delete");
+    u.listed(&["a.png", ROCK[0], "z.txt"]);
+}
+
+#[gpui::test]
+fn a_texture_is_moved_whole(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/b.txt", "T_Rock_D.png", "T_Rock_N.png", "T_Rock_ORM.png"]);
+    u.select(&[SET]);
+    u.keys("ctrl-x");
+    assert!(u.main.read_with(u.cx, |m, _| m.is_going(SET)));
+    u.go("D");
+    u.keys("ctrl-v");
+    u.listed(&["D/b.txt", "D/T_Rock\u{1}"]);
+    // What came is selected, as one.
+    u.until("selected", |m| m.tabs.cur().selected.contains("D/T_Rock\u{1}"));
+    u.keys("ctrl-z");
+    u.listed(&["D/b.txt"]);
+    // Dragged, too, by the row of the set.
+    u.go("");
+    u.listed(&["D", SET]);
+    let (from, to) = (u.row(0, SET), u.row(0, "D"));
+    u.drag(from, to, plain());
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.carry.as_ref().map(|c| c.paths.len())), Some(3));
+    u.drop(to);
+    u.listed(&["D"]);
+}
+
+#[gpui::test]
+fn quick_look_at_a_texture(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &ROCK);
+    let seen = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.quick.shown().map(|(f, r)| (f.to_string(), r.to_string())));
+    let is = |f: &str, r: &str| Some((f.to_string(), r.to_string()));
+    u.select(&[SET]);
+    u.keys("space");
+    assert_eq!(seen(&mut u), is(SET, ROCK[0]));
+    u.keys("down down down");
+    assert_eq!(seen(&mut u), is(SET, ROCK[2]));
+    u.keys("left");
+    assert_eq!(seen(&mut u), is("a.png", "a.png"));
+    u.keys("right up right");
+    assert_eq!(seen(&mut u), is("z.txt", "z.txt"));
+    u.keys("escape");
+    // From one of them; the next one is beyond the others.
+    u.select(&[SET]);
+    u.keys("ctrl-e");
+    u.select(&[ROCK[1]]);
+    u.keys("space");
+    assert_eq!(seen(&mut u), is(ROCK[1], ROCK[1]));
+    u.keys("down");
+    assert_eq!((seen(&mut u), u.picked()), (is(ROCK[2], ROCK[2]), vec![ROCK[2].to_string()]));
+    u.keys("right");
+    assert_eq!(seen(&mut u), is("z.txt", "z.txt"));
+    u.keys("left");
+    assert_eq!(seen(&mut u), is(SET, ROCK[0]));
+}
+
+#[gpui::test]
+fn the_table_of_ends(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["r_D.png", "r_MRA.png", "s_X.png", "s_Y.png"]);
+    put(&u.root.join("cliotheca.project.json"), r#"{"mine":1}"#);
+    let file = |u: &Ui| fs::read_to_string(u.root.join("cliotheca.project.json")).unwrap();
+    u.listed(&["r_D.png", "r_MRA.png", "s_X.png", "s_Y.png"]);
+    u.keys("ctrl-,");
+    let set = |u: &mut Ui, n: usize, text: &str| {
+        u.main.update(u.cx, |m, cx| m.setup.as_ref().unwrap().ends[n].input.clone().update(cx, |i, cx| i.set_text(text, cx)));
+        u.settle();
+    };
+    // In two lines: it cannot be saved.
+    set(&mut u, 3, "_ORM, _mra, _Height");
+    u.main.update(u.cx, |m, cx| m.save_ends(cx));
+    assert!(!file(&u).contains("texture_ends"));
+    set(&mut u, 3, "_ORM, mra");
+    u.main.update(u.cx, |m, cx| m.save_ends(cx));
+    u.settle();
+    assert!(file(&u).contains("_mra") && file(&u).contains("mine"));
+    u.main.update(u.cx, |m, cx| { m.leave_setup(); cx.notify() });
+    u.settle();
+    u.listed(&["r\u{1}", "s_X.png", "s_Y.png"]);
+    // Another project has a table of its own, also in the settings that were open before.
+    let other = u.dir.path().join("Other");
+    put(&other.join("a.txt"), "");
+    u.main.update_in(u.cx, |m, w, cx| m.open_project(other, w, cx));
+    u.until("other", |m| m.indexed && m.entries.contains_key("a.txt"));
+    let first = u.main.read_with(u.cx, |m, cx| m.setup.as_ref().unwrap().ends[3].input.read(cx).text().to_string());
+    assert!(!first.contains("mra"), "{first}");
+}

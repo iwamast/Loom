@@ -63,6 +63,12 @@ impl QuickLook {
         self.item.is_some()
     }
 
+    /// What it is in the list, and which file of that is seen.
+    #[cfg(test)]
+    pub fn shown(&self) -> Option<(&str, &str)> {
+        self.item.as_ref().map(|i| (i.from.as_str(), i.rel.as_str()))
+    }
+
     fn show(&self, on: bool) {
         if self.hwnd != 0 {
             // Asynchronous: never wait for the other process.

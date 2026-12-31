@@ -9,7 +9,7 @@ use clio_catalog::{SHARED, EndRow, Holds, doubled, first_table, read_ends};
 /// Letters of the channels, as in the pictures.
 const LETTERS: [&str; 4] = ["R", "G", "B", "A"];
 /// Width of what is in one channel.
-const CELL: f32 = 116.0;
+const CELL: f32 = 138.0;
 const BETWEEN: f32 = 6.0;
 /// In place of a channel: what is the other way round in the line.
 const INVERT: u8 = 4;
@@ -95,7 +95,7 @@ impl Main {
         let c = if now == Holds::Nothing { t.mute } else { t.item };
         div().relative().flex_none().child(way(button(("end-cell", n * 8 + channel), "").debug_selector(move || format!("end-{n}-{channel}")).w(s(CELL)).gap(s(6.0)))
             .child(div().flex_none().text_size(s(t.size_small)).quiet(t.faint).child(letters))
-            .child(div().flex_1().min_w_0().text_color(rgb(c)).child(now.name()))
+            .child(super::frame::text(now.name()).flex_1().min_w_0().text_color(rgb(c)))
             .child(div().flex_none().quiet(t.dim).child("▾")).on_click(cx.listener(move |m, _, _, cx| m.toggle_menu(menu, cx)))).children(list)
     }
 

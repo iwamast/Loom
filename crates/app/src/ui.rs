@@ -505,6 +505,9 @@ impl Main {
         });
         self.open = Some(Open { project, engine, _events: events });
         self.take_ends();
+        // The settings are of this project from now on, never what was typed for another one.
+        self.fill_setup(cx);
+        self.fill_ends(cx);
         self.relist();
     }
 
