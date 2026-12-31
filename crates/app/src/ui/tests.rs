@@ -1099,10 +1099,10 @@ fn tabs_become_panes(cx: &mut TestAppContext) {
     u.settle();
     assert_eq!(state(&mut u), is(&["A", "B", "A|"], 1, 0, false));
     assert_eq!(u.main.read_with(u.cx, |m, _| (m.tabs.cur().selected.len(), m.tabs.cur().items.len())), (1, 1));
-    // By a right click, on a tab behind; a tab of one pane has no such menu.
+    // By a right click, on a tab behind; a tab of one pane has no such entry.
     let at = tab(&mut u, 2);
     let ids = u.right_click(at);
-    assert_eq!(ids, ["apart"]);
+    assert_eq!(ids, ["tab-pin", "tab-save", "apart", "-", "tab-close"]);
     u.pick("apart");
     u.settle();
     assert_eq!(state(&mut u), is(&["A", "B", "A", ""], 1, 0, false));
@@ -1542,7 +1542,7 @@ fn links_out_of_the_project(cx: &mut TestAppContext) {
     u.until("loose", |m| m.trouble(&rel("Rocks")) == Some(Loose) && m.trouble(&rel("top.png")).is_none());
     u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Shelf(tab), vec![rel("Rocks")], point(px(100.0), px(100.0)), w, cx));
     let ids = u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).filter(|r| r != "-").collect::<Vec<_>>().join(" "));
-    assert_eq!(ids, "label bar-here gap-here unshelve open copy copy-path reveal windows edit");
+    assert_eq!(ids, "label bar-here gap-here unshelve open copy copy-path reveal windows");
     u.keys("escape");
     open(&mut u, Link::Shelf(tab), &rel("top.png"));
     assert!(u.main.read_with(u.cx, |m, _| m.quick.is_open()));
@@ -2572,8 +2572,8 @@ fn root_and_programs_on_the_shelf(cx: &mut TestAppContext) {
         u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Shelf(tab), vec![p.into()], point(px(100.0), px(100.0)), w, cx));
         u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).filter(|r| r != "-").collect::<Vec<_>>().join(" "))
     };
-    assert_eq!(ids(&mut u, &exe), "label bar-here gap-here unshelve open copy-path reveal windows edit");
-    assert_eq!(ids(&mut u, clio_catalog::ROOT), "label bar-here gap-here unshelve open open-tab paste copy-path copy-var reveal windows edit");
+    assert_eq!(ids(&mut u, &exe), "label bar-here gap-here unshelve open copy-path reveal windows");
+    assert_eq!(ids(&mut u, clio_catalog::ROOT), "label bar-here gap-here unshelve open open-tab paste copy-path copy-var reveal windows");
     u.keys("escape");
     // Gone, and shown as such.
     fs::remove_file(far.join("Tool X.exe")).unwrap();
