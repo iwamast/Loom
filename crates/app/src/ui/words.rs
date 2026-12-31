@@ -1,0 +1,194 @@
+//! 3D ビューアの画面に出る言葉は、すべてこのファイルにあります。
+//!
+//! 直し方
+//!   1. 右側の " と " の間だけを書き換えて、保存します。左側の英語の名前は変えません。
+//!   2. {} には数や名前が入ります。好きな場所へ動かせます。消すと、その数や名前は出なくなります。
+//!   3. \n は改行です。" と \ は、言葉の中では使えません。
+//!   4. リポジトリのフォルダで cargo build --release --workspace を実行し、アプリを開き直します。
+//!
+//! 同じ言葉は 1 か所にしかありません。ボタンの言葉を直すと、「？」の一覧と、マウスを乗せたときの説明も変わります。
+
+// ───── 上の列：面の見せ方 ─────
+pub const LIT: &str = "Lit";
+pub const TEXTURES: &str = "テクスチャ";
+pub const SLOTS: &str = "色分け";
+pub const COLORS: &str = "頂点カラー";
+/// 幅の狭いウィンドウで
+pub const COLORS_SHORT: &str = "頂点色";
+pub const UV: &str = "UV";
+
+// ───── 上の列：右側の、重ねるもの ─────
+pub const WIRE: &str = "ワイヤー";
+pub const BONES: &str = "骨";
+
+// ───── 上の列：右側の、そのほか ─────
+/// 何番目のモデルか / 全部でいくつか。幅の狭いウィンドウでは出ません
+pub const PLACE: &str = "{} / {}";
+pub const BEFORE: &str = "前のモデル";
+pub const AFTER: &str = "次のモデル";
+pub const HELP: &str = "？";
+pub const HELP_TIP: &str = "操作の一覧";
+pub const PANEL: &str = "右のパネル";
+
+// ───── マウスを乗せたときの説明 ─────
+/// ボタンの言葉（キー）
+pub const WITH_KEY: &str = "{}（{}）";
+pub const NO_BONES: &str = "骨がありません";
+pub const ONLY_BONES: &str = "骨だけのファイルです";
+pub const NO_COLORS: &str = "頂点カラーがありません";
+pub const NO_SOLIDS: &str = "コリジョンがありません";
+
+// ───── 右のパネル：タブ ─────
+pub const TAB_DETAILS: &str = "詳細";
+pub const TAB_VIEW: &str = "表示";
+pub const TAB_LIGHT: &str = "環境光";
+
+// ───── 「詳細」：注意が要るもの ─────
+pub const MISSING: &str = "見つからないテクスチャ";
+pub const UNREADABLE: &str = "読めないテクスチャ";
+pub const ONLINE: &str = "オンラインのみのテクスチャ";
+pub const OUTSIDE: &str = "プロジェクト外のテクスチャ";
+pub const BAD_SOLIDS: &str = "コリジョンの問題";
+pub const NO_LENGTH: &str = "長さ 0 の法線";
+/// 読めないテクスチャの名前と、その理由
+pub const NAME_AND_WHY: &str = "{}（{}）";
+
+// ───── 「詳細」：モデル ─────
+pub const MODEL: &str = "モデル";
+pub const WIDTH: &str = "幅";
+pub const HEIGHT: &str = "高さ";
+pub const DEPTH: &str = "奥行";
+pub const NO_UNIT: &str = "単位の情報がないので、1 を 1 m として表示しています";
+pub const TRIANGLES: &str = "三角形";
+/// LOD があるとき。見ている LOD の番号
+pub const TRIANGLES_LOD: &str = "三角形（LOD {}）";
+pub const VERTICES: &str = "頂点";
+pub const MATERIALS: &str = "マテリアル";
+pub const UV_SETS: &str = "UV セット";
+pub const PARTS: &str = "パーツ";
+pub const BONE_COUNT: &str = "骨";
+pub const SOLID_COUNT: &str = "コリジョン";
+
+// ───── 「詳細」：ファイル ─────
+pub const FILE: &str = "ファイル";
+pub const NAME: &str = "名前";
+pub const FOLDER: &str = "場所";
+pub const SIZE: &str = "サイズ";
+pub const CHANGED: &str = "更新日時";
+
+// ───── 「表示」 ─────
+pub const VIEWPOINT: &str = "視点";
+pub const PERSP: &str = "パース";
+pub const TOP: &str = "上";
+pub const FRONT: &str = "前";
+pub const SIDE: &str = "横";
+pub const FOCUS: &str = "フォーカス";
+pub const AIDS: &str = "目安";
+pub const GRID: &str = "グリッド";
+pub const NUMBERS: &str = "数値";
+pub const PERSON: &str = "人型";
+pub const CHECKS: &str = "形のチェック";
+pub const NORMALS: &str = "法線";
+pub const BACKS: &str = "裏面";
+pub const PIVOTS: &str = "ピボット";
+pub const SOLIDS: &str = "コリジョン";
+pub const NORMALS_TIP: &str = "頂点の法線を線で出します";
+pub const BACKS_TIP: &str = "裏から見えている面を赤くします";
+pub const PIVOTS_TIP: &str = "軸の付いた白い点が原点（UE でのピボット）、ピンクの点が Maya でのピボットです";
+pub const SOLIDS_TIP: &str = "コリジョンを重ねます。緑は問題なし、黄は印のあるものです";
+/// 頂点カラーのあるモデルだけに出ます。下のどれかを押すと、面の見せ方も頂点カラーになります
+pub const CHANNEL: &str = "頂点カラー";
+pub const RGB: &str = "RGB";
+pub const R: &str = "R";
+pub const G: &str = "G";
+pub const B: &str = "B";
+pub const A: &str = "A";
+pub const LODS: &str = "LOD";
+/// LOD の番号
+pub const LOD: &str = "LOD {}";
+/// 三角形の数
+pub const LOD_TRIANGLES: &str = "{} 三角形";
+pub const SOLID_LIST: &str = "コリジョン";
+pub const OPEN: &str = "閉じていない";
+pub const DENTED: &str = "凸でない";
+pub const LONELY: &str = "相手がない";
+
+// ───── 「環境光」 ─────
+pub const NO_IMAGE: &str = "なし";
+pub const BROWSE: &str = "選ぶ…";
+/// ファイルを選ぶ画面の題
+pub const BROWSE_TITLE: &str = "HDRI（hdr・exr）を選ぶ";
+pub const TURN: &str = "回転";
+pub const BRIGHT: &str = "明るさ";
+pub const BACKGROUND: &str = "背景に表示";
+pub const REVERT: &str = "元に戻す";
+pub const SAVE: &str = "プロジェクトに保存";
+pub const IMAGE_LOADING: &str = "読み込み中…";
+pub const IMAGE_OUTSIDE: &str = "プロジェクトの外の画像です。ほかの PC では見つからないことがあります";
+pub const IMAGE_MISSING: &str = "画像が見つかりません";
+pub const IMAGE_ONLINE: &str = "オンラインのみのファイルかもしれないので、読みません";
+/// 横 × 縦
+pub const IMAGE_SHAPE: &str = "横と縦が 2:1 の画像ではありません（{} × {}）";
+pub const IMAGE_UNREADABLE: &str = "hdr・exr の画像として読めません";
+pub const BROKEN: &str = "壊れているか、対応していない形式です";
+pub const NOT_SAVED: &str = "保存できません: {}";
+
+// ───── 下の帯：アニメーション ─────
+pub const FRAME_BACK: &str = "1フレーム戻す";
+pub const FRAME_NEXT: &str = "1フレーム進める";
+pub const PLAY: &str = "再生";
+pub const STOP: &str = "停止";
+pub const LOOP: &str = "くり返し";
+pub const SPEED: &str = "再生の速さ";
+/// 今のフレーム / 最後のフレーム
+pub const FRAME: &str = "{} / {}";
+pub const FPS: &str = "{} fps";
+pub const MOVES: &str = "動くのは {}〜{} フレーム";
+pub const TAKES: &str = "アニメーション";
+pub const TAKE_FRAMES: &str = "{} フレーム";
+
+// ───── 題名の横に出る知らせ ─────
+pub const RELOADING: &str = "読み直しています…";
+pub const NOT_RELOADED: &str = "読み直せません: {}";
+pub const NO_UV: &str = "このモデルには UV がありません";
+/// 読んだ数 / 全部の数
+pub const TEXTURES_LOADING: &str = "テクスチャを読み込み中 {} / {}";
+pub const FLY_SPEED: &str = "飛ぶ速さ {} m/秒";
+pub const GONE: &str = "このファイルは、元の場所に見つかりません";
+
+// ───── モデルの代わりに出る文 ─────
+pub const LOADING: &str = "読み込み中…";
+pub const CANNOT_SHOW: &str = "このモデルを表示できません";
+pub const AGAIN: &str = "もう一度開く";
+pub const ONLINE_FILE: &str = "オンラインのみのファイルかもしれません。表示するとダウンロードします";
+pub const FETCH: &str = "ダウンロードして表示";
+pub const BUSY: &str = "ほかのアプリが書き込み中です";
+pub const NO_PROCESS: &str = "表示用プロセスを起動できません: {}";
+pub const PROCESS_ENDED: &str = "表示用プロセスが終了しました";
+
+// ───── 「？」の一覧（ボタンの言葉は上のものが使われます） ─────
+pub const H_VIEWPOINT: &str = "視点";
+pub const H_LEFT: &str = "左ドラッグ";
+pub const H_LEFT_DOES: &str = "回転";
+pub const H_ALT_LEFT: &str = "Alt＋左ドラッグ";
+pub const H_MIDDLE: &str = "中ドラッグ";
+pub const H_PAN: &str = "パン";
+pub const H_WHEEL: &str = "ホイール";
+pub const H_WHEEL_DOES: &str = "カーソルの方へズーム";
+pub const H_ALT_RIGHT: &str = "Alt＋右ドラッグ";
+pub const H_ALT_RIGHT_DOES: &str = "ズーム";
+pub const H_SHIFT_RIGHT: &str = "Shift＋右ドラッグ";
+pub const H_SHIFT_RIGHT_DOES: &str = "環境光を回す";
+pub const H_FLY: &str = "飛んで見る";
+pub const H_RIGHT: &str = "右ドラッグ";
+pub const H_RIGHT_DOES: &str = "見回す";
+pub const H_WASD: &str = "右を押しながら\nW A S D";
+pub const H_WASD_DOES: &str = "前・左・後ろ・右へ";
+pub const H_QE_DOES: &str = "下・上へ";
+pub const H_FLY_WHEEL_DOES: &str = "速さを変える";
+pub const H_SHOW: &str = "表示";
+/// ボタンの言葉をつなぐ文字
+pub const H_AND: &str = "・";
+pub const H_FILES: &str = "ファイル";
+pub const H_CLOSE: &str = "閉じる";
+pub const H_NOTE: &str = "上・前・横では回転できないので、左と右のドラッグもパンになります。数値の単位は m です。人型の高さは 180 cm です。";

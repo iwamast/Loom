@@ -123,7 +123,7 @@ impl Main {
             }
             ViewerEvent::Zoom(z) => q.zoom = z,
             // Only in a window for models.
-            ViewerEvent::Speed(_) | ViewerEvent::Texture { .. } | ViewerEvent::Turned(_) | ViewerEvent::Frame { .. } | ViewerEvent::Panorama { .. } | ViewerEvent::NoPanorama { .. } => {}
+            ViewerEvent::Speed(_) | ViewerEvent::Flaws { .. } | ViewerEvent::Texture { .. } | ViewerEvent::Turned(_) | ViewerEvent::Frame { .. } | ViewerEvent::Panorama { .. } | ViewerEvent::NoPanorama { .. } => {}
             ViewerEvent::Exited => {
                 log(|| "viewer exited".into());
                 (q.viewer, q.hwnd) = (None, 0);

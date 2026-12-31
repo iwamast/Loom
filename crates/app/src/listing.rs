@@ -98,6 +98,18 @@ pub fn file_size(b: u64) -> String {
     }
 }
 
+/// Puts what belongs there in the place of each `{}`. People change these texts: ones without a place are fine, too.
+pub fn fill(text: &str, with: &[&dyn std::fmt::Display]) -> String {
+    let mut parts = text.split("{}");
+    let mut out = parts.next().unwrap_or_default().to_string();
+    let mut with = with.iter();
+    for p in parts {
+        out += &with.next().map_or(String::new(), |w| w.to_string());
+        out += p;
+    }
+    out
+}
+
 pub fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();

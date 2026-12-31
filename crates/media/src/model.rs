@@ -1,6 +1,7 @@
 //! A model as the viewer window needs it: with its nodes, names and material slots, each mesh stored once in its own
 //! space. `mesh` puts everything together into one list instead, which is all that a small picture needs.
 use crate::anim::{self, Deform, Rig, STILL};
+use crate::roles::{self, Job, Role};
 use anyhow::{Result, anyhow, bail};
 use glam::{Mat4, Vec3};
 use rayon::prelude::*;
@@ -39,6 +40,12 @@ pub struct Mesh {
     pub first: u32,
     pub count: u32,
     pub groups: Vec<Group>,
+    /// As authored.
+    pub vertices: u32,
+    pub uv_sets: u32,
+    pub colors: bool,
+    /// Vertices with a normal that has no length.
+    pub blunt: u32,
 }
 
 /// A mesh at a place.
@@ -50,6 +57,25 @@ pub struct Part {
     pub world: Mat4,
     /// Material of each slot, as a place in `Model::materials`.
     pub materials: Vec<u32>,
+    pub job: Job,
+    /// Around it, and the point around which Maya turns it, in the world.
+    pub min: Vec3,
+    pub max: Vec3,
+    pub pivot: Option<Vec3>,
+}
+
+/// How much there is to see.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Count {
+    pub parts: u32,
+    /// As authored, with everything counted as often as it is placed.
+    pub vertices: u64,
+    pub triangles: u64,
+    pub materials: u32,
+    pub uv_sets: u32,
+    pub blunt: u64,
+    pub min: Vec3,
+    pub max: Vec3,
 }
 
 /// A picture as a model names it. Which file it is, somebody else has to find out.
@@ -83,11 +109,14 @@ pub struct Model {
     pub corners: Vec<Corner>,
     /// Of the first UV set, one for each corner, or empty if there is none.
     pub uvs: Vec<[f32; 2]>,
+    /// The same for vertex colours, which are only read on request.
+    pub colors: Vec<[u8; 4]>,
+    /// Levels of detail, if there are any. What follows is about the first one.
+    pub levels: Vec<u32>,
     pub uv_sets: u32,
     /// In the world.
     pub min: Vec3,
     pub max: Vec3,
-    /// As authored, with everything counted as often as it is placed.
     pub vertices: u64,
     pub triangles: u64,
     /// Positions are in metres. OBJ files do not say which unit they use.
@@ -98,21 +127,29 @@ pub struct Model {
     pub deform: Option<Deform>,
 }
 
-/// What a name says about a mesh by the rules of Unreal Engine.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Role {
-    Shown,
-    Collision,
-    /// A level of detail; 0 is the full one.
-    Lod(u32),
+impl Part {
+    pub fn seen(&self, level: u32) -> bool {
+        !self.job.solid && self.job.levels.contains(&level)
+    }
 }
 
-pub fn role(name: &str) -> Role {
-    let up = name.to_ascii_uppercase();
-    if ["UCX_", "UBX_", "USP_", "UCP_"].iter().any(|p| up.starts_with(p)) {
-        return Role::Collision;
+impl Model {
+    pub fn count(&self, level: u32) -> Count {
+        let mut c = Count { parts: 0, vertices: 0, triangles: 0, materials: 0, uv_sets: 0, blunt: 0, min: Vec3::INFINITY, max: Vec3::NEG_INFINITY };
+        let mut used = std::collections::HashSet::<u32>::new();
+        for p in self.parts.iter().filter(|p| p.seen(level)) {
+            let m = &self.meshes[p.mesh as usize];
+            c.parts += 1;
+            c.vertices += m.vertices as u64;
+            c.triangles += m.count as u64 / 3;
+            c.uv_sets = c.uv_sets.max(m.uv_sets);
+            c.blunt += m.blunt as u64;
+            (c.min, c.max) = (c.min.min(p.min), c.max.max(p.max));
+            used.extend(&p.materials);
+        }
+        c.materials = used.len() as u32;
+        c
     }
-    up.rsplit_once("_LOD").and_then(|(_, n)| n.parse().ok()).map_or(Role::Shown, Role::Lod)
 }
 
 const ROOM: f32 = 8191.0;
@@ -137,10 +174,23 @@ fn triangle(p: [Vec3; 3], n: [Vec3; 3], edges: u32) -> [Corner; 3] {
 }
 
 pub fn load(path: &Path) -> Result<Model> {
+    load_with(path, false)
+}
+
+/// The vertex colours of a model, as `load_with` puts them into it.
+pub fn colors(path: &Path) -> Result<Vec<[u8; 4]>> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj")) {
+        return Ok(load_obj(path, true)?.colors);
+    }
+    let scene = ufbx::load_memory(&std::fs::read(path)?, opts()).map_err(|e| anyhow!("ufbx: {}", e.description))?;
+    Ok(shapes(&scene, true)?.0.colors)
+}
+
+pub fn load_with(path: &Path, colors: bool) -> Result<Model> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let mut m = match ext.as_str() {
-        "fbx" => load_fbx(path)?,
-        "obj" => load_obj(path)?,
+        "fbx" => load_fbx(path, colors)?,
+        "obj" => load_obj(path, colors)?,
         _ => bail!("unsupported: {ext}"),
     };
     if m.parts.iter().all(|p| m.meshes[p.mesh as usize].count == 0) {
@@ -156,16 +206,21 @@ pub fn load(path: &Path) -> Result<Model> {
         }
         bail!("三角形がありません");
     }
-    (m.min, m.max) = m.parts.iter().map(|p| {
-        let c = m.meshes[p.mesh as usize].clone();
+    for p in &mut m.parts {
+        let c = &m.meshes[p.mesh as usize];
+        (p.min, p.max) =
         m.corners[c.first as usize..(c.first + c.count) as usize].par_iter().with_min_len(1 << 14)
             .map(|c| p.world.transform_point3(c.pos.into())).map(|p| (p, p))
-            .reduce(|| (Vec3::INFINITY, Vec3::NEG_INFINITY), |a, b| (a.0.min(b.0), a.1.max(b.1)))
-    }).fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+            .reduce(|| (Vec3::INFINITY, Vec3::NEG_INFINITY), |a, b| (a.0.min(b.0), a.1.max(b.1)));
+    }
+    if !m.parts.iter().any(|p| !p.job.solid && m.meshes[p.mesh as usize].colors) {
+        m.colors = vec![]; // nothing but white
+    }
+    let c = m.count(0);
+    (m.min, m.max, m.vertices, m.triangles, m.uv_sets) = (c.min, c.max, c.vertices, c.triangles, c.uv_sets);
     if !(m.min.is_finite() && m.max.is_finite()) || m.corners.par_iter().any(|c| c.pos.iter().any(|v| !v.is_finite())) {
         bail!("座標に数でない値があります");
     }
-    m.triangles = m.parts.iter().map(|p| m.meshes[p.mesh as usize].count as u64 / 3).sum();
     Ok(m)
 }
 
@@ -202,23 +257,26 @@ fn fbx_material(m: &ufbx::Material, all: &mut Vec<Named>) -> Material {
     Material { name: m.element.name.to_string(), color: c.has_value.then(|| [v.x, v.y, v.z].map(|v| (v * f).clamp(0.0, 1.0) as f32)), base, cut }
 }
 
-fn load_fbx(path: &Path) -> Result<Model> {
-    let opts = || ufbx::LoadOpts {
+fn opts<'a>() -> ufbx::LoadOpts<'a> {
+    ufbx::LoadOpts {
         target_axes: ufbx::CoordinateAxes::right_handed_y_up(),
         target_unit_meters: 1.0,
         ignore_animation: true,
         ignore_embedded: true,
         generate_missing_normals: true,
         ..Default::default()
-    };
+    }
+}
+
+fn load_fbx(path: &Path, colors: bool) -> Result<Model> {
     let data = std::fs::read(path)?;
     let scene = ufbx::load_memory(&data, opts()).map_err(|e| anyhow!("ufbx: {}", e.description))?;
     if !anim::any(&scene) {
         drop(data);
-        return Ok(shapes(&scene)?.0);
+        return Ok(shapes(&scene, colors)?.0);
     }
     // What moves is read beside that: without shapes it is quick.
-    let (m, moving) = rayon::join(|| shapes(&scene), || anim::scene(&data, opts()));
+    let (m, moving) = rayon::join(|| shapes(&scene, colors), || anim::scene(&data, opts()));
     drop(data);
     let (mut m, ids, meshes) = m?;
     let (rig, deform) = anim::rig(&m, &scene, moving?, ids, &meshes)?;
@@ -229,33 +287,39 @@ fn load_fbx(path: &Path) -> Result<Model> {
 }
 
 /// Also which vertex of its mesh each corner is of, if any mesh changes its shape, and which mesh of the file each is.
-fn shapes(scene: &ufbx::SceneRoot) -> Result<(Model, Vec<u32>, Vec<u32>)> {
+fn shapes(scene: &ufbx::SceneRoot, colors: bool) -> Result<(Model, Vec<u32>, Vec<u32>)> {
     let nodes = scene.nodes.iter().map(|n| Node {
         name: n.element.name.to_string(),
         parent: n.parent.as_ref().map(|p| p.element.typed_id),
         local: mat(&n.node_to_parent),
     }).collect();
     let mut m = Model {
-        nodes, meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], uv_sets: 0, vertices: 0, triangles: 0, meters: true, min: Vec3::ZERO, max: Vec3::ZERO,
+        nodes, meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], levels: vec![], uv_sets: 0, vertices: 0, triangles: 0, meters: true, min: Vec3::ZERO, max: Vec3::ZERO,
         materials: vec![], textures: vec![], rig: None, deform: None,
     };
     let (mut ids, mut order) = (vec![], vec![]);
-    let bends = scene.nodes.iter().filter(|n| n.visible).filter_map(|n| n.mesh.as_ref()).any(|m| anim::deforms(m));
+    // What only stops things, or is seen from afar, is often hidden in the file.
+    let roles = roles::of(scene);
+    let all: Vec<&ufbx::Node> = scene.nodes.iter().zip(&roles).filter(|(n, r)| n.mesh.is_some() && (n.visible || r.0 != Role::Shown)).map(|n| &**n.0).collect();
+    let (jobs, levels) = roles::jobs(&all.iter().map(|n| roles[n.element.typed_id as usize].clone()).collect::<Vec<_>>());
+    m.levels = levels;
+    let bends = all.iter().filter_map(|n| n.mesh.as_ref()).any(|m| anim::deforms(m));
     let mended = anim::mended(scene);
     let mut place = vec![None; scene.meshes.len()];
     let mut used = std::collections::BTreeSet::new();
-    for node in &scene.nodes {
-        let Some(mesh) = node.mesh.as_ref().filter(|_| node.visible) else { continue };
+    for (node, job) in all.into_iter().zip(jobs) {
+        let mesh = node.mesh.as_ref().unwrap();
         let id = mesh.element.typed_id as usize;
         let at = *place[id].get_or_insert_with(|| {
-            m.meshes.push(Mesh { name: mesh.element.name.to_string(), first: 0, count: 0, groups: vec![] });
+            m.meshes.push(Mesh { name: mesh.element.name.to_string(), first: 0, count: 0, groups: vec![], vertices: mesh.num_vertices as u32, uv_sets: mesh.uv_sets.len() as u32, colors: mesh.vertex_color.exists, blunt: 0 });
             order.push(id as u32);
             m.meshes.len() as u32 - 1
         });
-        let materials: Vec<u32> = node.materials.iter().map(|m| m.element.typed_id).collect();
+        let materials: Vec<u32> = node.materials.iter().filter(|_| !job.solid).map(|m| m.element.typed_id).collect();
         used.extend(materials.iter().copied());
-        m.parts.push(Part { node: node.element.typed_id, mesh: at, world: mat(&anim::placed(node, &mended)), materials });
-        m.vertices += mesh.num_vertices as u64;
+        let world = anim::placed(node, &mended);
+        let own = anim::standing(node, &mended);
+        m.parts.push(Part { node: node.element.typed_id, mesh: at, world: mat(&world), materials, pivot: Some(roles::pivot(node, own)).filter(|_| !job.solid), job, min: Vec3::ZERO, max: Vec3::ZERO });
         m.uv_sets = m.uv_sets.max(mesh.uv_sets.len() as u32);
     }
     // Only those that are on something, in their old order.
@@ -270,13 +334,14 @@ fn shapes(scene: &ufbx::SceneRoot) -> Result<(Model, Vec<u32>, Vec<u32>)> {
         let bent = anim::deforms(mesh);
         let slots = mesh.material_parts.iter().map(|p| p.num_faces).sum::<usize>() == mesh.num_faces;
         let mut groups = vec![];
+        let mut blunt = false;
         for slot in 0..if slots { mesh.material_parts.len() } else { 1 } {
             let n = if slots { mesh.material_parts[slot].num_faces } else { mesh.num_faces };
             let start = m.corners.len();
             const STEP: usize = 1 << 13;
             let done: Vec<_> = (0..n.div_ceil(STEP)).into_par_iter().map(|c| {
                 let mesh = &scene.meshes[id];
-                let (mut out, mut uv, mut of, mut tri) = (vec![], vec![], vec![], vec![]);
+                let (mut out, mut uv, mut of, mut tri, mut col, mut blunt) = (vec![], vec![], vec![], vec![], vec![], false);
                 for f in c * STEP..((c + 1) * STEP).min(n) {
                     let f = if slots { mesh.material_parts[slot].face_indices[f] as usize } else { f };
                     let face = mesh.faces[f];
@@ -286,6 +351,7 @@ fn shapes(scene: &ufbx::SceneRoot) -> Result<(Model, Vec<u32>, Vec<u32>)> {
                         let t: [u32; 3] = [t[0], t[1], t[2]];
                         let e = crate::mesh::edges(t.map(|i| (i - face.index_begin) as usize), face.num_indices as usize);
                         let nrm = t.map(|i| if mesh.vertex_normal.exists { v(mesh.vertex_normal[i as usize]) } else { Vec3::ZERO });
+                        blunt |= nrm.iter().any(|n| n.length_squared() < 1e-24);
                         out.extend(triangle(t.map(|i| v(mesh.vertex_position[i as usize])), nrm, e));
                         if bent {
                             of.extend(t.map(|i| mesh.vertex_indices[i as usize]));
@@ -293,11 +359,17 @@ fn shapes(scene: &ufbx::SceneRoot) -> Result<(Model, Vec<u32>, Vec<u32>)> {
                         if uvs {
                             uv.extend(t.map(|i| if mesh.vertex_uv.exists { let u = mesh.vertex_uv[i as usize]; [u.x as f32, u.y as f32] } else { [f32::NAN; 2] }));
                         }
+                        if colors {
+                            // White, as Unreal Engine has it, where the others have some.
+                            col.extend(t.map(|i| if mesh.vertex_color.exists { let c = mesh.vertex_color[i as usize]; [c.x, c.y, c.z, c.w].map(byte) } else { [255; 4] }));
+                        }
                     }
                 }
-                (out, uv, of)
+                (out, uv, of, col, blunt)
             }).collect();
-            for (c, u, o) in done {
+            for (c, u, o, col, b) in done {
+                m.colors.extend(col);
+                blunt |= b;
                 m.corners.extend(c);
                 m.uvs.extend(u);
                 ids.extend(o);
@@ -312,8 +384,23 @@ fn shapes(scene: &ufbx::SceneRoot) -> Result<(Model, Vec<u32>, Vec<u32>)> {
         limit(m.corners.len())?;
         let to = &mut m.meshes[at as usize];
         (to.first, to.count, to.groups) = (first as u32, (m.corners.len() - first) as u32, groups);
+        // Normals that `ufbx` made itself are missing in the file, which is not the same.
+        if blunt && !mesh.generated_normals {
+            to.blunt = blunt_vertices(mesh);
+        }
     }
     Ok((m, ids, order))
+}
+
+fn byte(v: f64) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn blunt_vertices(m: &ufbx::Mesh) -> u32 {
+    let mut v: Vec<u32> = (0..m.num_indices).filter(|&i| { let n = m.vertex_normal[i]; n.x * n.x + n.y * n.y + n.z * n.z < 1e-24 }).map(|i| m.vertex_indices[i]).collect();
+    v.sort_unstable();
+    v.dedup();
+    v.len() as u32
 }
 
 fn limit(corners: usize) -> Result<()> {
@@ -323,7 +410,7 @@ fn limit(corners: usize) -> Result<()> {
     Ok(())
 }
 
-fn load_obj(path: &Path) -> Result<Model> {
+fn load_obj(path: &Path, colors: bool) -> Result<Model> {
     let file = path.to_path_buf();
     let lines = std::thread::spawn(move || obj_lines(&file));
     let opts = tobj::LoadOptions { triangulate: false, ..Default::default() };
@@ -331,14 +418,17 @@ fn load_obj(path: &Path) -> Result<Model> {
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let (models, _) = tobj::load_obj_buf(&mut r, &opts, |_| Ok(Default::default()))?;
     let mut m = Model {
-        nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], uv_sets: models.iter().any(|m| !m.mesh.texcoord_indices.is_empty()) as u32,
+        nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], levels: vec![], uv_sets: models.iter().any(|m| !m.mesh.texcoord_indices.is_empty()) as u32,
         vertices: 0, triangles: 0, meters: false, min: Vec3::ZERO, max: Vec3::ZERO, materials: vec![], textures: vec![], rig: None, deform: None,
     };
     // First and last corner of each run of faces with one material, by the number of its first face.
     let mut at_face = 0;
     let mut starts: Vec<Vec<(usize, usize)>> = vec![];
-    for tobj::Model { mesh, name } in models {
-        m.vertices += mesh.positions.len() as u64 / 3;
+    let (jobs, levels) = roles::jobs(&models.iter().map(|m| roles::named(&m.name)).collect::<Vec<_>>());
+    m.levels = levels;
+    let colors = colors && models.iter().any(|m| !m.mesh.vertex_color.is_empty());
+    for (tobj::Model { mesh, name }, job) in models.into_iter().zip(jobs) {
+        let mut blunt = std::collections::HashSet::new();
         let at = |v: &[f32], i: usize| v.get(i * 3..i * 3 + 3).map(Vec3::from_slice);
         // No arities means that every face is a triangle.
         let faces = if mesh.face_arities.is_empty() { mesh.indices.len() / 3 } else { mesh.face_arities.len() };
@@ -353,7 +443,14 @@ fn load_obj(path: &Path) -> Result<Model> {
                 for (j, c) in tri.into_iter().enumerate() {
                     let k = begin + c;
                     p[j] = mesh.indices.get(k).and_then(|&p| at(&mesh.positions, p as usize)).ok_or_else(|| anyhow!("bad index"))?;
-                    nrm[j] = mesh.normal_indices.get(k).and_then(|&n| at(&mesh.normals, n as usize)).unwrap_or_default();
+                    let said = mesh.normal_indices.get(k).and_then(|&n| at(&mesh.normals, n as usize));
+                    nrm[j] = said.unwrap_or_default();
+                    if said.is_some_and(|n| n.length_squared() < 1e-24) {
+                        blunt.insert(mesh.indices[k]);
+                    }
+                    if colors {
+                        m.colors.push(at(&mesh.vertex_color, mesh.indices[k] as usize).map_or([255; 4], |c| [c.x, c.y, c.z, 1.0].map(|v| byte(v as f64))));
+                    }
                     if m.uv_sets > 0 {
                         let uv = mesh.texcoord_indices.get(k).map(|&i| i as usize * 2).and_then(|i| Some([*mesh.texcoords.get(i)?, *mesh.texcoords.get(i + 1)?]));
                         m.uvs.push(uv.unwrap_or([f32::NAN; 2]));
@@ -367,8 +464,8 @@ fn load_obj(path: &Path) -> Result<Model> {
         limit(m.corners.len())?;
         let (count, id) = ((m.corners.len() - first) as u32, m.meshes.len() as u32);
         m.nodes.push(Node { name: name.clone(), parent: None, local: Mat4::IDENTITY });
-        m.meshes.push(Mesh { name, first: first as u32, count, groups: vec![Group { slot: 0, first: 0, count }] });
-        m.parts.push(Part { node: id, mesh: id, world: Mat4::IDENTITY, materials: vec![] });
+        m.meshes.push(Mesh { name, first: first as u32, count, groups: vec![Group { slot: 0, first: 0, count }], vertices: mesh.positions.len() as u32 / 3, uv_sets: !mesh.texcoord_indices.is_empty() as u32, colors: !mesh.vertex_color.is_empty(), blunt: blunt.len() as u32 });
+        m.parts.push(Part { node: id, mesh: id, world: Mat4::IDENTITY, materials: vec![], job, min: Vec3::ZERO, max: Vec3::ZERO, pivot: None });
         at_face += faces;
         starts.push(places);
     }
@@ -440,6 +537,10 @@ fn sort_by_material(m: &mut Model, mesh: usize, places: &[(usize, usize)], runs:
         if !m.uvs.is_empty() {
             let sorted: Vec<_> = parts.iter().flat_map(|p| m.uvs[p.1.clone()].iter().copied()).collect();
             m.uvs[start..start + sorted.len()].copy_from_slice(&sorted);
+        }
+        if !m.colors.is_empty() {
+            let sorted: Vec<_> = parts.iter().flat_map(|p| m.colors[p.1.clone()].iter().copied()).collect();
+            m.colors[start..start + sorted.len()].copy_from_slice(&sorted);
         }
     }
     let (mut groups, mut used, mut to) = (Vec::<Group>::new(), vec![], 0);
@@ -531,11 +632,6 @@ mod tests {
     }
 
     #[test]
-    fn names_tell_roles() {
-        assert_eq!(["SM_Rock", "UCX_SM_Rock_00", "ubx_a", "SM_Rock_LOD0", "SM_Rock_lod2", "SM_LODGE"].map(role), [Role::Shown, Role::Collision, Role::Collision, Role::Lod(0), Role::Lod(2), Role::Shown]);
-    }
-
-    #[test]
     fn obj_like_the_flat_reader() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("q.obj");
@@ -621,6 +717,6 @@ mod tests {
         println!("skins {} bones {} stacks {} textures {} blend {}", s.skin_deformers.len(), s.bones.len(), s.anim_stacks.len(), s.textures.len(), s.blend_deformers.len());
         let m = load(path.as_ref()).unwrap();
         println!("{} triangles {} vertices {:?} to {:?} size {:?}\nmaterials {:#?}\ntextures {:#?}", m.triangles, m.vertices, m.min, m.max, m.max - m.min, m.materials, m.textures);
-        for p in &m.parts { println!("  part {:?} visible mesh {} triangles at {:?}", m.nodes[p.node as usize].name, m.meshes[p.mesh as usize].count / 3, p.world); }
+        for p in &m.parts { println!("  part {:?} visible mesh {} triangles {:?} pivot {:?} at {:?}", m.nodes[p.node as usize].name, m.meshes[p.mesh as usize].count / 3, p.job, p.pivot, p.world); }
     }
 }

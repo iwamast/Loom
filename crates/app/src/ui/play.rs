@@ -3,12 +3,16 @@
 use super::frame::{button, choice, icon_button, text};
 use super::light::column_head;
 use super::model::ModelWindow;
+use super::panel::{Hint, joined, keyed, lit, segment};
 use super::*;
+use crate::listing::{fill, thousands};
 use clio_viewer::{Cmd, Event as ViewerEvent, Info, Take};
 
 pub(super) const SPEEDS: [(f32, &str); 4] = [(0.25, "0.25×"), (0.5, "0.5×"), (1.0, "1×"), (2.0, "2×")];
 /// The frames per second have no room in windows narrower than this.
 const ROOM: f32 = 800.0;
+/// Here one button goes through the speeds.
+const SLIM: f32 = 640.0;
 
 #[derive(Default)]
 pub(super) struct Playing {
@@ -32,7 +36,7 @@ pub(super) fn length(t: &Take, fps: f64) -> String {
 
 fn rate(fps: f64) -> String {
     let s = format!("{fps:.2}");
-    format!("{} fps", s.trim_end_matches('0').trim_end_matches('.'))
+    fill(words::FPS, &[&s.trim_end_matches('0').trim_end_matches('.')])
 }
 
 impl ModelWindow {
@@ -137,7 +141,7 @@ impl ModelWindow {
             .children(part.map(|(a, b)| div().absolute().top(s(10.0)).left(relative(a)).w(relative(b - a)).min_w(px(2.0)).h(s(4.0)).rounded(s(2.0)).bg(rgb(c.dim))))
             .child(div().absolute().top(s(7.0)).left(relative(share(self.playing.frame).clamp(0.0, 1.0))).ml(s(-5.0)).size(s(10.0)).rounded(s(5.0)).bg(rgb(c.accent))));
         div().id("frames").debug_selector(|| "frames".into()).relative().flex_1().min_w(s(60.0)).h(s(24.0)).cursor_pointer().child(rail).child(follow.absolute().top_0().left_0().size_full())
-            .when(part.is_some() && !on, |d| d.tooltip(super::frame::tip(format!("動くのは {}〜{} フレーム", t.moves.0, t.moves.1))))
+            .when(part.is_some() && !on, |d| d.hint(fill(words::MOVES, &[&t.moves.0, &t.moves.1]), cx))
             .on_mouse_down(MouseButton::Left, cx.listener(|m, e: &MouseDownEvent, _, cx| {
                 m.playing.drag = true;
                 m.slide(e.position.x, cx);
@@ -152,24 +156,30 @@ impl ModelWindow {
         let row = || div().flex_none().flex().items_center().gap(s(2.0));
         let on = self.playing.on;
         let longest = t.start.to_string().len().max(t.end.to_string().len());
-        let numbers = div().flex_none().w(s(longest as f32 * 14.5 + 26.0)).flex().justify_center().font(c.mono.clone()).text_size(s(c.size_small)).text_color(rgb(c.item)).child(format!("{} / {}", self.playing.frame, t.end));
+        let numbers = div().flex_none().w(s(longest as f32 * 14.5 + 26.0)).flex().justify_center().font(c.mono.clone()).text_size(s(c.size_small)).text_color(rgb(c.item)).child(fill(words::FRAME, &[&self.playing.frame, &t.end]));
         let mut speeds = row();
-        for (n, (v, name)) in SPEEDS.into_iter().enumerate() {
-            let now = self.stage.speed == v;
-            speeds = speeds.child(button(("speed", n), name).debug_selector(move || format!("speed-{n}")).px(s(5.0)).when(now, |b| b.bg(rgb(c.selected)).border_color(rgb(c.accent)))
-                .on_click(cx.listener(move |m, _, _, cx| m.keep(|s| s.speed = v, cx))));
+        if wide < SLIM {
+            let n = SPEEDS.iter().position(|v| v.0 == self.stage.speed).unwrap_or(2);
+            speeds = speeds.child(button("speed", SPEEDS[n].1).debug_selector(|| "speed".into()).w(s(46.0)).px(s(2.0)).justify_center().hint(words::SPEED, cx)
+                .on_click(cx.listener(move |m, _, _, cx| m.keep(|s| s.speed = SPEEDS[(n + 1) % SPEEDS.len()].0, cx))));
+        }
+        if wide >= SLIM {
+            speeds = speeds.child(joined(SPEEDS.into_iter().enumerate().map(|(n, (v, name))| {
+                let (d, on) = segment(("speed", n), name, self.stage.speed == v, false);
+                (d.debug_selector(move || format!("speed-{n}")).px(s(5.0)).hint(words::SPEED, cx).on_click(cx.listener(move |m, _, _, cx| m.keep(|s| s.speed = v, cx))), on)
+            }).collect()));
         }
         let names = (info.takes.len() > 1).then(|| {
             let on = self.playing.listed && !self.helping();
-            button("take", "").debug_selector(|| "take".into()).max_w(s(if wide < 1000.0 { 110.0 } else { 220.0 })).flex_shrink_1().min_w(s(40.0)).child(text(t.name.clone()).min_w_0()).when(on, |b| b.bg(rgb(c.selected)).border_color(rgb(c.accent)))
+            lit(button("take", ""), on).debug_selector(|| "take".into()).hint(t.name.clone(), cx).max_w(s(if wide < 1000.0 { 110.0 } else { 220.0 })).flex_shrink_1().min_w(s(40.0)).child(text(t.name.clone()).min_w_0())
                 .on_click(cx.listener(|m, _, _, cx| m.list_takes(cx)))
         });
         Some(div().flex_none().h(s(36.0)).flex().items_center().gap(s(8.0)).px(s(8.0)).bg(c.sheer(c.side, 0.0)).border_t_1().border_color(rgb(c.edge)).overflow_hidden()
             .child(row()
-                .child(icon_button("frame-back", "frame-back", "1フレーム戻す（,）", false).debug_selector(|| "frame-back".into()).on_click(cx.listener(|m, _, _, cx| m.frame_by(-1, cx))))
-                .child(icon_button("play", if on { "pause" } else { "play" }, if on { "停止（Space）" } else { "再生（Space）" }, false).debug_selector(|| "play".into()).on_click(cx.listener(|m, _, _, cx| m.play_or_stop(cx))))
-                .child(icon_button("frame-next", "frame-next", "1フレーム進める（.）", false).debug_selector(|| "frame-next".into()).on_click(cx.listener(|m, _, _, cx| m.frame_by(1, cx)))))
-            .child(icon_button("loop", "loop", "くり返し", self.stage.loops).debug_selector(|| "loop".into()).on_click(cx.listener(|m, _, _, cx| m.keep(|s| s.loops = !s.loops, cx))))
+                .child(icon_button("frame-back", "frame-back", "", false).hint(keyed(words::FRAME_BACK, ","), cx).debug_selector(|| "frame-back".into()).on_click(cx.listener(|m, _, _, cx| m.frame_by(-1, cx))))
+                .child(icon_button("play", if on { "pause" } else { "play" }, "", false).hint(keyed(&[words::PLAY, words::STOP].join(words::H_AND), "Space"), cx).debug_selector(|| "play".into()).on_click(cx.listener(|m, _, _, cx| m.play_or_stop(cx))))
+                .child(icon_button("frame-next", "frame-next", "", false).hint(keyed(words::FRAME_NEXT, "."), cx).debug_selector(|| "frame-next".into()).on_click(cx.listener(|m, _, _, cx| m.frame_by(1, cx)))))
+            .child(icon_button("loop", "loop", "", self.stage.loops).hint(words::LOOP, cx).debug_selector(|| "loop".into()).on_click(cx.listener(|m, _, _, cx| m.keep(|s| s.loops = !s.loops, cx))))
             .child(self.track(t, cx))
             .child(numbers)
             .when(wide >= ROOM, |d| d.child(div().flex_none().text_size(s(c.size_small)).quiet(c.dim).child(rate(info.fps))))
@@ -177,18 +187,23 @@ impl ModelWindow {
             .children(names))
     }
 
+    /// The animations are to be seen beside the picture.
+    pub(super) fn listing(&self) -> bool {
+        self.playing.listed && self.done() && self.takes().len() > 1
+    }
+
     /// The animations of the file, for the column beside the picture.
-    pub(super) fn take_list(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn take_list(&self, wide: f32, cx: &mut Context<Self>) -> Option<Div> {
         let (c, all) = (th(), self.takes());
-        (self.playing.listed && self.done() && all.len() > 1).then(|| {
+        self.listing().then(|| {
             div().flex_none().p(s(10.0)).flex().flex_col().gap(s(6.0))
-                .child(column_head("アニメーション", "takes-close", cx.listener(|m, _, _, cx| {
+                .child(column_head(words::TAKES, "takes-close", cx.listener(|m, _, _, cx| {
                     m.playing.listed = false;
                     cx.notify();
                 })))
                 .child(div().flex().flex_col().children(all.iter().enumerate().map(|(n, t)| {
-                    choice(("take", n), t.name.clone(), n == self.playing.take).debug_selector(move || format!("take-{n}"))
-                        .child(div().ml_auto().flex_none().text_size(s(c.size_small)).quiet(c.faint).child(format!("{} フレーム", listing::thousands((t.end - t.start) as u64))))
+                    self.tipped(choice(("take", n), t.name.clone(), n == self.playing.take).debug_selector(move || format!("take-{n}")), ("take", n), t.name.clone(), wide, cx)
+                        .child(div().ml_auto().flex_none().text_size(s(c.size_small)).quiet(c.faint).child(fill(words::TAKE_FRAMES, &[&thousands((t.end - t.start) as u64)])))
                         .on_click(cx.listener(move |m, _, _, cx| m.choose_take(n, cx)))
                 })))
         })

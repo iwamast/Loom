@@ -564,8 +564,11 @@ pub struct Layout {
     pub window: Option<SavedWindow>,
     /// The window of a model.
     pub model: Option<SavedWindow>,
-    /// What the surface of models looks like there: `materials` or `slots`.
+    /// What the surface of models looks like there: `materials`, `slots` or `colors`.
     pub paint: Option<String>,
+    /// Whether there is something beside the picture, and which tab: `details`, `view` or `light`.
+    pub model_panel: bool,
+    pub model_tab: Option<String>,
     /// Whether animations begin again after their end, how fast they run, and whether bones are drawn.
     pub loops: bool,
     pub speed: f32,
@@ -574,7 +577,7 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None, model: None, paint: None, loops: true, speed: 1.0, bones: false }
+        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None, model: None, paint: None, model_panel: true, model_tab: None, loops: true, speed: 1.0, bones: false }
     }
 }
 

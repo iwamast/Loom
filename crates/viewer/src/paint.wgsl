@@ -50,7 +50,7 @@ struct MV {
     let v = turned(c, m, i);
     return MV(v.clip, v.n, v.p, v.bary, v.edges, v.tint, vec2(uv.x, 1.0 - uv.y));
 }
-@fragment fn mat_fs(i: MV) -> @location(0) vec4<f32> {
+@fragment fn mat_fs(i: MV, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let v = select(normalize(-i.p), look.back.xyz, look.back.w > 0.5);
     var n = normalize(i.n);
     if (dot(n, v) < 0.0) { n = -n; }
@@ -75,6 +75,5 @@ struct MV {
     } else {
         out = encode(c * plain(n, v));
     }
-    out = mix(out, vec3(0.05, 0.09, 0.13), look.wire.x * i.tint.w * 0.85 * edge(i.bary, i.edges, 0.4, 1.4, 9.0, 0.15));
-    return vec4(out, a);
+    return vec4(over(out, i.n, i.p, i.bary, i.edges, i.tint, front), a);
 }

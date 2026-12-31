@@ -9,6 +9,8 @@ struct Look {
     wire: vec4<f32>,
     // Where the plain light stands beside the eye; w: how bright.
     light: vec4<f32>,
+    // Faces seen from behind stand out; channel of the vertex colours; the rest unused.
+    more: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> look: Look;
 
@@ -60,13 +62,19 @@ fn plain(n: vec3<f32>, v: vec3<f32>) -> f32 {
     let sky = 0.5 + 0.5 * n.y;
     return (0.12 + 0.18 * sky + 0.75 * key) * look.light.w;
 }
-@fragment fn mesh_fs(i: V) -> @location(0) vec4<f32> {
+/// What lies over every kind of surface: the colour of faces that are seen from behind, and the lines of the polygons.
+/// `tint.w` is 1 for a model, -1 if it is mirrored (which turns its faces around), and 0 for the person.
+fn over(c: vec3<f32>, n: vec3<f32>, p: vec3<f32>, bary: vec3<f32>, edges: u32, tint: vec4<f32>, front: bool) -> vec3<f32> {
+    let v = select(normalize(-p), look.back.xyz, look.back.w > 0.5);
+    let red = vec3(0.93, 0.27, 0.22) * (0.55 + 0.45 * abs(dot(normalize(n), v)));
+    let o = select(c, red, look.more.x > 0.5 && (tint.w > 0.5 && !front || tint.w < -0.5 && front));
+    return mix(o, vec3(0.05, 0.09, 0.13), look.wire.x * abs(tint.w) * 0.85 * edge(bary, edges, 0.4, 1.4, 9.0, 0.15));
+}
+@fragment fn mesh_fs(i: V, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let v = select(normalize(-i.p), look.back.xyz, look.back.w > 0.5);
     var n = normalize(i.n);
     if (dot(n, v) < 0.0) { n = -n; }
-    var c = encode(i.tint.rgb * plain(n, v));
-    c = mix(c, vec3(0.05, 0.09, 0.13), look.wire.x * i.tint.w * 0.85 * edge(i.bary, i.edges, 0.4, 1.4, 9.0, 0.15));
-    return vec4(c, 1.0);
+    return vec4(over(encode(i.tint.rgb * plain(n, v)), i.n, i.p, i.bary, i.edges, i.tint, front), 1.0);
 }
 /// Only how deep it is.
 @fragment fn pick_fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> { return vec4(p.z, 0.0, 0.0, 1.0); }
@@ -148,8 +156,8 @@ struct T { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @loca
 }
 
 // Bones: over everything, as thick from afar as from near.
-struct S { @builtin(position) clip: vec4<f32>, @location(0) @interpolate(linear) at: vec2<f32>, @location(1) @interpolate(flat) ends: vec4<f32>, @location(2) @interpolate(flat) half: f32 };
-@vertex fn stick_vs(@location(0) a: vec3<f32>, @location(1) b: vec3<f32>, @location(2) half: f32, @builtin(vertex_index) i: u32) -> S {
+struct S { @builtin(position) clip: vec4<f32>, @location(0) @interpolate(linear) at: vec2<f32>, @location(1) @interpolate(flat) ends: vec4<f32>, @location(2) @interpolate(flat) half: f32, @location(3) @interpolate(flat) ink: vec4<f32> };
+@vertex fn stick_vs(@location(0) a: vec3<f32>, @location(1) b: vec3<f32>, @location(2) half: f32, @location(3) ink: vec4<f32>, @builtin(vertex_index) i: u32) -> S {
     var p = look.clip * vec4(a - look.origin.xyz, 1.0);
     var q = look.clip * vec4(b - look.origin.xyz, 1.0);
     let near = 1e-4;
@@ -169,13 +177,14 @@ struct S { @builtin(position) clip: vec4<f32>, @location(0) @interpolate(linear)
     o.clip = vec4(o.at * vec2(2.0, -2.0) / size, 1.0, 1.0);
     o.ends = vec4(s, e);
     o.half = half;
+    o.ink = ink;
     return o;
 }
 @fragment fn stick_fs(i: S) -> @location(0) vec4<f32> {
     let l = i.ends.zw - i.ends.xy;
     let d = i.at - i.ends.xy;
     let away = length(d - l * clamp(dot(d, l) / max(dot(l, l), 1e-9), 0.0, 1.0));
-    return vec4(0.941, 0.784, 0.376, 1.0 - smoothstep(i.half - 0.5, i.half + 0.5, away));
+    return vec4(i.ink.rgb, 1.0 - smoothstep(i.half - 0.5, i.half + 0.5, away));
 }
 
 struct Uv { at: vec2<f32>, view: vec2<f32>, zoom: f32, unit: f32 };
