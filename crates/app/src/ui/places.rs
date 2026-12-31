@@ -444,6 +444,7 @@ impl Main {
         cx.observe_window_activation(window, |m, w, cx| {
             if w.is_window_active() {
                 m.take_settings(w, cx);
+                m.icons_again(cx);
                 if m.ue.front || m.ue.uproject.is_some() {
                     m.look_for_materials(cx);
                 }

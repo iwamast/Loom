@@ -2,12 +2,12 @@
 //!
 //! One icon for each extension, asked for with a name that does not exist, so that no file is read. Only files that
 //! carry an icon of their own are asked themselves. Windows can take its time, so all of it happens on other threads.
-use gpui::{RenderImage, Window};
+use gpui::{DevicePixels, RenderImage, SvgRenderer, SvgSize, Window, size};
 use smallvec::smallvec;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, ReleaseDC};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
@@ -19,6 +19,8 @@ use windows::core::HSTRING;
 const SIZES: [u32; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
 /// Their icon is in the file itself.
 const OWN: [&str; 7] = ["exe", "lnk", "ico", "url", "cur", "ani", "scr"];
+/// Pictures that can be an icon.
+pub const PICTURES: [&str; 5] = ["png", "ico", "svg", "jpg", "jpeg"];
 /// Icons of single files that are kept.
 const LIMIT: usize = 1500;
 
@@ -79,6 +81,34 @@ pub fn take_from(file: &Path, i: i32) -> Option<image::RgbaImage> {
     let mut icon = from_library(&HSTRING::from(file), i, 256)?;
     icon.pixels_mut().for_each(|p| p.0.swap(0, 2));
     Some(icon)
+}
+
+/// The icon that Windows shows for a shortcut or a program, red first.
+pub fn shown_for(file: &Path) -> Option<image::RgbaImage> {
+    // On a thread of its own: this one may already be set up in another way.
+    let file = file.to_path_buf();
+    std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let mut icon = make(&(Of::File(file, 0), 256))?;
+        icon.pixels_mut().for_each(|p| p.0.swap(0, 2));
+        Some(icon)
+    }).join().ok()?
+}
+
+/// Red first. Drawings are made `px` large.
+pub fn picture(p: &Path, px: u32) -> anyhow::Result<image::DynamicImage> {
+    let bytes = std::fs::read(p)?;
+    if !p.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+        return Ok(image::load_from_memory(&bytes)?);
+    }
+    static SVG: OnceLock<SvgRenderer> = OnceLock::new();
+    let svg = SVG.get_or_init(|| SvgRenderer::new(Arc::new(())));
+    let side = DevicePixels(px as i32);
+    let made = svg.render_parsed(&svg.parse_svg(&bytes)?, SvgSize::Size(size(side, side)))?;
+    let n = made.size(0);
+    let mut v = made.as_bytes(0).ok_or_else(|| anyhow::anyhow!("空の画像です"))?.to_vec();
+    v.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+    Ok(image::RgbaImage::from_raw(n.width.0 as u32, n.height.0 as u32, v).ok_or_else(|| anyhow::anyhow!("空の画像です"))?.into())
 }
 
 /// Names of all icons in `STOCK`, as folders remember them.
@@ -145,7 +175,7 @@ fn from_library(file: &HSTRING, i: i32, px: u32) -> Option<image::RgbaImage> {
 
 /// In the middle of a square.
 fn from_image(p: &Path, px: u32) -> Option<image::RgbaImage> {
-    let i = image::open(p).ok()?.resize(px, px, image::imageops::FilterType::Lanczos3).to_rgba8();
+    let i = picture(p, px).ok()?.resize(px, px, image::imageops::FilterType::Lanczos3).to_rgba8();
     let mut out = image::RgbaImage::new(px, px);
     image::imageops::replace(&mut out, &i, ((px - i.width()) / 2) as i64, ((px - i.height()) / 2) as i64);
     out.pixels_mut().for_each(|p| p.0.swap(0, 2));

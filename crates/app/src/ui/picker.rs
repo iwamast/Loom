@@ -40,6 +40,10 @@ pub(super) enum Page {
     Signs,
     /// The icons that come with Windows.
     Windows,
+    /// Those of the programs that are installed.
+    Programs,
+    /// What the user has put into the folder for it.
+    Mine,
     /// Those in a program that the user chose.
     Inside,
 }
@@ -66,6 +70,9 @@ pub(super) struct Picker {
     pub icon: Option<String>,
     stock: Vec<String>,
     inside: Vec<String>,
+    /// Without a value while they are looked for.
+    programs: Option<Vec<String>>,
+    mine: Vec<String>,
 }
 
 fn rgb_of([h, s, v]: [f32; 3]) -> u32 {
@@ -114,23 +121,19 @@ pub(super) fn source_of(icon: &str, icons: &Path) -> Option<Of> {
     if let Some((file, n)) = icon.strip_prefix("file:").and_then(|i| i.rsplit_once(',')) {
         return Some(Of::Inside(file.into(), n.parse().ok()?));
     }
+    if let Some(file) = icon.strip_prefix("app:") {
+        return Some(Of::File(file.into(), 0));
+    }
+    if let Some(file) = icon.strip_prefix("mine:") {
+        return Some(Of::Image(file.into()));
+    }
     let (dll, n) = icon.strip_prefix("dll:")?.rsplit_once(',')?;
     Some(Of::Stock(shellicon::STOCK.into_iter().find(|s| *s == dll)?, n.parse().ok()?))
 }
 
 /// Makes a small copy of a picture, which stays when the picture itself is moved or deleted. The text that names it.
-fn take_image(from: &Path, icons: &Path, svg: &SvgRenderer) -> anyhow::Result<String> {
-    let bytes = std::fs::read(from)?;
-    let small = if from.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-        let side = DevicePixels(LARGEST as i32);
-        let made = svg.render_parsed(&svg.parse_svg(&bytes)?, SvgSize::Size(size(side, side)))?;
-        let n = made.size(0);
-        let mut v = made.as_bytes(0).ok_or_else(|| anyhow::anyhow!("空の画像です"))?.to_vec();
-        v.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
-        image::RgbaImage::from_raw(n.width.0 as u32, n.height.0 as u32, v).ok_or_else(|| anyhow::anyhow!("空の画像です"))?.into()
-    } else {
-        image::load_from_memory(&bytes)?
-    };
+fn take_image(from: &Path, icons: &Path) -> anyhow::Result<String> {
+    let small = shellicon::picture(from, LARGEST)?;
     let small = if small.width().max(small.height()) > LARGEST { small.resize(LARGEST, LARGEST, image::imageops::FilterType::Lanczos3) } else { small };
     keep_image(&small.to_rgba8(), icons)
 }
@@ -139,6 +142,8 @@ fn take_image(from: &Path, icons: &Path, svg: &SvgRenderer) -> anyhow::Result<St
 fn take_icon(icon: &str, icons: &Path) -> anyhow::Result<String> {
     let made = match source_of(icon, icons) {
         Some(Of::Inside(file, i)) => shellicon::take_from(&file, i),
+        Some(Of::File(file, _)) => shellicon::shown_for(&file),
+        Some(Of::Image(file)) => return take_image(&file, icons),
         _ => None,
     };
     keep_image(&made.ok_or_else(|| anyhow::anyhow!("アイコンを取り出せません"))?, icons)
@@ -159,6 +164,18 @@ fn icons_in(file: &Path, icons: &Path) -> anyhow::Result<Vec<String>> {
     let v: Vec<_> = (0..shellicon::count_in(file)).map(|i| format!("file:{},{i}", file.display())).collect();
     anyhow::ensure!(!v.is_empty(), "このファイルにはアイコンが入っていません");
     if v.len() == 1 { Ok(vec![take_icon(&v[0], icons)?]) } else { Ok(v) }
+}
+
+/// Pictures in here are offered as icons, in all projects.
+pub(super) fn my_folder() -> Option<PathBuf> {
+    clio_catalog::data_roots().ok().map(|d| d.0.join("icons"))
+}
+
+fn my_icons() -> Vec<String> {
+    let files = my_folder().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten().map(|e| e.path());
+    let mut v: Vec<_> = files.filter(|p| p.extension().is_some_and(|e| shellicon::PICTURES.iter().any(|x| e.eq_ignore_ascii_case(x)))).map(|p| format!("mine:{}", p.display())).collect();
+    v.sort_by_key(|n| n.to_lowercase());
+    v
 }
 
 /// All hues around, white in the middle.
@@ -260,7 +277,7 @@ impl Main {
             cx.subscribe_in(&i, window, |m, i, _: &input::Changed, w, cx| if i.read(cx).focus.is_focused(w) { m.typed_color(w, cx) }).detach();
             i
         });
-        let p = Picker { what, at, page: Page::Color, root: cx.focus_handle(), ways: [way(0, cx), way(0, cx)], places: Default::default(), grab: None, inputs, hsv: hsv_of(start, 0.0), rgb: start, dyed: false, signed: false, icon, stock: vec![], inside: vec![] };
+        let p = Picker { what, at, page: Page::Color, root: cx.focus_handle(), ways: [way(0, cx), way(0, cx)], places: Default::default(), grab: None, inputs, hsv: hsv_of(start, 0.0), rgb: start, dyed: false, signed: false, icon, stock: vec![], inside: vec![], programs: None, mine: vec![] };
         window.focus(&p.ways[0], cx);
         self.picker = Some(p);
         self.fill_picker(window, cx);
@@ -349,7 +366,7 @@ impl Main {
     /// Writes what was chosen, and closes the panel.
     pub(super) fn save_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.picker else { return };
-        let taken = match p.icon.as_deref().filter(|i| p.signed && i.starts_with("file:")).zip(self.icons_dir()).map(|(i, d)| take_icon(i, &d)).transpose() {
+        let taken = match p.icon.as_deref().filter(|i| p.signed && ["file:", "app:", "mine:"].iter().any(|k| i.starts_with(k))).zip(self.icons_dir()).map(|(i, d)| take_icon(i, &d)).transpose() {
             Ok(t) => t,
             Err(e) => {
                 self.error = Some(format!("アイコンにできません: {e:#}"));
@@ -391,11 +408,11 @@ impl Main {
 
     fn pick_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(icons), Some(what)) = (self.icons_dir(), self.picker.as_ref().map(|p| p.what.clone())) else { return };
-        let (hwnd, svg) = (self.hwnd, cx.svg_renderer());
+        let hwnd = self.hwnd;
         let job = cx.background_executor().spawn(async move {
             let f = win::pick_files(hwnd, "フォルダのアイコンにする画像やアプリを選ぶ", Some(("画像・アプリ・dll", "*.png;*.ico;*.svg;*.jpg;*.jpeg;*.exe;*.dll;*.icl"))).into_iter().next()?;
             let program = f.extension().is_some_and(|e| ["exe", "dll", "icl"].iter().any(|x| e.eq_ignore_ascii_case(x)));
-            Some(if program { icons_in(&f, &icons) } else { take_image(&f, &icons, &svg).map(|i| vec![i]) })
+            Some(if program { icons_in(&f, &icons) } else { take_image(&f, &icons).map(|i| vec![i]) })
         });
         cx.spawn_in(window, async move |this, cx| {
             let Some(r) = job.await else { return };
@@ -459,7 +476,40 @@ impl Main {
         if page == Page::Windows && p.stock.is_empty() {
             p.stock = shellicon::stock();
         }
+        if page == Page::Mine {
+            p.mine = my_icons();
+        }
+        if page == Page::Programs && p.programs.is_none() {
+            let job = cx.background_executor().spawn(async { crate::software::installed().into_iter().map(|(_, p)| format!("app:{}", p.display())).collect::<Vec<_>>() });
+            cx.spawn(async move |this, cx| {
+                let v = job.await;
+                let _ = this.update(cx, |m, cx| {
+                    if let Some(p) = &mut m.picker {
+                        p.programs = Some(v);
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
+    }
+
+    /// The user comes back from the folder, perhaps with more in it.
+    pub(super) fn icons_again(&mut self, cx: &mut Context<Self>) {
+        if self.picker.as_ref().is_some_and(|p| p.page == Page::Mine) {
+            self.turn_picker(Page::Mine, cx);
+        }
+    }
+
+    fn open_icon_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = my_folder() else { return };
+        if let Err(e) = std::fs::create_dir_all(&d) {
+            self.error = Some(format!("フォルダを作れません: {e}"));
+            return cx.notify();
+        }
+        #[cfg(not(test))]
+        crate::launch::launch(d, crate::launch::How::Default, self.hwnd, |_| {});
     }
 
     // ---- drawing ----
@@ -593,23 +643,38 @@ impl Main {
     }
 
     fn picker_icons(&self, p: &Picker, cx: &mut Context<Self>) -> Div {
-        let signs = p.page == Page::Signs;
+        let t = th();
         let (id, n) = match p.page {
             Page::Windows => ("list-windows", p.stock.len()),
             Page::Inside => ("list-inside", p.inside.len()),
+            Page::Programs => ("list-programs", p.programs.as_ref().map_or(0, Vec::len)),
+            Page::Mine => ("list-mine", p.mine.len()),
             _ => ("list-signs", SIGNS.len() + 1),
         };
         let list = uniform_list(id, n.div_ceil(IN_ROW), cx.processor(|m, r, w, cx| m.icon_rows(r, w, cx))).size_full();
         let wide = |id: &'static str, name: &'static str| plain(id, name).flex_1().justify_center();
+        let empty = match p.page {
+            Page::Programs if p.programs.is_none() => Some("アプリを探しています…"),
+            Page::Programs if n == 0 => Some("アプリが見つかりません"),
+            Page::Mine if n == 0 => Some("フォルダに入れた画像がここに並びます"),
+            _ => None,
+        };
+        let part = |id: &'static str, name: &'static str, hint: &'static str, page: Page, cx: &mut Context<Self>| {
+            let on = p.page == page;
+            way(div().id(id).flex_1().h(s(24.0)).flex().items_center().justify_center().rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer().text_size(s(t.size_small)).text_color(rgb(if on { t.strong } else { t.dim }))
+                .when(on, |d| d.bg(rgb(t.picked))).when(!on, |d| d.hover(|x| x.bg(rgb(t.hover)))).child(name))
+                .tooltip(tip(hint)).on_click(cx.listener(move |m, _, _, cx| m.turn_picker(page, cx)))
+        };
         div().flex().flex_col().gap(s(8.0))
-            .child(div().h(s(CELL_H * 6.0)).child(list))
+            .child(div().flex().gap(s(2.0))
+                .child(part("icon-signs", "線", "フォルダに重ねる線のアイコン", Page::Signs, cx))
+                .child(part("icon-programs", "アプリ", "このPCに入っているアプリのアイコン", Page::Programs, cx))
+                .child(part("icon-windows", "Windows", "Windows に入っているアイコン", Page::Windows, cx))
+                .child(part("icon-mine", "マイ画像", "自分の画像（png・ico・svg・jpg）。どのプロジェクトでも使えます", Page::Mine, cx)))
+            .child(div().relative().h(s(CELL_H * 6.0)).child(list).children(empty.map(|x| div().absolute().inset_0().flex().items_center().justify_center().text_size(s(t.size_small)).text_color(rgb(t.dim)).child(x))))
             .child(div().flex().gap(s(6.0))
                 .child(wide("icon-image", "画像・exe…").on_click(cx.listener(|m, _, w, cx| m.pick_image(w, cx))))
-                .child(if !signs {
-                    wide("icon-signs", "線のアイコン").on_click(cx.listener(|m, _, _, cx| m.turn_picker(Page::Signs, cx)))
-                } else {
-                    wide("icon-windows", "Windows のアイコン").on_click(cx.listener(|m, _, _, cx| m.turn_picker(Page::Windows, cx)))
-                }))
+                .when(p.page == Page::Mine, |d| d.child(wide("icon-folder", "フォルダを開く").on_click(cx.listener(|m, _, _, cx| m.open_icon_folder(cx))))))
     }
 
     fn icon_rows(&mut self, rows: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
@@ -617,8 +682,13 @@ impl Main {
         let Some(p) = &self.picker else { return vec![] };
         let (color, signs, now) = (p.rgb, p.page == Page::Signs, p.icon.clone());
         let cells: Vec<(Option<String>, SharedString)> = if !signs {
-            let all = if p.page == Page::Windows { &p.stock } else { &p.inside };
-            all.iter().skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).map(|i| (Some(i.clone()), i.split_once(':').map_or("", |i| i.1).rsplit(['\\', '/']).next().unwrap_or("").to_string().into())).collect()
+            let all = match p.page {
+                Page::Windows => &p.stock,
+                Page::Programs => p.programs.as_deref().unwrap_or(&[]),
+                Page::Mine => &p.mine,
+                _ => &p.inside,
+            };
+            all.iter().skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).map(|i| (Some(i.clone()), i.split_once(':').map_or("", |i| i.1).rsplit(['\\', '/']).next().map_or("", |n| n.strip_suffix(".lnk").or(n.strip_suffix(".url")).unwrap_or(n)).to_string().into())).collect()
         } else {
             [(None, "アイコンなし".into())].into_iter().chain(SIGNS.iter().map(|(c, name)| (Some(format!("glyph:{c:X}")), (*name).into()))).skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).collect()
         };
@@ -670,12 +740,11 @@ mod tests {
     #[test]
     fn pictures_are_copied() {
         let d = tempfile::tempdir().unwrap();
-        let svg = SvgRenderer::new(Arc::new(()));
         let (png, line) = (d.path().join("a.png"), d.path().join("b.svg"));
         image::RgbaImage::from_pixel(600, 300, image::Rgba([200, 10, 20, 255])).save(&png).unwrap();
         std::fs::write(&line, r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#c80a14"/></svg>"##).unwrap();
         for (f, want) in [(&png, (256, 128)), (&line, (256, 256))] {
-            let name = take_image(f, &d.path().join("icons"), &svg).unwrap();
+            let name = take_image(f, &d.path().join("icons")).unwrap();
             let i = image::open(d.path().join("icons").join(name.strip_prefix("image:").unwrap())).unwrap().to_rgba8();
             assert_eq!((i.dimensions(), i.get_pixel(60, 60).0), (want, [200, 10, 20, 255]));
         }
@@ -684,8 +753,12 @@ mod tests {
         let many = icons_in(&root.join("System32").join("shell32.dll"), d.path()).unwrap();
         let kept = take_icon(&many[3], d.path()).unwrap();
         assert!(many.len() > 100 && d.path().join(kept.strip_prefix("image:").unwrap()).exists());
+        // What Windows shows for a program, and a drawing of the user's own folder.
+        for i in [format!("app:{}", root.join("explorer.exe").display()), format!("mine:{}", line.display())] {
+            assert!(take_icon(&i, d.path()).unwrap().starts_with("image:"), "{i}");
+        }
         assert!(icons_in(&png, d.path()).is_err());
         std::fs::write(&png, "no picture").unwrap();
-        assert!(take_image(&png, d.path(), &svg).is_err());
+        assert!(take_image(&png, d.path()).is_err());
     }
 }
