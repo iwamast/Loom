@@ -3,7 +3,7 @@
 use super::frame::{button, choice, icon_button, text};
 use super::light::column_head;
 use super::model::ModelWindow;
-use super::panel::{Hint, keyed, lit};
+use super::panel::{Hint, joined, keyed, lit, segment};
 use super::*;
 use crate::listing::{fill, thousands};
 use clio_viewer::{Cmd, Event as ViewerEvent, Info, Take};
@@ -163,10 +163,11 @@ impl ModelWindow {
             speeds = speeds.child(button("speed", SPEEDS[n].1).debug_selector(|| "speed".into()).w(s(46.0)).px(s(2.0)).justify_center().hint(words::SPEED, cx)
                 .on_click(cx.listener(move |m, _, _, cx| m.keep(|s| s.speed = SPEEDS[(n + 1) % SPEEDS.len()].0, cx))));
         }
-        for (n, (v, name)) in SPEEDS.into_iter().enumerate().filter(|_| wide >= SLIM) {
-            let now = self.stage.speed == v;
-            speeds = speeds.child(button(("speed", n), name).debug_selector(move || format!("speed-{n}")).px(s(5.0)).hint(words::SPEED, cx).when(now, |b| b.bg(rgb(c.selected)).border_color(rgb(c.accent)))
-                .on_click(cx.listener(move |m, _, _, cx| m.keep(|s| s.speed = v, cx))));
+        if wide >= SLIM {
+            speeds = speeds.child(joined(SPEEDS.into_iter().enumerate().map(|(n, (v, name))| {
+                let (d, on) = segment(("speed", n), name, self.stage.speed == v, false);
+                (d.debug_selector(move || format!("speed-{n}")).px(s(5.0)).hint(words::SPEED, cx).on_click(cx.listener(move |m, _, _, cx| m.keep(|s| s.speed = v, cx))), on)
+            }).collect()));
         }
         let names = (info.takes.len() > 1).then(|| {
             let on = self.playing.listed && !self.helping();

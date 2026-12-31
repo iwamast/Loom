@@ -3216,7 +3216,10 @@ fn pictures_of_materials(cx: &mut TestAppContext) {
     u.select(&["Mesh/b.fbx"]);
     u.keys("enter");
     assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Slots));
+    // Exactly one is chosen: pressing it again changes nothing.
     click_model(&mut u, "slots");
+    assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Slots));
+    click_model(&mut u, "lit");
     assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Clay) && u.main.read_with(u.cx, |m, _| m.layout.paint.is_none()));
 }
 
@@ -3275,9 +3278,14 @@ fn panel_of_the_model_window(cx: &mut TestAppContext) {
     assert_eq!(in_model(&mut u, |w, _, _| (w.tab, w.stage.solids)), (Tab::View, true));
 
     // Colours of vertices: plain where there are none, and there again with the next that has some.
-    click_model(&mut u, "colors");
+    // A channel is offered whatever is seen, and brings the colours with it.
+    click_model(&mut u, "uv");
     click_model(&mut u, "channel-2");
-    assert_eq!(in_model(&mut u, |w, _, _| (w.stage.paint, w.stage.channel)), (Paint::Colors, 2));
+    assert_eq!(in_model(&mut u, |w, _, _| (w.stage.look, w.stage.paint, w.stage.channel)), (Look::Lit, Paint::Colors, 2));
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.layout.paint.clone()).as_deref(), Some("colors"));
+    click_model(&mut u, "slots");
+    click_model(&mut u, "colors");
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.channel), 2);
     press_there(&mut u, "right");
     come(&mut u, Info::default());
     assert!(!has_model(&mut u, "channel-2") && in_model(&mut u, |w, _, _| w.flaws.is_empty() && w.troubles().is_empty()));
@@ -3317,6 +3325,48 @@ fn panel_of_the_model_window(cx: &mut TestAppContext) {
     assert!(!in_model(&mut u, |w, _, _| w.beside()));
     click_model(&mut u, "panel");
     assert!(has_model(&mut u, "tab-view"));
+}
+
+/// What is above and below the picture has room in every width that a window can have, and nothing changes its place.
+#[gpui::test]
+fn rows_of_the_model_window(cx: &mut TestAppContext) {
+    use clio_viewer::{Event as E, Info, Take};
+    let mut u = ui(cx, &["a.fbx", "b.fbx"]);
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    let come = |u: &mut Ui, i: Info| in_model(u, |w, _, cx| w.hears(|seq| E::Loaded { seq, info: i }, cx));
+    let at = |u: &mut Ui, id: &'static str| {
+        let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+        VisualTestContext::from_window(h.into(), u.cx).debug_bounds(id)
+    };
+    let looks = ["lit", "materials", "slots", "colors", "uv"];
+    let rest = ["wire", "bones", "before", "after", "help", "panel"];
+    let takes = ["a_long_name_of_an_animation", "b"].map(|n| Take { name: n.into(), start: 10000, end: 99999, moves: (10000, 99999) }).to_vec();
+    let full = || Info { triangles: 9, colors: true, bones: 3, fps: 29.97, takes: takes.clone(), ..Default::default() };
+    // The smallest window is 720 wide, which is 480 at a scale of 150 %.
+    for wide in [480.0, 600.0, 639.0, 640.0, 699.0, 700.0, 799.0, 800.0, 1200.0] {
+        let h = u.main.read_with(u.cx, |m, _| m.models[0]);
+        VisualTestContext::from_window(h.into(), u.cx).simulate_resize(size(px(wide), px(420.0)));
+        u.settle();
+        come(&mut u, full());
+        let place = |u: &mut Ui| looks.iter().chain(&rest).map(|id| at(u, id).unwrap()).collect::<Vec<_>>();
+        let all = place(&mut u);
+        assert!(all.windows(2).all(|w| w[0].right() <= w[1].left() + px(0.5) || w[0].bottom() <= w[1].top()), "{wide}: {all:?}");
+        assert!(all.iter().all(|b| b.left() >= px(0.0) && b.right() <= px(wide)), "{wide}: {all:?}");
+        let rows = |v: &[Bounds<Pixels>]| v.iter().all(|b| (b.center().y - v[0].center().y).abs() < px(2.0));
+        assert!(rows(&all[..5]) && rows(&all[5..]) && rows(&all) == (wide >= 700.0), "{wide}: {all:?}");
+        assert_eq!(at(&mut u, "place").is_some(), wide >= 800.0);
+        let last = at(&mut u, "take").unwrap();
+        assert!(last.right() <= px(wide - 7.0) && last.size.width >= px(39.0), "{wide}: {last:?}");
+        // Neither what is chosen nor another model moves any of it.
+        for id in looks {
+            click_model(&mut u, id);
+            assert_eq!(place(&mut u), all, "{wide}: {id}");
+        }
+        come(&mut u, Info { triangles: 9, ..Default::default() });
+        assert_eq!(place(&mut u), all, "{wide}: a model without anything");
+        click_model(&mut u, "lit");
+    }
 }
 
 #[gpui::test]

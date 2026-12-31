@@ -1,5 +1,6 @@
 //! What is at the right of a model: one of the tabs, the list of its animations, or the keys.
 use super::frame::{button, choice, text};
+use super::dialog::tick_box;
 use super::light::column_width;
 use super::model::ModelWindow;
 use super::*;
@@ -90,7 +91,41 @@ impl ModelWindow {
     }
 }
 
-/// What is on, among buttons.
+/// One of several of which exactly one is chosen. `off`: it is not there to be chosen now, and only its word says so, as
+/// the frame belongs to all of them.
+pub(super) fn segment(id: impl Into<ElementId>, word: impl Into<SharedString>, on: bool, off: bool) -> (Stateful<Div>, bool) {
+    let t = th();
+    let d = div().id(id).h(s(24.0)).min_w_0().px(s(9.0)).flex().items_center().justify_center().text_size(s(t.size_list))
+        .bg(rgb(if on { t.selected } else { t.raised })).text_color(rgb(if on { t.strong } else { t.item }))
+        .when(!off, |d| d.cursor_pointer()).when(!off && !on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.hover))))
+        .child(text(word).min_w_0().when(off, |d| d.opacity(0.4)));
+    (d, on)
+}
+
+/// Segments side by side in one frame, as they belong together. Narrower than its words, it cuts them short.
+pub(super) fn joined(parts: Vec<(Stateful<Div>, bool)>) -> Div {
+    let (t, on) = (th(), parts.iter().map(|p| p.1).collect::<Vec<_>>());
+    let edge = |on: bool| rgb(if on { t.accent } else { t.raised_edge });
+    let mut all = div().min_w_0().max_w_full().flex();
+    for (n, (part, _)) in parts.into_iter().enumerate() {
+        if n > 0 {
+            all = all.child(div().flex_none().w(px(1.0)).h(s(24.0)).bg(edge(on[n - 1] || on[n])));
+        }
+        all = all.child(part.border_t_1().border_b_1().border_color(edge(on[n]))
+            .when(n == 0, |d| d.border_l_1().rounded_l(s(t.r_button))).when(n + 1 == on.len(), |d| d.border_r_1().rounded_r(s(t.r_button))));
+    }
+    all
+}
+
+/// Something that is on or off by itself: the box of the settings and of the light, with less room around it. Unlike
+/// there, the keyboard never stays on it, as the keys belong to the model.
+pub(super) fn check(id: impl Into<ElementId>, word: &'static str, on: bool) -> Stateful<Div> {
+    let t = th();
+    div().id(id).max_w_full().h(s(24.0)).px(s(4.0)).flex().items_center().gap(s(6.0)).rounded(s(t.r_button)).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover)))
+        .text_size(s(t.size_list)).text_color(rgb(t.item)).child(div().flex_none().child(tick_box(on))).child(text(word).min_w_0())
+}
+
+/// What is open, among buttons.
 pub(super) fn lit(b: Stateful<Div>, on: bool) -> Stateful<Div> {
     b.when(on, |b| b.bg(rgb(th().selected)).border_color(rgb(th().accent)))
 }
@@ -163,7 +198,7 @@ impl ModelWindow {
     }
 
     fn switch(&self, id: &'static str, word: &'static str, on: bool, f: fn(&mut Stage), cx: &mut Context<Self>) -> Stateful<Div> {
-        lit(button(id, word), on).max_w_full().debug_selector(move || id.into()).on_click(cx.listener(move |m, _, _, cx| m.change(f, cx)))
+        check(id, word, on).debug_selector(move || id.into()).on_click(cx.listener(move |m, _, _, cx| m.change(f, cx)))
     }
 
     fn details(&self, cx: &mut Context<Self>) -> Div {
@@ -221,30 +256,37 @@ impl ModelWindow {
         let (t, st) = (th(), &self.stage);
         // This says nothing about UVs laid out flat.
         let flat = st.look == Look::Uv;
-        let mut views = row();
-        for (n, (view, word)) in [(View::Persp, words::PERSP), (View::Top, words::TOP), (View::Front, words::FRONT), (View::Side, words::SIDE)].into_iter().enumerate() {
-            views = views.child(self.tipped(lit(button(("view", n), word), st.view == view).max_w_full(), ("view", n), keyed(word, &(n + 4).to_string()), wide, cx).on_click(cx.listener(move |m, _, _, cx| m.change(|s| s.view = view, cx))));
-        }
-        let focus = self.tipped(button("focus", words::FOCUS).max_w_full().font_weight(FontWeight::NORMAL), ("focus", 0), keyed(words::FOCUS, "F"), wide, cx).on_click(cx.listener(|m, _, _, _| m.send(&Cmd::Fit)));
-        let aids = row()
+        let views = [(View::Persp, words::PERSP), (View::Top, words::TOP), (View::Front, words::FRONT), (View::Side, words::SIDE)].into_iter().enumerate().map(|(n, (view, word))| {
+            let (d, on) = segment(("view", n), word, st.view == view, false);
+            (self.tipped(d.debug_selector(move || format!("view-{n}")), ("view", n), keyed(word, &(n + 4).to_string()), wide, cx).on_click(cx.listener(move |m, _, _, cx| m.change(|s| s.view = view, cx))), on)
+        }).collect();
+        let focus = self.tipped(button("focus", words::FOCUS).max_w_full(), ("focus", 0), keyed(words::FOCUS, "F"), wide, cx).on_click(cx.listener(|m, _, _, _| m.send(&Cmd::Fit)));
+        // The boxes stand below the title, and not the room around them.
+        let boxes = || row().ml(s(-4.0));
+        let aids = boxes()
             .child(self.tipped(self.switch("grid", words::GRID, st.grid, |s| s.grid = !s.grid, cx), ("grid", 0), keyed(words::GRID, "G"), wide, cx))
-            .child(self.tipped(self.switch("numbers", words::NUMBERS, st.numbers && st.grid, |s| s.numbers = !s.numbers, cx).when(!st.grid, |b| b.opacity(0.4)), ("numbers", 0), keyed(words::NUMBERS, "N"), wide, cx))
+            // They are written on the grid.
+            .child(self.tipped(self.switch("numbers", words::NUMBERS, st.numbers, |s| s.numbers = !s.numbers, cx).when(!st.grid, |b| b.opacity(0.4)), ("numbers", 0), keyed(words::NUMBERS, "N"), wide, cx))
             .child(self.tipped(self.switch("person", words::PERSON, st.person, |s| s.person = !s.person, cx), ("person", 0), keyed(words::PERSON, "H"), wide, cx));
         let solids = self.info.as_ref().map_or(&[][..], |i| &i.solids);
-        let checks = row()
+        let checks = boxes()
             .child(self.tipped(self.switch("normals", words::NORMALS, st.normals, |s| s.normals = !s.normals, cx), ("normals", 0), words::NORMALS_TIP, wide, cx))
             .child(self.tipped(self.switch("backs", words::BACKS, st.backs, |s| s.backs = !s.backs, cx), ("backs", 0), words::BACKS_TIP, wide, cx))
             .child(self.tipped(self.switch("pivots", words::PIVOTS, st.pivots, |s| s.pivots = !s.pivots, cx), ("pivots", 0), words::PIVOTS_TIP, wide, cx))
             .child(match solids.is_empty() {
-                true => self.tipped(button("solids", words::SOLIDS).max_w_full().debug_selector(|| "solids".into()).opacity(0.4), ("solids", 0), words::NO_SOLIDS, wide, cx),
+                true => self.tipped(check("solids", words::SOLIDS, false).debug_selector(|| "solids".into()).opacity(0.4), ("solids", 0), words::NO_SOLIDS, wide, cx),
                 false => self.tipped(self.switch("solids", words::SOLIDS, st.solids, |s| s.solids = !s.solids, cx), ("solids", 0), words::SOLIDS_TIP, wide, cx),
             });
-        let channels = (st.paint == Paint::Colors && self.colored()).then(|| {
-            let mut r = row();
-            for (n, word) in [words::RGB, words::R, words::G, words::B, words::A].into_iter().enumerate() {
-                r = r.child(lit(button(("channel", n), word), st.channel == n as u8).max_w_full().debug_selector(move || format!("channel-{n}")).on_click(cx.listener(move |m, _, _, cx| m.change(|s| s.channel = n as u8, cx))));
-            }
-            part(words::CHANNEL).child(r)
+        // None is marked while something else is on the surface. The one of before comes back with the colours.
+        let seen = st.paint == Paint::Colors && !flat;
+        let channels = self.colored().then(|| {
+            part(words::CHANNEL).child(div().flex().child(joined([words::RGB, words::R, words::G, words::B, words::A].into_iter().enumerate().map(|(n, word)| {
+                let (d, on) = segment(("channel", n), word, seen && st.channel == n as u8, false);
+                (d.debug_selector(move || format!("channel-{n}")).on_click(cx.listener(move |m, _, _, cx| {
+                    m.stage.channel = n as u8;
+                    m.paint(Paint::Colors, cx);
+                })), on)
+            }).collect())))
         });
         let small = |x: String| div().ml_auto().flex_none().text_size(s(t.size_small)).quiet(t.faint).child(x);
         let lods = self.info.as_ref().filter(|i| !i.lods.is_empty()).map(|i| part(words::LODS).children(i.lods.iter().map(|c| {
@@ -259,11 +301,10 @@ impl ModelWindow {
         })));
         let dim = move |d: Div| d.when(flat, |d| d.opacity(0.4));
         div().flex().flex_col().gap(s(12.0))
-            .children(channels)
-            .child(dim(div().flex_none().flex().flex_col().gap(s(4.0)).child(head(words::VIEWPOINT).child(focus)).child(views)))
+            .child(dim(part(words::VIEWPOINT).child(row().gap(s(8.0)).child(joined(views)).child(focus))))
             .child(dim(part(words::AIDS).child(aids)))
             .child(dim(part(words::CHECKS).child(checks)))
-            .children(lods).children(list)
+            .children(channels).children(lods).children(list)
     }
 
     fn tabs(&self, cx: &mut Context<Self>) -> Div {

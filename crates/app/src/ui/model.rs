@@ -2,7 +2,7 @@
 //! its own, which ends with it. Nothing can be drawn on top of the picture, so everything else sits around it.
 use super::light::{Changed, LightPanel, unread};
 use super::frame::{button, icon_button, text, window_button};
-use super::panel::{Hint, Tab, dot, keyed, lit};
+use super::panel::{Hint, Tab, check, dot, joined, keyed, segment};
 use super::play::Playing;
 use super::*;
 use crate::listing::fill;
@@ -20,6 +20,8 @@ const PATIENCE: Duration = Duration::from_millis(150);
 const SIZE: (f32, f32) = (1200.0, 800.0);
 /// In windows narrower than this, the row above the picture says less.
 const ROOM: f32 = 800.0;
+/// And in windows narrower than this, it takes two rows.
+const TWO_ROWS: f32 = 700.0;
 
 /// What a window is told about a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -498,30 +500,16 @@ impl ModelWindow {
         .detach();
     }
 
-    /// What the surface looks like. Pressed once more, it is plain again.
-    fn paint(&mut self, p: Paint, cx: &mut Context<Self>) {
-        let same = self.stage.paint == p && self.stage.look == Look::Lit;
-        (self.stage.look, self.stage.paint) = (Look::Lit, if same { Paint::Clay } else { p });
-        self.painted(cx);
-    }
-
-    /// Tells everybody, and remembers it for the next window.
-    fn painted(&mut self, cx: &mut Context<Self>) {
-        self.change(|_| {}, cx);
+    /// What the surface looks like, remembered for the next window.
+    pub(super) fn paint(&mut self, p: Paint, cx: &mut Context<Self>) {
+        self.change(|s| (s.look, s.paint) = (Look::Lit, p), cx);
         self.find_skins(cx);
-        let p = self.stage.paint;
         let _ = self.main.update(cx, |m, _| m.layout.paint = match p {
             Paint::Clay => None,
             Paint::Materials => Some("materials".into()),
             Paint::Slots => Some("slots".into()),
             Paint::Colors => Some("colors".into()),
         });
-    }
-
-    /// Without anything on the surface.
-    fn plain(&mut self, cx: &mut Context<Self>) {
-        (self.stage.look, self.stage.paint) = (Look::Lit, Paint::Clay);
-        self.painted(cx);
     }
 
     pub(super) fn colored(&self) -> bool {
@@ -610,7 +598,7 @@ impl ModelWindow {
             "escape" => window.remove_window(),
             "f1" => self.toggle_help(cx),
             "f" => self.send(&Cmd::Fit),
-            "1" => self.plain(cx),
+            "1" => self.paint(Paint::Clay, cx),
             "2" => self.change(|s| s.wire = !s.wire, cx),
             "3" => self.change(|s| s.look = Look::Uv, cx),
             "4" => self.change(|s| s.view = View::Persp, cx),
@@ -653,51 +641,62 @@ impl ModelWindow {
         note.into_iter().chain(reading).collect()
     }
 
+    /// Above the picture: what is on the surface, and at the right what goes on top of it and everything else.
     fn tools(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let (t, st) = (th(), &self.stage);
-        let slim = f32::from(window.viewport_size().width) / t.scale < ROOM;
-        let pad = move |b: Stateful<Div>| b.max_w_full().when(slim, |b| b.px(s(5.0)));
-        let row = || div().flex_none().max_w_full().flex().flex_wrap().items_center().gap(s(4.0));
+        let wide = f32::from(window.viewport_size().width) / t.scale;
+        let (slim, two) = (wide < ROOM, wide < TWO_ROWS);
+        let row = || div().flex_none().max_w_full().flex().items_center();
         let info = self.info.as_ref();
         let solid = st.look == Look::Lit;
         // Without colours a model is plain, and the next one that has some shows them again.
         let bare = info.is_some() && !self.colored();
-        let now = |p: Paint| solid && if p == Paint::Clay { st.paint == p || st.paint == Paint::Colors && bare } else { st.paint == p };
-        let looks = row()
-            .child(pad(lit(button("lit", words::LIT), now(Paint::Clay))).debug_selector(|| "lit".into()).hint(keyed(words::LIT, "1"), cx).on_click(cx.listener(|m, _, _, cx| m.plain(cx))))
-            .child(pad(lit(button("materials", words::TEXTURES), now(Paint::Materials))).debug_selector(|| "materials".into()).on_click(cx.listener(|m, _, _, cx| m.paint(Paint::Materials, cx))))
-            .child(pad(lit(button("slots", words::SLOTS), now(Paint::Slots))).debug_selector(|| "slots".into()).on_click(cx.listener(|m, _, _, cx| m.paint(Paint::Slots, cx))))
-            .child({
-                let b = pad(lit(button("colors", if slim { words::COLORS_SHORT } else { words::COLORS }), now(Paint::Colors) && !bare)).debug_selector(|| "colors".into());
-                if bare { b.opacity(0.4).hint(words::NO_COLORS, cx) } else { b.on_click(cx.listener(|m, _, _, cx| m.paint(Paint::Colors, cx))) }
-            })
-            .child(pad(lit(button("uv", words::UV), !solid)).debug_selector(|| "uv".into()).hint(keyed(words::UV, "3"), cx).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.look = Look::Uv, cx))));
-        let over = row().when(!solid, |d| d.opacity(0.4))
-            .child(pad(lit(button("wire", words::WIRE), st.wire)).debug_selector(|| "wire".into()).hint(keyed(words::WIRE, "2"), cx).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.wire = !s.wire, cx))))
-            .child(pad(match info.map(|i| (i.bones, i.triangles)) {
+        let now = |p: Paint| solid && if p == Paint::Clay { st.paint == p || st.paint == Paint::Colors && bare } else { st.paint == p && !(p == Paint::Colors && bare) };
+        let part = |id: &'static str, word: &'static str, on: bool, off: bool| {
+            let (d, on) = segment(id, word, on, off);
+            (d.when(slim, |d| d.px(s(5.0))).debug_selector(move || id.into()), on)
+        };
+        let mut looks = vec![];
+        for (id, word, paint, key) in [("lit", words::LIT, Paint::Clay, "1"), ("materials", words::TEXTURES, Paint::Materials, ""), ("slots", words::SLOTS, Paint::Slots, ""), ("colors", if slim { words::COLORS_SHORT } else { words::COLORS }, Paint::Colors, "")] {
+            let off = paint == Paint::Colors && bare;
+            let (d, on) = part(id, word, now(paint), off);
+            let d = if off { d.hint(words::NO_COLORS, cx) } else { d.on_click(cx.listener(move |m, _, _, cx| m.paint(paint, cx))) };
+            looks.push((if key.is_empty() { d } else { d.hint(keyed(word, key), cx) }, on));
+        }
+        let (uv, on) = part("uv", words::UV, !solid, false);
+        looks.push((uv.hint(keyed(words::UV, "3"), cx).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.look = Look::Uv, cx))), on));
+        let over = row().gap(s(4.0)).when(!solid, |d| d.opacity(0.4))
+            .child(check("wire", words::WIRE, st.wire).debug_selector(|| "wire".into()).hint(keyed(words::WIRE, "2"), cx).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.wire = !s.wire, cx))))
+            .child(match info.map(|i| (i.bones, i.triangles)) {
                 // Without a mesh there is nothing else to see.
-                Some((1.., 0)) => lit(button("bones", words::BONES), true).hint(words::ONLY_BONES, cx),
-                Some((1.., _)) => lit(button("bones", words::BONES), st.bones).on_click(cx.listener(|m, _, _, cx| m.keep(|s| s.bones = !s.bones, cx))),
-                i => button("bones", words::BONES).opacity(0.4).when(i.is_some(), |b| b.hint(words::NO_BONES, cx)),
-            }).debug_selector(|| "bones".into()));
+                Some((1.., 0)) => check("bones", words::BONES, true).opacity(0.4).hint(words::ONLY_BONES, cx),
+                Some((1.., _)) => check("bones", words::BONES, st.bones).on_click(cx.listener(|m, _, _, cx| m.keep(|s| s.bones = !s.bones, cx))),
+                i => check("bones", words::BONES, false).opacity(0.4).when(i.is_some(), |b| b.hint(words::NO_BONES, cx)),
+            }.debug_selector(|| "bones".into()));
         let at = self.list.iter().position(|r| *r == self.item.rel);
         let place = at.filter(|_| self.list.len() > 1 && !slim).map(|i| fill(words::PLACE, &[&(i + 1), &self.list.len()]));
-        let arrow = |id, name, word, key, by: isize, cx: &mut Context<Self>| {
+        // As wide for every number, as the boxes are at its left.
+        let digits = self.list.len().to_string().len();
+        let arrow = |id: &'static str, name, word, key, by: isize, cx: &mut Context<Self>| {
             let more = at.and_then(|i| i.checked_add_signed(by)).is_some_and(|i| i < self.list.len());
-            icon_button(id, name, "", false).hint(keyed(word, key), cx).when(!more, |b| b.opacity(0.35)).on_click(cx.listener(move |m, _, w, cx| m.step(by, w, cx)))
+            icon_button(id, name, "", false).debug_selector(move || id.into()).hint(keyed(word, key), cx).when(!more, |b| b.opacity(0.35)).on_click(cx.listener(move |m, _, w, cx| m.step(by, w, cx)))
         };
         let warn = !self.beside() && !self.troubles().is_empty();
-        // A second row where one is too narrow for it all.
+        // Like the icons beside it: a frame is for what is done once.
+        let help = button("help", words::HELP).debug_selector(|| "help".into()).min_w(s(24.0)).px(s(2.0)).justify_center().border_color(rgba(0))
+            .map(|b| if self.help { b.bg(rgb(t.selected)) } else { b.bg(rgba(0)).text_color(rgb(t.dim)) })
+            .hint(keyed(words::HELP_TIP, "F1"), cx).on_click(cx.listener(|m, _, _, cx| m.toggle_help(cx)));
+        let rest = row().gap(s(4.0))
+            .children(place.map(|p| div().debug_selector(|| "place".into()).flex_none().flex().justify_end().min_w(s(digits as f32 * 15.0 + 16.0)).pr(s(4.0)).text_size(s(t.size_small)).quiet(t.dim).child(p)))
+            .child(arrow("before", "back", words::BEFORE, "←", -1, cx))
+            .child(arrow("after", "forward", words::AFTER, "→", 1, cx))
+            .child(help)
+            .child(icon_button("panel", "panel", "", self.beside()).hint(words::PANEL, cx).debug_selector(|| "panel".into()).relative().children(warn.then(|| dot().absolute().top(s(1.0)).right(s(1.0))))
+                .on_click(cx.listener(|m, _, _, cx| m.arrange(!m.beside(), cx))));
+        // Longer words wrap also where one row is meant to be enough.
         div().flex_none().min_h(s(36.0)).flex().flex_wrap().items_center().gap_x(s(if slim { 10.0 } else { 14.0 })).gap_y(s(4.0)).px(s(8.0)).py(s(4.0)).bg(t.sheer(t.side, 0.0)).border_b_1().border_color(rgb(t.edge))
-            .child(looks)
-            .child(over)
-            .child(row().ml_auto()
-                .children(place.map(|p| div().flex_none().pr(s(4.0)).text_size(s(t.size_small)).quiet(t.dim).child(p)))
-                .child(arrow("before", "back", words::BEFORE, "←", -1, cx))
-                .child(arrow("after", "forward", words::AFTER, "→", 1, cx))
-                .child(lit(button("help", words::HELP), self.help).hint(keyed(words::HELP_TIP, "F1"), cx).on_click(cx.listener(|m, _, _, cx| m.toggle_help(cx))))
-                .child(icon_button("panel", "panel", "", self.beside()).hint(words::PANEL, cx).debug_selector(|| "panel".into()).relative().children(warn.then(|| dot().absolute().top(s(1.0)).right(s(1.0))))
-                    .on_click(cx.listener(|m, _, _, cx| m.arrange(!m.beside(), cx)))))
+            .child(row().when(two, |d| d.w_full()).child(joined(looks)))
+            .child(row().gap(s(if slim { 10.0 } else { 14.0 })).map(|d| if two { d.w_full().justify_between() } else { d.ml_auto() }).child(over).child(rest))
     }
 
     fn message(&self, cx: &mut Context<Self>) -> Option<Div> {

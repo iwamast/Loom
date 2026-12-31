@@ -10,19 +10,19 @@
 
 // ───── 上の列：面の見せ方 ─────
 pub const LIT: &str = "Lit";
-pub const TEXTURES: &str = "マテリアル";
+pub const TEXTURES: &str = "テクスチャ";
 pub const SLOTS: &str = "色分け";
 pub const COLORS: &str = "頂点カラー";
 /// 幅の狭いウィンドウで
 pub const COLORS_SHORT: &str = "頂点色";
 pub const UV: &str = "UV";
 
-// ───── 上の列：重ねるもの ─────
+// ───── 上の列：右側の、重ねるもの ─────
 pub const WIRE: &str = "ワイヤー";
 pub const BONES: &str = "骨";
 
-// ───── 上の列：右側 ─────
-/// 何番目のモデルか / 全部でいくつか
+// ───── 上の列：右側の、そのほか ─────
+/// 何番目のモデルか / 全部でいくつか。幅の狭いウィンドウでは出ません
 pub const PLACE: &str = "{} / {}";
 pub const BEFORE: &str = "前のモデル";
 pub const AFTER: &str = "次のモデル";
@@ -96,7 +96,7 @@ pub const NORMALS_TIP: &str = "頂点の法線を線で出します";
 pub const BACKS_TIP: &str = "裏から見えている面を赤くします";
 pub const PIVOTS_TIP: &str = "軸の付いた白い点が原点（UE でのピボット）、ピンクの点が Maya でのピボットです";
 pub const SOLIDS_TIP: &str = "コリジョンを重ねます。緑は問題なし、黄は印のあるものです";
-/// 頂点カラーを見ているときだけ出ます
+/// 頂点カラーのあるモデルだけに出ます。下のどれかを押すと、面の見せ方も頂点カラーになります
 pub const CHANNEL: &str = "頂点カラー";
 pub const RGB: &str = "RGB";
 pub const R: &str = "R";
