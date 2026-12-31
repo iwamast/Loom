@@ -199,6 +199,10 @@ impl Theme {
             t.accent = look.accent;
             // About as bright as for the first one: quiet text has to be read on it.
             t.selected = (37..100).map(|i| mix(look.accent, 0, i as f32 / 100.0)).find(|c| contrast(LIT, *c) >= 4.8).unwrap();
+            // From a pale colour of a scene it would be like the gray of the headings.
+            if scene.is_some() && (0.08..0.25).contains(&saturation(t.selected)) {
+                t.selected = (10..40).rev().map(|l| hsl(hue(look.accent), 0.38, l as f32 / 100.0)).find(|c| contrast(LIT, *c) >= 4.8).unwrap();
+            }
             t.focus = mix(look.accent, 0xffffff, 0.4);
         }
         if look.gradient {
@@ -282,6 +286,13 @@ fn hsl(h: f32, sat: f32, l: f32) -> u32 {
 fn glows([a, b]: [u32; 2], k: f32, dark: u32) -> [u32; 3] {
     let left = mix(dark, a, k);
     [left, mix(dark, b, k), mix(left, b, k)]
+}
+
+fn saturation(c: u32) -> f32 {
+    let [r, g, b] = parts(c).map(|v| v / 255.0);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let l = (most + least) / 2.0;
+    (most - least) / (1.0 - (2.0 * l - 1.0).abs()).max(0.001)
 }
 
 fn hue(c: u32) -> f32 {

@@ -1189,6 +1189,24 @@ fn what_is_in_front_glides(cx: &mut TestAppContext) {
     assert_eq!(place(&mut u, tabs::FRONT), Some(first));
     rest(&mut u);
     assert_eq!((at(&mut u, tabs::FRONT), u.main.read_with(u.cx, |m, _| m.tab_gone.is_some())), (Some(first), false));
+    // Where the tabs get another width, none is over another on the way.
+    let wide = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.tab_bounds(0).unwrap().size.width);
+    let (full, mut opened) = (wide(&mut u), 0);
+    while wide(&mut u) > full * 0.95 {
+        opened += 1;
+        assert!(opened < 30);
+        u.main.update(u.cx, |m, cx| m.open_tab("B".into(), cx));
+        u.settle();
+    }
+    rest(&mut u);
+    let squeezed = wide(&mut u);
+    u.main.update(u.cx, |m, cx| m.close_one(m.tabs.list[1].id, cx));
+    u.settle();
+    assert!(wide(&mut u) > squeezed);
+    let keys: Vec<_> = u.main.read_with(u.cx, |m, _| m.tabs.list.iter().map(|t| tabs::tab_key(t.id)).chain(["add-tab".to_string()]).collect());
+    for k in &keys {
+        assert_eq!(at(&mut u, k), place(&mut u, k), "{k}");
+    }
     // Another shelf comes from the side of its tab.
     let ids = u.main.update(u.cx, |m, cx| {
         let v: Vec<u64> = m.shelves.edit(|s| Some(vec![s.add_tab(), s.add_tab()])).unwrap().unwrap();

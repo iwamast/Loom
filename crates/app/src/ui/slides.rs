@@ -112,7 +112,7 @@ impl Slides {
     }
 
     pub fn wrap(&self, key: String, shift: Point<Pixels>, child: impl IntoElement) -> Slide {
-        Slide { key, shift, slides: self.clone(), child: child.into_any_element(), see: None }
+        Slide { key, shift, slides: self.clone(), child: child.into_any_element(), see: None, row: None }
     }
 
     /// A layer that glides to whatever `at` tells while the window is laid out, below all that is drawn after it. At rest it
@@ -141,6 +141,9 @@ impl Slides {
 /// Where something is in the layout, once that is known.
 pub(super) type Target = Rc<Cell<Option<Bounds<Pixels>>>>;
 
+/// Whether something in a row has another width than before.
+pub(super) type Row = Rc<Cell<bool>>;
+
 type See = Box<dyn FnOnce(Bounds<Pixels>)>;
 
 pub(super) struct Slide {
@@ -149,12 +152,20 @@ pub(super) struct Slide {
     slides: Slides,
     child: AnyElement,
     see: Option<See>,
+    row: Option<Row>,
 }
 
 impl Slide {
     /// Tells its place in the layout, wherever it is painted.
     pub fn see(mut self, f: impl FnOnce(Bounds<Pixels>) + 'static) -> Self {
         self.see = Some(Box::new(f));
+        self
+    }
+
+    /// It is one of a row, in which nothing glides from where one before it, or itself, gets another width: they would be
+    /// over each other on the way.
+    pub fn along(mut self, row: &Row) -> Self {
+        self.row = Some(row.clone());
         self
     }
 }
@@ -178,6 +189,13 @@ impl Element for Slide {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
         if let Some(f) = self.see.take() {
             f(at);
+        }
+        if let Some(r) = &self.row {
+            let mut x = self.slides.0.borrow_mut();
+            r.set(r.get() || x.places.get(&self.key).is_some_and(|p| (p.at.size.width - at.size.width).abs() > px(0.5)));
+            if r.get() {
+                x.places.remove(&self.key);
+            }
         }
         let (by, moving) = self.slides.0.borrow_mut().step(&self.key, at, self.shift, Instant::now());
         if moving {

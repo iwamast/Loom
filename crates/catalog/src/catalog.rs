@@ -824,7 +824,7 @@ mod tests {
         t.p.exclude_file = None;
         t.c.set_skip(&t.p);
         let d = t.c.rebuild().unwrap();
-        assert!(d.removed.is_empty() && d.upserted.len() == 6);
+        assert_eq!((d.removed, d.upserted.len()), (vec!["no.txt".to_string()], 6));
         assert_eq!((t.c.entries()["Tex/a.png"].thumb, t.c.entries()["Tex/a.png"].added), (ThumbState::Ready, old["Tex/a.png"].added));
         check(&mut t);
         let v = t.c.forget_thumbs(|_| true).unwrap();

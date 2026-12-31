@@ -213,7 +213,7 @@ impl Main {
         self.reveal();
         self.relist();
         self.slides.turn();
-        self.tab_scroll.scroll_to_item(self.tabs.at + 1);
+        self.tab_scroll.scroll_to_item(self.tabs.at);
         cx.notify();
     }
 
@@ -329,9 +329,8 @@ impl Main {
         Bounds::from_corners(point(p.left(), b.top() - s(4.0)), point(p.right(), b.bottom()))
     }
 
-    /// The first thing in the row is what lies behind the tabs.
     pub(super) fn tab_bounds(&self, i: usize) -> Option<Bounds<Pixels>> {
-        self.tab_scroll.bounds_for_item(i + 1)
+        self.tab_scroll.bounds_for_item(i)
     }
 
     /// Moves the held tab along with the mouse. Over the panes it can be let go to become one of them.
@@ -368,7 +367,7 @@ impl Main {
         if to != i && self.tabs.order(i, to) {
             self.slides.turn();
             self.tab_moved = true;
-            self.tab_scroll.scroll_to_item(to + 1);
+            self.tab_scroll.scroll_to_item(to);
         }
     }
 
@@ -428,7 +427,7 @@ impl Main {
         self.tab_moved = false;
         // Collections have names of their own.
         let dirs: Vec<&str> = self.tabs.list.iter().flat_map(|t| &t.panes).map(|v| if places::coll_of(&v.p.folder).is_some() { "" } else { v.p.folder.as_str() }).collect();
-        let front: slides::Target = Rc::default();
+        let (front, along) = (slides::Target::default(), slides::Row::default());
         let mut above = parents(&dirs, &self.place_name("")).into_iter();
         let tabs: Vec<_> = self.tabs.list.iter().enumerate().map(|(i, tab)| {
             let (id, pinned, on) = (tab.id, tab.pinned, i == self.tabs.at && !self.files_hidden());
@@ -486,15 +485,15 @@ impl Main {
                     m.open_context(super::context::On::Tab, vec![id.to_string()], e.position, w, cx)
                 }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.hold_tab(id, e.position)));
-            let tab = self.slides.wrap(tab_key(id), Point::default(), tab);
+            let tab = self.slides.wrap(tab_key(id), Point::default(), tab).along(&along);
             let front = front.clone();
             if on { tab.see(move |b| front.set(Some(b))) } else { tab }
         }).collect();
         let add = div().id("add-tab").flex_none().w(s(28.0)).h(s(30.0)).flex().items_center().justify_center().rounded_t(s(4.0)).group(LIT).hover(|x| x.bg(rgb(t.side)))
             .tooltip(tip(self.set.keys.hint("タブを追加", "new-tab"))).child(icon("plus", 13.0, t.dim)).on_click(cx.listener(|m, _, _, cx| m.new_tab(cx)));
-        let add = self.slides.wrap("add-tab".into(), Point::default(), add);
+        let add = self.slides.wrap("add-tab".into(), Point::default(), add).along(&along);
         let own = |key: &str, on: bool, d: Stateful<Div>| {
-            let (d, front) = (self.slides.wrap(key.into(), Point::default(), d), front.clone());
+            let (d, front) = (self.slides.wrap(key.into(), Point::default(), d).along(&along), front.clone());
             if on { d.see(move |b| front.set(Some(b))) } else { d }
         };
         let setup = self.setup.as_ref().map(|x| x.front).map(|on| own(SETUP, on, own_tab("setup-tab", "gear", "設定", on, cx.listener(|m, _, _, cx| m.close_setup(cx))).on_mouse_down(MouseButton::Left, cx.listener(|m, _, w, cx| m.open_setup(None, w, cx)))));

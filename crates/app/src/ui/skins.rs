@@ -208,7 +208,16 @@ impl Main {
 
 /// A path that goes on in the next line only after a `/`.
 pub(super) fn path_text(p: &str) -> Div {
-    div().flex().flex_wrap().min_w_0().children(p.split_inclusive(['/', '\\']).map(|x| text(x.to_string()).max_w_full()))
+    pieces(p, &['/', '\\'])
+}
+
+/// A name of a file or a material: only between its words.
+pub(super) fn name_text(n: &str) -> Div {
+    pieces(n, &['_', '-', ' '])
+}
+
+fn pieces(p: &str, ends: &[char]) -> Div {
+    div().flex().flex_wrap().min_w_0().children(p.split_inclusive(ends).map(|x| text(x.to_string()).max_w_full()))
 }
 
 fn line(name: &'static str, value: impl IntoElement) -> Div {

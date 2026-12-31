@@ -4,7 +4,7 @@ use super::details::kind_name;
 use super::frame::{button, icon_button, text};
 use super::light::unread;
 use super::panel::{check, joined, paints, segment};
-use super::skins::{Sought, chart, depth, path_text, seek, tone_facts, tone_range};
+use super::skins::{Sought, chart, depth, name_text, path_text, seek, tone_facts, tone_range};
 use super::*;
 use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts, Paint, Stage};
 use windows::Win32::Foundation::HWND;
@@ -552,7 +552,7 @@ impl Main {
         let mut rows: Vec<Div> = parts.into_iter().map(|p| group().children(p.into_iter().map(row))).collect();
         rows.extend(i.tones.as_ref().map(|x| group().child(title(words::HISTOGRAM)).child(chart(x, self.quick.opts.channel)).children(tone_range(x).into_iter().map(row))));
         // Only their names: where the pictures are and what is in them is told in the window for models.
-        let names = i.slots.iter().map(|x| text(if x.name.is_empty() { words::NO_NAME.to_string() } else { x.name.clone() }).text_size(s(t.size_small)).text_color(rgb(t.item)));
+        let names = i.slots.iter().map(|x| name_text(if x.name.is_empty() { words::NO_NAME } else { &x.name }).text_size(s(t.size_small)).text_color(rgb(t.item)));
         rows.extend((!i.slots.is_empty()).then(|| group().child(title(words::MATERIALS)).children(names)));
         let help: &[&str] = match e.kind {
             Kind::Image => &["ドラッグ　移動", "ホイール　拡大・縮小", "R G B A　チャンネル", "T　タイル表示", "[ ]　明るさ", "F　全体　　1　等倍"],
@@ -565,7 +565,7 @@ impl Main {
         div().w(s(FACTS_W)).flex_none().h_full().flex().flex_col().border_l_1().border_color(rgb(t.edge))
             .child(
                 div().flex_none().flex().items_start().gap(s(4.0)).pl(s(14.0)).pr(s(6.0)).pt(s(8.0)).pb(s(6.0))
-                    .child(div().flex_1().min_w_0().pt(s(3.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(e.name().to_string()))
+                    .child(div().flex_1().min_w_0().pt(s(3.0)).text_size(s(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(name_text(e.name())))
                     .child(help)
                     .child(icon_button("close-quick", "close", "閉じる（Space / Esc）", false).on_click(cx.listener(|m, _, _, cx| m.close_quick(cx)))),
             )
