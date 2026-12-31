@@ -824,29 +824,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "loom"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clio-catalog",
- "clio-files",
- "clio-thumbnailer",
- "clio-viewer",
- "futures",
- "gpui",
- "gpui_platform",
- "image",
- "raw-window-handle",
- "serde",
- "serde_json",
- "smallvec",
- "tempfile",
- "unicode-normalization",
- "unicode-segmentation",
- "windows 0.62.2",
-]
-
-[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2967,6 +2944,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "loom"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clio-catalog",
+ "clio-files",
+ "clio-thumbnailer",
+ "clio-viewer",
+ "futures",
+ "gpui",
+ "gpui_platform",
+ "image",
+ "raw-window-handle",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tempfile",
+ "unicode-normalization",
+ "unicode-segmentation",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -56,7 +56,8 @@ fn pack(v: vec3<f32>) -> u32 {
         // leaves next to nothing here.
         let s = 1.0 / max(max(length(x.xyz), length(y.xyz)), max(length(z.xyz), 1e-30));
         let a = x.xyz * s; let b = y.xyz * s; let d = z.xyz * s;
-        n = vec3(dot(cross(b, d), n), dot(cross(d, a), n), dot(cross(a, b), n));
+        // What is mirrored would turn them around.
+        n = vec3(dot(cross(b, d), n), dot(cross(d, a), n), dot(cross(a, b), n)) * select(1.0, -1.0, dot(a, cross(b, d)) < 0.0);
     }
     now[i] = Corner(p.x, p.y, p.z, pack(n) | (c.nrm & 0xf0000000u));
 }

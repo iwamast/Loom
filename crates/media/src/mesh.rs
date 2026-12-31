@@ -95,6 +95,8 @@ fn load_obj(path: &Path, more: bool) -> Result<MeshData> {
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let (models, _) = tobj::load_obj_buf(&mut r, &opts, |_| Ok(Default::default()))?;
     let (mut verts, mut vertices, mut uvs, mut any) = (vec![], 0, vec![], false);
+    let (jobs, _) = crate::roles::jobs(&models.iter().map(|m| crate::roles::named(&m.name)).collect::<Vec<_>>());
+    let models: Vec<_> = models.into_iter().zip(jobs).filter(|m| !m.1.solid && m.1.levels.start == 0).map(|m| m.0).collect();
     let parts = models.len();
     for m in models {
         let m = m.mesh;
@@ -161,11 +163,8 @@ fn load_fbx(path: &Path, more: bool) -> Result<MeshData> {
     let (mut parts, mut vertices) = (0, 0);
     let (mut uvs, mut uv_sets, mut materials) = (vec![], 0, std::collections::HashSet::new());
     let mended = crate::anim::mended(&scene);
-    for node in &scene.nodes {
+    for (node, _) in scene.nodes.iter().zip(crate::roles::first_sight(&scene)).filter(|n| n.1) {
         let Some(mesh) = &node.mesh else { continue };
-        if !node.visible {
-            continue;
-        }
         parts += 1;
         vertices += mesh.num_vertices;
         uv_sets = uv_sets.max(mesh.uv_sets.len());

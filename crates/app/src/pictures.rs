@@ -152,15 +152,16 @@ pub fn may_light(rel: &str) -> bool {
 
 /// Why this cannot be the light, if so.
 pub fn lights(p: &Path, root: &Path) -> Result<(), String> {
+    use crate::ui::words;
     match online(p) {
-        None => return Err("画像が見つかりません".into()),
-        Some(o) if o || inside(p, root).is_none() && crate::outside::mute(p) => return Err("オンラインのみのファイルかもしれないので、読みません".into()),
+        None => return Err(words::IMAGE_MISSING.into()),
+        Some(o) if o || inside(p, root).is_none() && crate::outside::mute(p) => return Err(words::IMAGE_ONLINE.into()),
         _ => {}
     }
     match size_of(p) {
         Some((w, h)) if h > 0 && w.abs_diff(h.saturating_mul(2)) <= 2 + h / 100 => Ok(()),
-        Some((w, h)) => Err(format!("横と縦が 2:1 の画像ではありません（{w} × {h}）")),
-        None => Err("hdr・exr の画像として読めません".into()),
+        Some((w, h)) => Err(crate::listing::fill(words::IMAGE_SHAPE, &[&w, &h])),
+        None => Err(words::IMAGE_UNREADABLE.into()),
     }
 }
 

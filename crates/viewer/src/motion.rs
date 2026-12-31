@@ -71,11 +71,27 @@ pub struct Stick {
     from: [f32; 3],
     to: [f32; 3],
     half: f32,
+    ink: [u8; 4],
 }
 
+const BONE: [u8; 4] = [240, 200, 96, 255];
+const PIVOT: [u8; 4] = [236, 72, 180, 255];
+const AXES: [[u8; 4]; 3] = [[232, 72, 76, 255], [116, 200, 72, 255], [72, 132, 244, 255]];
+
 pub fn sticks(rig: &Rig, p: &Pose) -> Vec<Stick> {
-    let lines = rig.bones.iter().zip(&p.bones).filter_map(|(b, at)| Some(Stick { from: p.bones[b.parent? as usize].into(), to: (*at).into(), half: 0.8 }));
-    lines.chain(p.bones.iter().map(|b| Stick { from: (*b).into(), to: (*b).into(), half: 3.0 })).collect()
+    let lines = rig.bones.iter().zip(&p.bones).filter_map(|(b, at)| Some(Stick { from: p.bones[b.parent? as usize].into(), to: (*at).into(), half: 0.8, ink: BONE }));
+    lines.chain(p.bones.iter().map(|b| Stick { from: (*b).into(), to: (*b).into(), half: 3.0, ink: BONE })).collect()
+}
+
+/// The points around which Maya turns things, and the origin, which is that point in Unreal Engine: there also when they
+/// lie on each other. `long`: of its axes.
+pub fn pivots(at: impl Iterator<Item = Vec3>, long: f32) -> Vec<Stick> {
+    let dot = |p: Vec3, half, ink| Stick { from: p.into(), to: p.into(), half, ink };
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z].into_iter().zip(AXES).map(|(a, ink)| Stick { from: [0.0; 3], to: (a * long).into(), half: 1.5, ink });
+    let mut v: Vec<Stick> = at.map(|p| dot(p, 6.5, PIVOT)).collect();
+    v.extend(axes);
+    v.push(dot(Vec3::ZERO, 4.0, [255; 4]));
+    v
 }
 
 /// What of the animation is seen.
@@ -148,10 +164,6 @@ impl Reel {
         self.pose = rig.pose(of(a), of(b), t);
         Ok(true)
     }
-}
-
-pub fn around(p: &Pose) -> (Vec3, Vec3) {
-    (p.min, p.max)
 }
 
 #[cfg(test)]
