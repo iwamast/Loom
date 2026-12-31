@@ -113,6 +113,7 @@ impl Main {
         if let Some((tabs, at)) = self.tabs_before.take() {
             self.tabs_before = Some((self.tabs.save(), self.tabs.at));
             self.put_tabs(tabs, at, cx);
+            self.note = Some("前のタブに戻しました".into());
         }
     }
 

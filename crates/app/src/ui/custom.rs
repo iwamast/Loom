@@ -19,8 +19,9 @@ const COLORS: [u32; 8] = [0x5f97a8, 0xa86c66, 0xb08a5c, 0x8b7ca8, 0x6f9a63, 0xb5
 const OFFERED: usize = 8;
 
 /// The two ways to compare, what the box asks for, and what stands behind it.
-fn words(l: Look) -> ([&'static str; 2], &'static str, &'static str) {
+fn words(l: Look, ue: bool) -> ([&'static str; 2], &'static str, &'static str) {
     match l {
+        Look::Name if ue => (["を含む", "を含まない"], "文字（MI_* のような書き方も）", ""),
         Look::Name => (["を含む", "を含まない"], "文字（*.fbx のような書き方も）", ""),
         Look::Kind => (["のどれか", "以外"], "", ""),
         Look::Tag => (["が付いている", "が付いていない"], "タグ（空ならどれでも）", ""),
@@ -137,8 +138,8 @@ impl Main {
         let old = self.list_mine(ue).iter().find(|f| f.id == id).cloned();
         let color = COLORS[self.list_mine(ue).len() % COLORS.len()];
         let f = old.unwrap_or(MyFilter { color, conds: vec![Cond { look: Look::Name, other: false, value: String::new() }], ..Default::default() });
-        let name = self.form_input("名前（例: 石のメッシュ）", &f.name, cx);
-        let lines = f.conds.iter().map(|c| self.line(c, cx)).collect();
+        let name = self.form_input(if ue { "名前（例: 屋根のマテリアル）" } else { "名前（例: 石のメッシュ）" }, &f.name, cx);
+        let lines = f.conds.iter().map(|c| self.line(c, ue, cx)).collect();
         window.focus(&name.read(cx).focus.clone(), cx);
         self.form = Some(Form { id: f.id, name, color: f.color, any: f.any, lines, list: None, at: 0, focus: cx.focus_handle(), error: None, hits: Ok(0), pane: if ue { 0 } else { self.tabs.cur().id } });
         if !ue {
@@ -158,9 +159,9 @@ impl Main {
         i
     }
 
-    fn line(&mut self, c: &Cond, cx: &mut Context<Self>) -> Line {
+    fn line(&mut self, c: &Cond, ue: bool, cx: &mut Context<Self>) -> Line {
         let kinds = if c.look == Look::Kind { KIND_IDS.iter().enumerate().filter(|(_, k)| c.value.split(',').any(|x| x == **k)).fold(0, |m, (i, _)| m | 1 << i) } else { 0 };
-        Line { look: c.look, other: c.other, kinds, value: self.form_input(words(c.look).1, if c.look == Look::Kind { "" } else { &c.value }, cx) }
+        Line { look: c.look, other: c.other, kinds, value: self.form_input(words(c.look, ue).1, if c.look == Look::Kind { "" } else { &c.value }, cx) }
     }
 
     #[cfg(test)]
@@ -366,11 +367,12 @@ impl Main {
     }
 
     fn set_look(&mut self, i: usize, look: Look, cx: &mut Context<Self>) {
+        let ue = self.form.as_ref().is_some_and(|f| f.pane == 0);
         let Some(l) = self.form.as_mut().and_then(|f| f.lines.get_mut(i)) else { return };
         if std::mem::replace(&mut l.look, look) != look {
             l.other = false;
             l.value.update(cx, |v, cx| {
-                v.placeholder = words(look).1.into();
+                v.placeholder = words(look, ue).1.into();
                 v.set_text("", cx);
             });
         }
@@ -391,7 +393,8 @@ impl Main {
                 self.form_focus(Spot::Add, window, cx);
             }
             Spot::Add => {
-                let l = self.line(&Cond { look: Look::Name, other: false, value: String::new() }, cx);
+                let ue = self.form.as_ref().is_some_and(|f| f.pane == 0);
+                let l = self.line(&Cond { look: Look::Name, other: false, value: String::new() }, ue, cx);
                 let Some(f) = &mut self.form else { return };
                 f.lines.push(l);
                 let i = f.lines.len() - 1;
@@ -444,7 +447,7 @@ impl Main {
         });
         let mut rows = vec![];
         for (i, l) in f.lines.iter().enumerate() {
-            let (ops, _, unit) = words(l.look);
+            let (ops, _, unit) = words(l.look, f.pane == 0);
             let name = f.looks().iter().find(|x| x.0 == l.look).map_or("", |x| x.1);
             let list = (f.list == Some(i)).then(|| {
                 let items: Vec<_> = f.looks().iter().enumerate().map(|(n, &(look, name))| choice(("look", n), name, look == l.look).on_click(cx.listener(move |m, _, w, cx| {

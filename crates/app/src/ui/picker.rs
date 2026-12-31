@@ -71,7 +71,8 @@ pub(super) struct Picker {
     stock: Vec<String>,
     inside: Vec<String>,
     /// Without a value while they are looked for.
-    programs: Option<Vec<String>>,
+    /// With their names.
+    programs: Option<Vec<(String, String)>>,
     mine: Vec<String>,
 }
 
@@ -480,7 +481,7 @@ impl Main {
             p.mine = my_icons();
         }
         if page == Page::Programs && p.programs.is_none() {
-            let job = cx.background_executor().spawn(async { crate::software::installed().into_iter().map(|(_, p)| format!("app:{}", p.display())).collect::<Vec<_>>() });
+            let job = cx.background_executor().spawn(async { crate::software::installed().into_iter().map(|(n, p)| (format!("app:{}", p.display()), n)).collect::<Vec<_>>() });
             cx.spawn(async move |this, cx| {
                 let v = job.await;
                 let _ = this.update(cx, |m, cx| {
@@ -681,14 +682,15 @@ impl Main {
         let (t, scale) = (th(), window.scale_factor());
         let Some(p) = &self.picker else { return vec![] };
         let (color, signs, now) = (p.rgb, p.page == Page::Signs, p.icon.clone());
-        let cells: Vec<(Option<String>, SharedString)> = if !signs {
+        let cells: Vec<(Option<String>, SharedString)> = if p.page == Page::Programs {
+            p.programs.iter().flatten().skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).map(|(i, n)| (Some(i.clone()), n.clone().into())).collect()
+        } else if !signs {
             let all = match p.page {
                 Page::Windows => &p.stock,
-                Page::Programs => p.programs.as_deref().unwrap_or(&[]),
                 Page::Mine => &p.mine,
                 _ => &p.inside,
             };
-            all.iter().skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).map(|i| (Some(i.clone()), i.split_once(':').map_or("", |i| i.1).rsplit(['\\', '/']).next().map_or("", |n| n.strip_suffix(".lnk").or(n.strip_suffix(".url")).unwrap_or(n)).to_string().into())).collect()
+            all.iter().skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).map(|i| (Some(i.clone()), i.split_once(':').map_or("", |i| i.1).rsplit(['\\', '/']).next().unwrap_or("").to_string().into())).collect()
         } else {
             [(None, "アイコンなし".into())].into_iter().chain(SIGNS.iter().map(|(c, name)| (Some(format!("glyph:{c:X}")), (*name).into()))).skip(rows.start * IN_ROW).take(rows.len() * IN_ROW).collect()
         };

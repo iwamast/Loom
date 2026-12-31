@@ -33,6 +33,16 @@ impl RuleForm {
     }
 }
 
+/// "最近開いたテクスチャ・HDA", as long as the user gives no name.
+fn name_of(from: &str, kinds: u8) -> String {
+    let base = FROM.iter().find(|f| f.0 == from).map_or(FROM[4].1, |f| f.1);
+    let v: Vec<_> = KINDS.iter().enumerate().filter(|(i, _)| kinds & 1 << i != 0).map(|k| *k.1).collect();
+    match base.strip_suffix("ファイル") {
+        Some(b) if !v.is_empty() => format!("{b}{}", v.join("・")),
+        _ => base.into(),
+    }
+}
+
 /// Both have to agree.
 fn both(a: &Filter, b: &Filter) -> Filter {
     let bits = |a: u8, b: u8| if a == 0 || b == 0 || a & b == 0 { if b == 0 { a } else { b } } else { a & b };
@@ -159,10 +169,16 @@ impl Main {
     fn choose_from(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(Dialog::Rule(x)) = self.dialogs.front_mut() else { return };
         x.rule.from = Some(FROM[i].0.to_string()).filter(|f| !f.is_empty());
-        // A name that the user has typed stays.
+        self.name_rule(cx);
+    }
+
+    /// A name that the user has typed stays.
+    fn name_rule(&mut self, cx: &mut Context<Self>) {
+        let Some(Dialog::Rule(x)) = self.dialogs.front_mut() else { return };
         if x.name.read(cx).text() == x.given {
-            x.given = FROM[i].1.into();
-            x.name.update(cx, |n, cx| n.set_text(FROM[i].1, cx));
+            x.given = name_of(x.rule.from.as_deref().unwrap_or(""), x.filter.kinds);
+            let name = x.given.clone();
+            x.name.update(cx, |n, cx| n.set_text(&name, cx));
         }
         cx.notify();
     }
@@ -202,7 +218,10 @@ impl Main {
         let days = DAYS.iter().enumerate().map(|(i, d)| look(button(("rule-days", i), d.1), x.rule.days == d.0).on_click(cx.listener(move |m, _, _, cx| m.change_rule(|x| x.rule.days = d.0, cx)))).collect::<Vec<_>>();
         // Folders are of no kind.
         let dirs = from == "opened-dirs";
-        let kinds = KINDS.iter().enumerate().map(|(i, k)| look(button(("rule-kind", i), *k).debug_selector(move || format!("rule-kind-{i}")), x.filter.kinds & 1 << i != 0).on_click(cx.listener(move |m, _, _, cx| m.change_rule(|x| x.filter.kinds ^= 1 << i, cx)))).collect::<Vec<_>>();
+        let kinds = KINDS.iter().enumerate().map(|(i, k)| look(button(("rule-kind", i), *k).debug_selector(move || format!("rule-kind-{i}")), x.filter.kinds & 1 << i != 0).on_click(cx.listener(move |m, _, _, cx| {
+                m.change_rule(|x| x.filter.kinds ^= 1 << i, cx);
+                m.name_rule(cx);
+            }))).collect::<Vec<_>>();
         // Those that were deleted since still count.
         let gone = x.filter.my.iter().filter(|f| !self.mine.list.iter().any(|o| o.id == f.id));
         let mine = self.mine.list.iter().chain(gone).cloned().map(|f| {

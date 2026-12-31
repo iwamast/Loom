@@ -2,13 +2,16 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-/// Those that make assets are listed first, in this order.
-const FIRST: [&str; 28] = [
+/// Those that make assets, and what is used beside them, in this order. Others are not offered: a start menu is full of
+/// games and tools of Windows.
+const FIRST: [&str; 62] = [
     "unreal", "houdini", "maya", "3ds max", "blender", "substance", "photoshop", "illustrator", "after effects", "pureref", "zbrush", "marmoset", "marvelous", "speedtree", "rizomuv", "gaea",
-    "world machine", "world creator", "embergen", "nuke", "davinci resolve", "premiere", "clip studio", "krita", "gimp", "affinity", "unity", "visual studio",
+    "world machine", "world creator", "embergen", "liquigen", "nuke", "davinci resolve", "premiere", "clip studio", "krita", "gimp", "affinity", "cinema 4d", "motionbuilder", "mudbox", "cascadeur", "modo",
+    "rhino", "plasticity", "3dcoat", "3d-coat", "quixel", "terragen", "realitycapture", "realityscan", "metashape", "instamat", "material maker", "vroid", "live2d", "spine", "aseprite", "lightroom", "indesign",
+    "media encoder", "audition", "adobe bridge", "unity", "godot", "visual studio", "rider", "renderdoc", "perforce", "p4v", "github desktop", "figma", "obsidian",
 ];
 /// Shortcuts beside a program that only lead to its papers, or away with it.
-const NOT: [&str; 14] = ["uninstall", "アンインストール", "readme", "read me", "release notes", "license", "manual", "マニュアル", "documentation", "ドキュメント", "website", "web site", "help", "ヘルプ"];
+const NOT: [&str; 17] = ["report a problem", "installer", "command prompt", "uninstall", "アンインストール", "readme", "read me", "release notes", "license", "manual", "マニュアル", "documentation", "ドキュメント", "website", "web site", "help", "ヘルプ"];
 
 fn walk(dir: &Path, deep: usize, out: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -40,8 +43,8 @@ fn sorted(v: Vec<(String, PathBuf)>) -> Vec<(String, PathBuf)> {
     let mut seen = HashSet::new();
     let mut v: Vec<_> = v.into_iter().filter_map(|(name, p)| {
         let low = name.to_lowercase();
-        let ok = !NOT.iter().any(|n| low.contains(n)) && seen.insert(low.clone());
-        ok.then(|| (FIRST.iter().position(|f| low.contains(f)).unwrap_or(FIRST.len()), low, name, p))
+        let at = FIRST.iter().position(|f| low.contains(f))?;
+        (!NOT.iter().any(|n| low.contains(n)) && seen.insert(low.clone())).then_some((at, low, name, p))
     }).collect();
     v.sort();
     v.into_iter().map(|(_, _, name, p)| (name, p)).collect()
@@ -56,6 +59,9 @@ pub fn installed() -> Vec<(String, PathBuf)> {
     }
     let list = dir("ProgramData").and_then(|d| std::fs::read_to_string(d.join(r"Epic\UnrealEngineLauncher\LauncherInstalled.dat")).ok());
     let mut v = list.map(|l| engines(&l)).unwrap_or_default();
+    // Only of those that are offered it is asked where they lead. One that leads nowhere must not hide another of its name.
+    let links = links.into_iter().filter(|p| !p.file_stem().is_some_and(|n| sorted(vec![(n.to_string_lossy().into_owned(), p.clone())]).is_empty()));
+    let links = crate::shellicon::leading(links.collect());
     v.extend(links.into_iter().filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), p))));
     sorted(v)
 }
@@ -67,7 +73,7 @@ mod tests {
     #[test]
     fn programs_in_order() {
         let v = ["Zoom", "Blender 4.2", "Uninstall Blender", "Adobe Photoshop 2025", "zoom", "Autodesk Maya 2025", "Maya Help"].map(|n| (n.to_string(), PathBuf::from(n)));
-        assert_eq!(sorted(v.into()).into_iter().map(|x| x.0).collect::<Vec<_>>(), ["Autodesk Maya 2025", "Blender 4.2", "Adobe Photoshop 2025", "Zoom"]);
+        assert_eq!(sorted(v.into()).into_iter().map(|x| x.0).collect::<Vec<_>>(), ["Autodesk Maya 2025", "Blender 4.2", "Adobe Photoshop 2025"]);
         let d = tempfile::tempdir().unwrap();
         let bin = d.path().join("Engine").join("Binaries").join("Win64");
         std::fs::create_dir_all(&bin).unwrap();

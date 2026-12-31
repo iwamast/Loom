@@ -65,6 +65,8 @@ pub(super) struct Shelf {
     tab_from: Point<Pixels>,
     /// The edge that is dragged, where that began, and how wide the part left of it was.
     pub held: Option<(usize, Pixels, f32)>,
+    /// The part and the side of the button that was pressed last.
+    pushed: Option<(usize, bool, std::time::Instant)>,
 }
 
 pub(super) const ONLY: &str = "プロジェクトの外から置けるのは、登録した外部フォルダの中のものと、アプリ（.exe）・ショートカット（.lnk）だけです";
@@ -76,7 +78,7 @@ pub(super) fn real(path: &str) -> &str {
 
 impl Shelf {
     pub fn new(cx: &mut Context<Main>) -> Self {
-        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), low: false, fold: Fold::default(), moved: false, tab_to: None, tab_from: Point::default(), held: None }
+        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), low: false, fold: Fold::default(), moved: false, tab_to: None, tab_from: Point::default(), held: None, pushed: None }
     }
 
     pub fn see_window(&mut self, height: f32) {
@@ -101,6 +103,9 @@ fn tab_key(part: usize, tab: u64) -> String {
 fn item_key(part: usize, tab: u64, path: &str) -> String {
     format!("item {part} {tab} {path}")
 }
+
+/// How long the place of a button that has just gone takes clicks.
+const LATE: std::time::Duration = std::time::Duration::from_millis(700);
 
 /// Whether there is more on the left and on the right.
 fn hidden_sides(h: &ScrollHandle) -> (bool, bool) {
@@ -821,18 +826,38 @@ impl Main {
                 .occlude().cursor_pointer().text_color(rgb(t.item)).child(div().w(s(18.0)).h(s(self.item_h())).flex().items_center().justify_center().rounded(s(t.r_button)).group(LIT).hover(|x| x.bg(rgb(t.hover))).child(sign))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
                     cx.stop_propagation();
+                    m.pushed_shelf(p, by > 0.0, cx);
                     let h = &m.shelf.scroll[p];
                     let step = (h.bounds().size.width - s(70.0)).max(s(70.0));
                     h.set_offset(point((h.offset().x - step * by).clamp(-h.max_offset().x, px(0.0)), h.offset().y));
                     cx.notify();
                 }))
         };
-        let (back, on) = (was.0.then(|| push(-1.0, cx)), was.1.then(|| push(1.0, cx)));
+        // Whoever clicks on until the end has one click too many: it must not reach what the button was lying on.
+        let spare = |on: bool, cx: &mut Context<Self>| {
+            div().id(("shelf-spare", p)).absolute().top_0().bottom_0().map(|d| if on { d.right_0() } else { d.left_0() }).w(s(30.0)).occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
+                    cx.stop_propagation();
+                    m.pushed_shelf(p, on, cx);
+                }))
+        };
+        let late = |on: bool| self.shelf.pushed.is_some_and(|x| (x.0, x.1) == (p, on) && x.2.elapsed() < LATE);
+        let back = if was.0 { Some(push(-1.0, cx)) } else { late(false).then(|| spare(false, cx)) };
+        let on = if was.1 { Some(push(1.0, cx)) } else { late(true).then(|| spare(true, cx)) };
         body.child(div().size_full().flex().items_center()
                 .child(div().id(("shelf-items", p)).flex_1().min_w_0().h_full().px(s(8.0)).flex().items_center().gap(s(4.0)).overflow_x_scroll().track_scroll(&self.shelf.scroll[p]).children(items).child(add)))
             .children(back).children(on)
             .child(see)
             .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| m.open_context(On::ShelfAdd, vec![], e.position, w, cx)))
+    }
+
+    fn pushed_shelf(&mut self, part: usize, on: bool, cx: &mut Context<Self>) {
+        self.shelf.pushed = Some((part, on, std::time::Instant::now()));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LATE).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     /// Pictures of files on the shelf.

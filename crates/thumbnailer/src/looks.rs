@@ -46,18 +46,19 @@ impl Looks {
     }
 
     /// The material of that name; if there is none, what the mesh with the name of the file has in that slot.
-    pub fn of(&self, model: &str, material: &str) -> Option<&Coat> {
+    /// `only`: the model has no other, so that it goes with the only slot of the mesh whatever their names are.
+    pub fn of(&self, model: &str, material: &str, only: bool) -> Option<&Coat> {
         let name = plain(material);
         if let Some(Some(c)) = self.materials.get(&name) {
             return Some(c);
         }
         let slots = self.meshes.get(&plain(model))?.as_ref()?;
-        slots.iter().find(|s| s.1 == name).or_else(|| slots.iter().find(|s| s.0 == name))?.2.as_ref()
+        slots.iter().find(|s| s.1 == name).or_else(|| slots.iter().find(|s| s.0 == name)).or_else(|| slots.first().filter(|_| only && slots.len() == 1))?.2.as_ref()
     }
 
     /// Tells whether a model would look different from when it was last drawn.
     pub fn sign(&self, model: &str, materials: &[String]) -> u64 {
-        let all: Vec<_> = materials.iter().map(|m| self.of(model, m)).collect();
+        let all: Vec<_> = materials.iter().map(|m| self.of(model, m, materials.len() == 1)).collect();
         let text = serde_json::to_vec(&all).unwrap_or_default();
         // FNV-1a: the same in every version of the program.
         text.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
@@ -78,9 +79,12 @@ mod tests {
         l.material("MI_Same", blue.clone());
         l.material("mi_same", blue.clone());
         l.mesh("SM_House", vec![("Wall".into(), "aiStandardSurface6".into(), Some(green.clone())), ("MI_Twice".into(), "MI_Twice".into(), Some(blue.clone())), ("Bare".into(), "Bare".into(), None)]);
-        assert_eq!(l.of("x", "SM_Bld:mi_roof"), Some(&red));
-        assert_eq!((l.of("x", "MI_Twice"), l.of("SM_House", "MI_Twice"), l.of("x", "MI_Same")), (None, Some(&blue), Some(&blue)));
-        assert_eq!((l.of("sm_house", "aiStandardSurface6"), l.of("SM_House", "wall"), l.of("SM_House", "Bare"), l.of("SM_Hut", "Wall")), (Some(&green), Some(&green), None, None));
+        assert_eq!(l.of("x", "SM_Bld:mi_roof", false), Some(&red));
+        assert_eq!((l.of("x", "MI_Twice", false), l.of("SM_House", "MI_Twice", false), l.of("x", "MI_Same", false)), (None, Some(&blue), Some(&blue)));
+        assert_eq!((l.of("sm_house", "aiStandardSurface6", false), l.of("SM_House", "wall", false), l.of("SM_House", "Bare", false), l.of("SM_Hut", "Wall", false)), (Some(&green), Some(&green), None, None));
+
+        l.mesh("SM_Pot", vec![("Clay".into(), "initialShadingGroup".into(), Some(green.clone()))]);
+        assert_eq!((l.of("SM_Pot", "", true), l.of("SM_Pot", "", false), l.of("SM_House", "", true)), (Some(&green), None, None));
 
         let names = ["MI_Roof".to_string(), "other".into()];
         let before = l.sign("x", &names);

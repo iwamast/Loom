@@ -3779,13 +3779,13 @@ fn collections_of_what_was_opened(cx: &mut TestAppContext) {
     click(&mut u, "rule-save");
     u.listed(&["A/a.png", "B/c.png"]);
     let id = u.main.read_with(u.cx, |m, _| m.colls.list[0].id);
-    assert_eq!(u.main.read_with(u.cx, |m, _| m.colls.list[0].name.clone()), "最近開いたファイル");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.colls.list[0].name.clone()), "最近開いたテクスチャ");
     // Changed to folders; the name that was given stays.
     u.main.update_in(u.cx, |m, w, cx| m.open_rule(Some(id), w, cx));
     u.settle();
     click(&mut u, "rule-from-4");
     click(&mut u, "rule-save");
-    assert!(u.main.read_with(u.cx, |m, _| m.colls.list[0].rule.as_ref().unwrap().from.is_none() && m.colls.list[0].name == "最近開いたファイル"));
+    assert!(u.main.read_with(u.cx, |m, _| m.colls.list[0].rule.as_ref().unwrap().from.is_none() && m.colls.list[0].name == "最近開いたテクスチャ"));
 }
 
 #[gpui::test]

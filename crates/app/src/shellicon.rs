@@ -10,10 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, mpsc};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HBITMAP, ReleaseDC};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree};
-use windows::Win32::UI::Shell::{IShellItemImageFactory, ExtractIconExW, SHCreateItemFromIDList, SHCreateItemFromParsingName, SHDefExtractIconW, SHSimpleIDListFromPath, SIIGBF_ICONONLY};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, IPersistFile, STGM_READ, CoTaskMemFree};
+use windows::Win32::UI::Shell::{IShellItemImageFactory, ExtractIconExW, IShellLinkW, SHCreateItemFromIDList, SHCreateItemFromParsingName, SHDefExtractIconW, SHSimpleIDListFromPath, SIIGBF_ICONONLY, ShellLink};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetIconInfo, HICON, ICONINFO};
-use windows::core::HSTRING;
+use windows::core::{HSTRING, Interface};
 
 /// Sizes that icons are drawn for. Between them they would be stretched, and blurred.
 const SIZES: [u32; 10] = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
@@ -93,6 +93,28 @@ pub fn shown_for(file: &Path) -> Option<image::RgbaImage> {
         icon.pixels_mut().for_each(|p| p.0.swap(0, 2));
         Some(icon)
     }).join().ok()?
+}
+
+/// Those shortcuts that still lead to a program. What says nothing about that is left in.
+pub fn leading(links: Vec<PathBuf>) -> Vec<PathBuf> {
+    std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        links.into_iter().filter(|p| target(p).is_none_or(|t| t.exists())).collect()
+    }).join().unwrap_or_default()
+}
+
+fn target(link: &Path) -> Option<PathBuf> {
+    if !link.extension()?.eq_ignore_ascii_case("lnk") {
+        return None;
+    }
+    let mut v = [0u16; 1024];
+    unsafe {
+        let l: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        l.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(link), STGM_READ).ok()?;
+        l.GetPath(&mut v, std::ptr::null_mut(), 0).ok()?;
+    }
+    let n = v.iter().position(|c| *c == 0)?;
+    (n > 0).then(|| PathBuf::from(String::from_utf16_lossy(&v[..n])))
 }
 
 /// Red first. Drawings are made `px` large.

@@ -76,7 +76,13 @@ pub fn load(path: &Path, more: bool) -> Result<MeshData> {
 
 /// With UVs, and the triangles put together by their materials.
 pub fn dressed(path: &Path) -> Result<MeshData> {
-    read(path, true, true)
+    let mut m = read(path, true, true)?;
+    // Without any material there may still be something known about the model.
+    if m.dress.materials.is_empty() && !m.dress.groups.is_empty() {
+        m.dress.materials.push(Material::default());
+        m.dress.groups.iter_mut().for_each(|g| g.0 = Some(0));
+    }
+    Ok(m)
 }
 
 fn read(path: &Path, more: bool, dress: bool) -> Result<MeshData> {

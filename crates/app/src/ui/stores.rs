@@ -408,6 +408,7 @@ impl Main {
             (e.names.len() > n).then_some(())
         });
         if self.kept(r, cx).is_some() {
+            self.note = None;
             self.excluded_changed(cx);
         }
         if all {

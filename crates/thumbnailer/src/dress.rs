@@ -52,7 +52,7 @@ impl Known {
         let d = &m.dress;
         let picture = |i: Option<u32>| d.textures.get(i? as usize).and_then(|t| coats.read(&self.find(path, &dir, t)?));
         let worn = d.materials.iter().map(|mat| {
-            let ue = self.looks.of(&stem, &mat.name).and_then(|c| match c {
+            let ue = self.looks.of(&stem, &mat.name, d.materials.len() == 1).and_then(|c| match c {
                 Coat::Color(c) => Some(Worn { color: Some(*c), ..Default::default() }),
                 Coat::Picture(p, _) if places::online(p) == Some(false) => coats.read(p).map(|p| Worn { base: Some(p), ..Default::default() }),
                 Coat::Picture(..) => None,

@@ -49,6 +49,10 @@ impl Choice {
     }
 
     fn coat(&self) -> Option<Coat> {
+        // The stand-ins of Unreal itself say that nothing was chosen, as on a material that came in with a mesh.
+        if self.texture.as_ref().is_some_and(|t| ["/Engine/", "/InterchangeAssets/"].iter().any(|p| t.starts_with(p))) {
+            return None;
+        }
         match (&self.file, self.color) {
             (Some(p), _) => Some(Coat::Picture(p.clone(), self.made)),
             (None, Some(c)) if self.texture.is_none() => Some(Coat::Color([16, 8, 0].map(|n| (screen(c) >> n) as u8))),
@@ -543,8 +547,11 @@ mod tests {
         v["ue_meshes"] = serde_json::json!({"/Game/E/SM_A": [{"slot": "Wall", "imported": "lambert2", "default": solid}, {"slot": "x", "imported": "x", "default": null}]});
         fs::write(&list, v.to_string()).unwrap();
         let l = read(&up).unwrap().unwrap().looks();
-        assert!(matches!(l.of("nothing", &name), Some(Coat::Color(_))));
-        assert_eq!((l.of("sm_a", "lambert2"), l.of("SM_A", "x"), l.of("SM_B", "lambert2")), (l.of("", &name), None, None));
+        assert!(matches!(l.of("nothing", &name, false), Some(Coat::Color(_))));
+        // The stand-in of Unreal is no look.
+        let c = |t: &str| Choice { texture: Some(t.into()), file: Some("D:/a.png".into()), ..Default::default() }.coat().is_some();
+        assert!(c("/Game/T/A.A") && !c("/Engine/EngineMaterials/DefaultDiffuse.DefaultDiffuse"));
+        assert_eq!((l.of("sm_a", "lambert2", false), l.of("SM_A", "x", false), l.of("SM_B", "lambert2", false)), (l.of("", &name, false), None, None));
     }
 
     #[test]
