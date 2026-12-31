@@ -146,7 +146,7 @@ impl Main {
         let options = WindowOptions {
             window_bounds: Some(crate::place(self.layout.model, SIZE, cx)),
             window_min_size: Some(size(px(720.0), px(420.0))),
-            titlebar: Some(TitlebarOptions { title: Some("Cliotheca".into()), appears_transparent: true, ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("Loom".into()), appears_transparent: true, ..Default::default() }),
             ..Default::default()
         };
         let opening = cx.open_window(options, move |window, cx| cx.new(|cx| ModelWindow::new(main, home, item, list, start, panel, window, cx)));
@@ -327,7 +327,7 @@ impl ModelWindow {
         self.seq += 1;
         let (seq, path) = (self.seq, item.path.clone());
         let name = path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        window.set_window_title(&format!("{name} - Cliotheca"));
+        window.set_window_title(&format!("{name} - Loom"));
         self.since = std::time::Instant::now();
         (self.hint, self.tipped) = (None, None);
         self.again = keep && self.load == Load::Done;

@@ -1,5 +1,5 @@
 [package]
-name = "cliotheca"
+name = "loom"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

@@ -317,7 +317,7 @@ impl Main {
             .window_control_area(WindowControlArea::Drag)
             .child(
                 div().flex_none().flex().items_center().gap(s(6.0)).pl(s(12.0)).pr(s(16.0)).child(icon("logo", 20.0, t.logo))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child("Cliotheca")),
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child("Loom")),
             )
             .child(div().flex_1().min_w_0().flex().justify_center().children(self.open.is_some().then(|| if self.ue_front() { self.materials_search(window, cx) } else { self.search_box(window, cx) })))
             .child(div().w(s(16.0)).flex_none())

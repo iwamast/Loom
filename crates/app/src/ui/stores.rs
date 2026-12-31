@@ -137,7 +137,7 @@ impl Main {
             .child(row("変数名").child(field(&x.variable, window, cx)))
             .children(wrong.then(|| say("使えない文字があります。半角の英数字と _ だけで、先頭は数字以外にしてください").pl(s(120.0)).text_color(rgb(t.warn))))
             .child(div().flex().child(strong("shared-save", "保存").on_click(cx.listener(|m, _, _, cx| m.save_shared(cx)))))
-            .child(self.head_help("Maya.env と houdini.env に書く行", "env-help", &["「変数つきパスをコピー」でコピーしたパスは、それぞれの PC で変数が設定されていると使えます。", "下の行を Maya.env と houdini.env に書いてください。Cliotheca は、どちらのファイルも変更しません。"], cx))
+            .child(self.head_help("Maya.env と houdini.env に書く行", "env-help", &["「変数つきパスをコピー」でコピーしたパスは、それぞれの PC で変数が設定されていると使えます。", "下の行を Maya.env と houdini.env に書いてください。Loom は、どちらのファイルも変更しません。"], cx))
             .child(match example {
                 Some(e) => {
                     let line = e.clone();
@@ -175,7 +175,7 @@ impl Main {
         }
         match clio_catalog::places().and_then(|(base, now)| target(&base, &now, picked)) {
             // Lost data can only be found again, not copied.
-            Ok((_, false)) if self.homeless.is_some() => self.error = Some("そこには Cliotheca の個人データがありません".into()),
+            Ok((_, false)) if self.homeless.is_some() => self.error = Some("そこには Loom の個人データがありません".into()),
             Ok((to, used)) => self.show_dialog(Dialog::Home { to, used, error: None }, window, cx),
             Err(e) => self.error = Some(format!("{e:#}")),
         }
@@ -239,7 +239,7 @@ impl Main {
             .when(!lost, |d| d.child(line("いま", now)))
             .child(line("新しい場所", to.to_string_lossy().into_owned()))
             .when(used && !lost, |d| d.child(say("「いまのデータを写す」を選ぶと、そこにあるデータは「….old-数字」という名前に変えて残します。「そこにあるデータを使う」を選ぶと、いまのデータは写しません。どちらも消えるものはありません。")))
-            .when(!lost, |d| d.child(say("ほかに Cliotheca のウィンドウを開いている場合は、先に閉じてください。")))
+            .when(!lost, |d| d.child(say("ほかに Loom のウィンドウを開いている場合は、先に閉じてください。")))
             .children(error.map(|e| div().text_color(rgb(t.warn)).child(e.to_string())))
             .child(if self.moving {
                 div().flex().justify_end().text_color(rgb(t.strong)).child("写して確かめています…")

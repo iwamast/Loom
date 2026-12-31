@@ -1,0 +1,45 @@
+name: Update Windows test build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'target/release/*.exe'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-test-build-main
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Check source revision
+        id: revision
+        shell: pwsh
+        run: |
+          $head = git rev-parse HEAD
+          "current=$($head -eq '${{ github.sha }}')" >> $env:GITHUB_OUTPUT
+      - name: Build release executables
+        if: steps.revision.outputs.current == 'True'
+        run: cargo build --release --locked --workspace
+      - name: Commit test executables
+        if: steps.revision.outputs.current == 'True'
+        shell: pwsh
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f target/release/loom.exe target/release/clio-helper.exe target/release/clio-thumbnailer.exe target/release/clio-viewer.exe
+          git rm --ignore-unmatch target/release/cliotheca.exe
+          git diff --cached --quiet
+          if ($LASTEXITCODE -eq 0) { exit 0 }
+          git commit -m 'Update Windows test executables'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git push origin HEAD:main
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

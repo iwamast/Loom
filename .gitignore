@@ -1,5 +1,11 @@
 # Rust / Cargo
-/target/
+/target/*
+!/target/release/
+/target/release/*
+!/target/release/loom.exe
+!/target/release/clio-helper.exe
+!/target/release/clio-thumbnailer.exe
+!/target/release/clio-viewer.exe
 debug/
 **/*.rs.bk
 *.pdb
