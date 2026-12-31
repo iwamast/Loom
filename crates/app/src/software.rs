@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 /// Those that make assets, and what is used beside them, in this order. Others are not offered: a start menu is full of
 /// games and tools of Windows.
-const FIRST: [&str; 62] = [
+const FIRST: [&str; 71] = [
     "unreal", "houdini", "maya", "3ds max", "blender", "substance", "photoshop", "illustrator", "after effects", "pureref", "zbrush", "marmoset", "marvelous", "speedtree", "rizomuv", "gaea",
     "world machine", "world creator", "embergen", "liquigen", "nuke", "davinci resolve", "premiere", "clip studio", "krita", "gimp", "affinity", "cinema 4d", "motionbuilder", "mudbox", "cascadeur", "modo",
-    "rhino", "plasticity", "3dcoat", "3d-coat", "quixel", "terragen", "realitycapture", "realityscan", "metashape", "instamat", "material maker", "vroid", "live2d", "spine", "aseprite", "lightroom", "indesign",
+    "rhino", "plasticity", "3dcoat", "3d-coat", "quixel", "terragen", "plantfactory", "plantcatalog", "tree it", "texturepacker", "connecter", "polydex", "qgis", "grass gis", "saga gis", "realitycapture", "realityscan", "metashape", "instamat", "material maker", "vroid", "live2d", "spine", "aseprite", "lightroom", "indesign",
     "media encoder", "audition", "adobe bridge", "unity", "godot", "visual studio", "rider", "renderdoc", "perforce", "p4v", "github desktop", "figma", "obsidian",
 ];
 /// Shortcuts beside a program that only lead to its papers, or away with it.
@@ -63,6 +63,8 @@ pub fn installed() -> Vec<(String, PathBuf)> {
     let links = links.into_iter().filter(|p| !p.file_stem().is_some_and(|n| sorted(vec![(n.to_string_lossy().into_owned(), p.clone())]).is_empty()));
     let links = crate::shellicon::leading(links.collect());
     v.extend(links.into_iter().filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), p))));
+    // Some are named after the program with its ending.
+    v.iter_mut().for_each(|x| if let Some(n) = x.0.strip_suffix(".exe") { x.0 = n.into() });
     sorted(v)
 }
 
