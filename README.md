@@ -86,13 +86,16 @@ Maya のシェルフのように、フォルダ、アセット、アプリを自
 
 ## Windows テスト版の共有
 
-`main` に変更を push すると、GitHub Actions が Windows 向け Release ビルドを作成し、次の実行ファイルを `target/release/` にコミットします。
+`main` に変更を push すると、GitHub Actions が Windows 向け Release ビルドを作成し、次のファイルを `target/release/` にコミットします。
 
 - `loom.exe` — 起動用
 - `clio-helper.exe`、`clio-thumbnailer.exe`、`clio-viewer.exe` — 同じフォルダーに置く補助プログラム
+- `THIRD_PARTY_LICENSES.txt`、`RUST_LIBRARY_LICENSES.html` — 使っているライブラリのライセンス。実行ファイルを人に渡すときは一緒に渡す
 
 テスターは GitHub Desktop でリポジトリを一度 Clone します。更新時は **Fetch origin** の後、表示される **Pull origin** を実行してください。ビルド完了後の更新を取り込んでから、リポジトリ内の `target/release/loom.exe` を起動します。更新前にアプリを終了してください。
 
 開発者はソース変更を `main` に push し、Actions のビルドと実行ファイル更新コミットの完了を確認します。ビルドに失敗した場合は前の実行ファイルが残ります。Actions から `main` へのコミットが許可されている必要があります。非公開リポジトリの場合はテスターにアクセス権を付与してください。
 
-ローカルでビルドする場合は `cargo build --release --locked --workspace` を実行します。テスト版の実行ファイルは Git で管理されるため、ローカルビルド後に GitHub Desktop に変更が表示されることがあります。
+自分の PC で試すビルドは `cargo build --release --locked --workspace` です。**この方法で作った実行ファイルは人に渡さず、コミットもしないでください。** 配布してよいか未確認の人型が入り、Visual C++ ランタイムとライセンス表示が付きません。人に渡すものは `python tools/release/pack.py` で作ります（結果は `target/dist`）。GitHub Actions も同じものを使います。
+
+テスト版の実行ファイルは Git で管理されるため、ローカルビルド後に GitHub Desktop に変更が表示されることがあります。

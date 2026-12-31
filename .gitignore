@@ -6,6 +6,8 @@
 !/target/release/clio-helper.exe
 !/target/release/clio-thumbnailer.exe
 !/target/release/clio-viewer.exe
+!/target/release/THIRD_PARTY_LICENSES.txt
+!/target/release/RUST_LIBRARY_LICENSES.html
 debug/
 **/*.rs.bk
 *.pdb
