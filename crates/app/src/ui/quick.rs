@@ -4,7 +4,7 @@ use super::details::kind_name;
 use super::frame::{button, icon_button, text};
 use super::light::unread;
 use super::panel::{check, joined, paints, segment};
-use super::skins::{Asked, Sought, chart, depth, material_list, path_text, seek, tone_facts, tone_range};
+use super::skins::{Sought, chart, depth, path_text, seek, tone_facts, tone_range};
 use super::*;
 use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts, Paint, Stage};
 use windows::Win32::Foundation::HWND;
@@ -45,7 +45,6 @@ pub struct QuickLook {
     opts: Opts,
     pub stage: Stage,
     sought: Sought,
-    asked: Asked,
     zoom: f32,
     viewer: Option<Client>,
     _events: Option<Task<()>>,
@@ -138,9 +137,8 @@ impl Main {
                     (s.done, s.error) = (true, error.map(|e| unread(&e)));
                 }
             },
-            ViewerEvent::Tones { path, tones } => q.asked.hear(path, tones.map_err(|e| unread(&e))),
             // Only in a window for models.
-            ViewerEvent::Speed(_) | ViewerEvent::Flaws { .. } | ViewerEvent::Turned(_) | ViewerEvent::Frame { .. } | ViewerEvent::Panorama { .. } | ViewerEvent::NoPanorama { .. } => {}
+            ViewerEvent::Speed(_) | ViewerEvent::Tones { .. } | ViewerEvent::Flaws { .. } | ViewerEvent::Turned(_) | ViewerEvent::Frame { .. } | ViewerEvent::Panorama { .. } | ViewerEvent::NoPanorama { .. } => {}
             ViewerEvent::Exited => {
                 log(|| "viewer exited".into());
                 (q.viewer, q.hwnd) = (None, 0);
@@ -174,7 +172,6 @@ impl Main {
         self.quick.generation += 1;
         let seq = self.quick.seq;
         self.quick.opened_at = Some(std::time::Instant::now());
-        self.quick.asked = Asked::default();
         if !keep {
             self.quick.sought = Sought::default();
         }
@@ -293,13 +290,6 @@ impl Main {
             });
         })
         .detach();
-    }
-
-    fn ask_quick(&mut self, p: PathBuf, cx: &mut Context<Self>) {
-        if let Some(c) = self.quick.asked.turn(p) {
-            self.quick.send(&c);
-        }
-        cx.notify();
     }
 
     fn quick_step(&mut self, by: isize, window: &Window, cx: &mut Context<Self>) {
@@ -561,9 +551,9 @@ impl Main {
         let title = |x: &'static str| div().text_size(s(t.size_small)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.heading)).child(x);
         let mut rows: Vec<Div> = parts.into_iter().map(|p| group().children(p.into_iter().map(row))).collect();
         rows.extend(i.tones.as_ref().map(|x| group().child(title(words::HISTOGRAM)).child(chart(x, self.quick.opts.channel)).children(tone_range(x).into_iter().map(row))));
-        let root = self.open.as_ref().map(|o| o.project.root.clone()).unwrap_or_default();
-        let worn = material_list(&i, &self.quick.sought, &root, &self.quick.asked, Self::ask_quick, cx);
-        rows.extend((!worn.is_empty()).then(|| group().child(title(words::MATERIALS)).children(worn)));
+        // Only their names: where the pictures are and what is in them is told in the window for models.
+        let names = i.slots.iter().map(|x| text(if x.name.is_empty() { words::NO_NAME.to_string() } else { x.name.clone() }).text_size(s(t.size_small)).text_color(rgb(t.item)));
+        rows.extend((!i.slots.is_empty()).then(|| group().child(title(words::MATERIALS)).children(names)));
         let help: &[&str] = match e.kind {
             Kind::Image => &["ドラッグ　移動", "ホイール　拡大・縮小", "R G B A　チャンネル", "T　タイル表示", "[ ]　明るさ", "F　全体　　1　等倍"],
             Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　T　テクスチャ　　U　UV", "W　ワイヤー", "F　視点を戻す", "Enter　3D ビューアで開く"],
