@@ -384,7 +384,7 @@ RTX 2060 SUPER。**動かないモデルと本体**（5-2 の版と交互に実�
 
 ### 確認したこと
 
-- 自動テストは 269 件すべて合格（本体 124、そのほか 105、ue_to_maya 40）
+- 自動テストは 270 件すべて合格（本体 125、そのほか 105、ue_to_maya 40）
 - 実際のアプリで: Tree_A・B・C、Stone_A_hi・B_hi、Grass_A、Windmill、Tavern、Window_D、AnemoSlime、AnemoSlime_Hit、Anm_Giro_Idle、Chara_Giro、ev.obj、Test_geo.obj、自作の 6 つ
 - 720×420 の窓で、100% と 150%、パネルの開閉、すべてのタブ
 - 作り直した後: 幅 1200・780 と、150% の 1200・720。頂点カラーのあるモデルとないモデル、骨・LOD・コリジョンのあるモデル、5 桁のフレーム番号
