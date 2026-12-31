@@ -39,7 +39,7 @@ enum Msg {
     Visible(Vec<String>, Vec<Entry>),
     ThumbLost(String, u64),
     /// Names and folders to leave out, and whether hidden files are wanted.
-    Exclude(Vec<String>, bool),
+    Exclude(Vec<String>, Option<String>, bool),
     Rebuild,
     /// Compares everything with the disk once more.
     Look,
@@ -84,7 +84,7 @@ impl Engine {
     }
 
     pub fn exclude(&self, p: &Project) {
-        let _ = self.tx.send(Msg::Exclude(p.exclude.clone(), p.hidden));
+        let _ = self.tx.send(Msg::Exclude(p.exclude.clone(), p.exclude_file.clone(), p.hidden));
     }
 
     /// Reads the whole project anew.
@@ -244,9 +244,9 @@ impl State {
                     self.pending.insert(rel);
                 }
             }
-            Msg::Exclude(names, hidden) => {
+            Msg::Exclude(names, file, hidden) => {
                 self.send(Event::Indexed(false));
-                (self.project.exclude, self.project.hidden) = (names, hidden);
+                (self.project.exclude, self.project.exclude_file, self.project.hidden) = (names, file, hidden);
                 self.cat.set_skip(&self.project);
                 self.resync_at = Some(Instant::now());
             }
@@ -296,6 +296,11 @@ impl State {
             if !self.offline && !self.project.root.is_dir() {
                 self.resync_at = Some(now);
             }
+            // It may lie where nobody tells about changes.
+            self.look_at_list();
+        }
+        if self.burst.is_some_and(|(first, last)| (last + BURST_QUIET).min(first + BURST_MAX) <= now) {
+            self.look_at_list();
         }
         if self.resync_at.is_some_and(|t| t <= now) {
             self.resync_at = None;
@@ -314,6 +319,15 @@ impl State {
         if self.idle_since.is_some_and(|t| t + WORKER_IDLE <= now) {
             self.idle_since = None;
             self.stop_worker(); // gives its memory back
+        }
+    }
+
+    /// The text file with what is left out was written: everything is looked at again.
+    fn look_at_list(&mut self) {
+        if self.cat.skip_changed() {
+            self.send(Event::Indexed(false));
+            self.cat.set_skip(&self.project);
+            self.resync_at = Some(Instant::now());
         }
     }
 

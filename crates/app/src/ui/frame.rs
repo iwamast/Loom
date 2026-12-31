@@ -68,6 +68,14 @@ pub(super) fn tip(t: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) 
     move |_, cx| cx.new(|_| Tip(t.clone())).into()
 }
 
+/// A colour from each of the upper corners.
+pub(super) fn glow([a, b]: [u32; 2], k: f32) -> [Div; 2] {
+    [(135.0, a), (225.0, b)].map(|(angle, c)| {
+        let at = |k: f32| rgba(c << 8 | (k * 255.0).round() as u32);
+        div().absolute().inset_0().bg(linear_gradient(angle, linear_color_stop(at(k), 0.0), linear_color_stop(at(0.0), 0.62)))
+    })
+}
+
 pub(super) fn text(t: impl Into<SharedString>) -> Div {
     div().truncate().child(t.into())
 }
@@ -492,6 +500,7 @@ impl Render for Main {
                 let part = |a: u32, b: u32| div().absolute().left_0().w_full().bg(linear_gradient(180.0, linear_color_stop(rgb(a), 0.0), linear_color_stop(rgb(b), 1.0)));
                 [part(g[0], g[1]).top_0().h(relative(0.55)), part(g[1], g[2]).bottom_0().h(relative(0.45))]
             }))
+            .children(t.glow.iter().flat_map(|(c, k)| glow(*c, *k)))
             .child(title)
             .children(shelf)
             .child(

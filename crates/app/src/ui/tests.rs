@@ -1164,6 +1164,54 @@ fn the_shelf_makes_way_for_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn what_is_in_front_glides(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt"]);
+    crate::win::EFFECTS.set(true);
+    let at = |u: &mut Ui, key: &str| u.main.read_with(u.cx, |m, _| m.slides.drawn(key));
+    let place = |u: &mut Ui, key: &str| u.main.read_with(u.cx, |m, _| m.slides.place(key)).map(|b| b.origin);
+    let rest = |u: &mut Ui| {
+        std::thread::sleep(Duration::from_millis(160));
+        u.main.update(u.cx, |_, cx| cx.notify());
+        u.settle();
+    };
+    rest(&mut u);
+    let first = place(&mut u, tabs::FRONT).unwrap();
+    // To the tab of the settings, and back when that is closed: it shrinks away.
+    u.keys("ctrl-,");
+    let own = place(&mut u, tabs::SETUP).unwrap();
+    assert_eq!(place(&mut u, tabs::FRONT), Some(own));
+    assert!(own.x > first.x);
+    rest(&mut u);
+    assert_eq!(at(&mut u, tabs::FRONT), Some(own));
+    u.main.update(u.cx, |m, cx| m.close_setup(cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.tab_gone.is_some()));
+    u.settle();
+    assert_eq!(place(&mut u, tabs::FRONT), Some(first));
+    rest(&mut u);
+    assert_eq!((at(&mut u, tabs::FRONT), u.main.read_with(u.cx, |m, _| m.tab_gone.is_some())), (Some(first), false));
+    // Another shelf comes from the side of its tab.
+    let ids = u.main.update(u.cx, |m, cx| {
+        let v: Vec<u64> = m.shelves.edit(|s| Some(vec![s.add_tab(), s.add_tab()])).unwrap().unwrap();
+        v.iter().for_each(|t| m.open_in(0, *t));
+        cx.notify();
+        v
+    });
+    rest(&mut u);
+    let came = |u: &mut Ui, t: u64| {
+        u.main.update(u.cx, |m, cx| {
+            m.open_in(0, t);
+            cx.notify();
+            m.shelf.came[0].map(|c| c.1)
+        })
+    };
+    assert_eq!((came(&mut u, ids[0]), came(&mut u, ids[1])), (Some(-1.0), Some(1.0)));
+    rest(&mut u);
+    assert_eq!(came(&mut u, ids[1]), None);
+    let key = format!("shelf 0 {}", ids[1]);
+    assert_eq!(place(&mut u, "shelf-front 0"), place(&mut u, &key));
+}
+
+#[gpui::test]
 fn things_make_room(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["A/a.txt", "B/b.txt", "C/c.txt", "d.txt"]);
     crate::win::EFFECTS.set(true);
@@ -2313,6 +2361,17 @@ fn leaving_out_folders(cx: &mut TestAppContext) {
     u.main.update(u.cx, |m, cx| m.include("/old", cx));
     u.until("back", |m| m.indexed && m.entries.contains_key("old/b.png"));
     assert_eq!(u.tags("old/b.png"), ["x"]);
+    // A text file does it as well, as soon as it is saved, and stays when it is not used any more.
+    let list = u.main.update(u.cx, |m, cx| m.new_list(cx)).unwrap();
+    assert_eq!(list, u.root.join("loomignore.txt"));
+    u.until("told of", |m| m.indexed && m.entries.contains_key("loomignore.txt") && m.open.as_ref().unwrap().project.exclude_file.as_deref() == Some("loomignore.txt"));
+    assert!(u.main.read_with(u.cx, |m, _| m.entries.contains_key("old/b.png")));
+    fs::write(&list, "old/\n!/old/\n").unwrap();
+    u.until("left out by it", |m| m.indexed && !m.entries.contains_key("C/old/c.png"));
+    assert!(u.main.read_with(u.cx, |m, _| m.entries.contains_key("old/b.png")));
+    u.main.update(u.cx, |m, cx| m.exclude_by(None, cx));
+    u.until("back again", |m| m.indexed && m.entries.contains_key("C/old/c.png"));
+    assert!(list.is_file());
     u.main.read_with(u.cx, |m, _| m.open.as_ref().unwrap().engine.rebuild());
     u.main.update(u.cx, |m, _| m.note = Some(stores::READING.into()));
     u.until("said so", |m| m.indexed && m.note.as_deref() == Some("再読み込みが終わりました"));

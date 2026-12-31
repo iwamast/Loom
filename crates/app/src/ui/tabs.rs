@@ -35,6 +35,9 @@ pub(super) enum Middle {
 
 /// What lies behind the tab in front.
 pub(super) const FRONT: &str = "tab-front";
+/// The tabs that show no folder.
+pub(super) const SETUP: &str = "own setup";
+pub(super) const UE: &str = "own ue";
 
 /// A closed tab, which shrinks at its old place.
 pub(super) struct Gone {
@@ -242,14 +245,21 @@ impl Main {
         self.close_one(self.tabs.tab().id, cx);
     }
 
+    /// A tab is about to be closed: it shrinks away while the others take its place.
+    pub(super) fn leaves(&mut self, key: &str, id: usize, label: String, front: bool) {
+        let at = self.slides.place(key).filter(|_| self.slides.on());
+        self.tab_gone = at.map(|at| Gone { id, since: std::time::Instant::now(), at, label, front });
+        self.slides.turn();
+    }
+
     pub(super) fn close_one(&mut self, id: usize, cx: &mut Context<Self>) {
         if self.tabs.list.iter().any(|t| t.id == id && t.pinned) {
             self.note = Some("固定したタブは閉じません（右クリックの「固定を外す」で外せます）".into());
             return cx.notify();
         }
         let (front, ue) = (self.setup_front(), self.ue_front());
-        let at = self.slides.place(&tab_key(id)).filter(|_| self.slides.on());
-        self.tab_gone = at.map(|at| Gone { id, since: std::time::Instant::now(), at, label: self.tab_face(id).0, front: self.tabs.tab().id == id && !self.files_hidden() });
+        let label = self.tab_face(id).0;
+        self.leaves(&tab_key(id), id, label, self.tabs.tab().id == id && !self.files_hidden());
         self.change_tabs(|m| {
             let last = m.tabs.list.len() == 1;
             m.tabs.close(id);
@@ -418,6 +428,7 @@ impl Main {
         self.tab_moved = false;
         // Collections have names of their own.
         let dirs: Vec<&str> = self.tabs.list.iter().flat_map(|t| &t.panes).map(|v| if places::coll_of(&v.p.folder).is_some() { "" } else { v.p.folder.as_str() }).collect();
+        let front: slides::Target = Rc::default();
         let mut above = parents(&dirs, &self.place_name("")).into_iter();
         let tabs: Vec<_> = self.tabs.list.iter().enumerate().map(|(i, tab)| {
             let (id, pinned, on) = (tab.id, tab.pinned, i == self.tabs.at && !self.files_hidden());
@@ -475,23 +486,25 @@ impl Main {
                     m.open_context(super::context::On::Tab, vec![id.to_string()], e.position, w, cx)
                 }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.hold_tab(id, e.position)));
-            self.slides.wrap(tab_key(id), Point::default(), tab)
+            let tab = self.slides.wrap(tab_key(id), Point::default(), tab);
+            let front = front.clone();
+            if on { tab.see(move |b| front.set(Some(b))) } else { tab }
         }).collect();
         let add = div().id("add-tab").flex_none().w(s(28.0)).h(s(30.0)).flex().items_center().justify_center().rounded_t(s(4.0)).group(LIT).hover(|x| x.bg(rgb(t.side)))
             .tooltip(tip(self.set.keys.hint("タブを追加", "new-tab"))).child(icon("plus", 13.0, t.dim)).on_click(cx.listener(|m, _, _, cx| m.new_tab(cx)));
-        let setup = self.setup.as_ref().map(|x| x.front).map(|on| own_tab("setup-tab", "gear", "設定", on, cx.listener(|m, _, _, cx| m.close_setup(cx))).on_mouse_down(MouseButton::Left, cx.listener(|m, _, w, cx| m.open_setup(None, w, cx))));
-        let ue = (self.ue.open && self.open.is_some()).then(|| own_tab("ue-tab", "sphere", "UE マテリアル", self.ue_front(), cx.listener(|m, _, _, cx| m.close_materials(cx))).on_mouse_down(MouseButton::Left, cx.listener(|m, _, w, cx| m.open_materials(w, cx))));
+        let add = self.slides.wrap("add-tab".into(), Point::default(), add);
+        let own = |key: &str, on: bool, d: Stateful<Div>| {
+            let (d, front) = (self.slides.wrap(key.into(), Point::default(), d), front.clone());
+            if on { d.see(move |b| front.set(Some(b))) } else { d }
+        };
+        let setup = self.setup.as_ref().map(|x| x.front).map(|on| own(SETUP, on, own_tab("setup-tab", "gear", "設定", on, cx.listener(|m, _, _, cx| m.close_setup(cx))).on_mouse_down(MouseButton::Left, cx.listener(|m, _, w, cx| m.open_setup(None, w, cx)))));
+        let ue = (self.ue.open && self.open.is_some()).then(|| own(UE, self.ue_front(), own_tab("ue-tab", "sphere", "UE マテリアル", self.ue_front(), cx.listener(|m, _, _, cx| m.close_materials(cx))).on_mouse_down(MouseButton::Left, cx.listener(|m, _, w, cx| m.open_materials(w, cx)))));
         let open = self.open.is_some();
         let tabs = if open { tabs } else { vec![] };
-        // It glides to the tab that comes to the front, below the names of all.
-        let front = (open && !self.files_hidden()).then(|| div().absolute().inset_0().flex().gap(s(2.0)).children(self.tabs.list.iter().enumerate().map(|(i, tab)| {
-            let d = div().id(("tab-back", i)).map(tab_size);
-            if i != self.tabs.at {
-                return d.into_any_element();
-            }
-            let held = self.grabbed(&tab_key(tab.id));
-            self.slides.wrap(FRONT.into(), Point::default(), d.rounded_t(s(4.0)).bg(rgb(t.tab)).when(held, |d| d.opacity(0.0))).into_any_element()
-        }))).unwrap_or_else(div);
+        // It glides to the tab that comes to the front. While that one is dragged, there is nothing in its place.
+        let files = open && !self.files_hidden();
+        let color = (!files || !self.grabbed(&tab_key(self.tabs.tab().id))).then_some(t.tab);
+        let row = files.then(|| self.tab_scroll.clone());
         self.tab_gone.take_if(|g| g.since.elapsed() > slides::TIME);
         let gone = self.tab_gone.as_ref().map(|g| {
             let (at, from) = (g.at, self.tab_scroll.bounds().origin - point(s(6.0), s(4.0)));
@@ -506,7 +519,9 @@ impl Main {
         let wide = tabs.len() as f32 * (TAB_W + 2.0) - 2.0;
         div().relative().flex_none().w_full().h(s(TABS_H)).pt(s(4.0)).px(s(6.0)).flex().gap(s(2.0))
             .children(gone)
-            .child(div().id("tabs").flex_basis(s(wide.max(0.0))).flex_grow_0().flex_shrink(1.0).min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.tab_scroll).relative().child(front).children(tabs))
+            // Below the names of all.
+            .child(self.slides.under(FRONT.into(), front, row, color, s(4.0)))
+            .child(div().id("tabs").flex_basis(s(wide.max(0.0))).flex_grow_0().flex_shrink(1.0).min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.tab_scroll).relative().children(tabs))
             .children(ue)
             .children(setup)
             .children(open.then_some(add))
@@ -521,7 +536,7 @@ const TAB_W: f32 = 200.0;
 fn own_tab(id: &'static str, sign: &'static str, name: &'static str, on: bool, close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let t = th();
     div().id(id).map(tab_size).flex().items_center().gap(s(5.0)).pl(s(10.0)).pr(s(3.0)).rounded_t(s(4.0)).text_size(s(t.size_list)).text_color(rgb(if on { t.strong } else { t.dim })).cursor_pointer()
-        .when(on, |d| d.bg(rgb(t.tab))).when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.side)).text_color(rgb(t.dim_on))))
+        .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.side)).text_color(rgb(t.dim_on))))
         .child(icon(sign, 13.0, if on { t.dim_on } else { t.dim })).child(text(name).flex_1().min_w_0())
         .child(
             div().id("close-own").size(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).group(LIT).hover(|x| x.bg(rgb(t.hover))).child(icon("close", 9.0, if on { t.faint_on } else { t.faint }))

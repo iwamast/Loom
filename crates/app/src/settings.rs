@@ -13,6 +13,8 @@ pub struct Look {
     pub accent: u32,
     /// The window's background goes from one shade to another, and the side bar lets it through.
     pub gradient: bool,
+    /// Which of the colours of `theme::SCENES` it has then; without one it goes with the tint.
+    pub scene: String,
     /// The pane being worked in has a frame instead of a line on top.
     pub frame: bool,
     pub corners: String,
@@ -28,7 +30,7 @@ pub const ACCENT: u32 = 0x5f7ea3;
 
 impl Default for Look {
     fn default() -> Self {
-        Self { tint: "gray".into(), accent: ACCENT, gradient: false, frame: false, corners: "medium".into(), font: "default".into(), scale: 100, density: "standard".into() }
+        Self { tint: "gray".into(), accent: ACCENT, gradient: false, scene: String::new(), frame: false, corners: "medium".into(), font: "default".into(), scale: 100, density: "standard".into() }
     }
 }
 

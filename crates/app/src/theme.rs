@@ -14,6 +14,20 @@ pub const ACCENTS: [(u32, &str); 10] = [
     (0xd0585a, "レッド"), (0xd28a3a, "オレンジ"), (0x5d9a63, "グリーン"), (0x3f9a98, "ティール"), (0x8a9099, "グレー"),
 ];
 
+/// Id, name, and colours: the first one from the left, the second one from the right, both fading into the last one.
+/// They were read from pictures that the user gave, with the names that are written there.
+pub const SCENES: [(&str, &str, [u32; 3]); 7] = [
+    ("tokyo", "Tokyo Midnight", [0xe59654, 0x1f6e6a, 0x0a1114]), ("california", "California Haze", [0xe08266, 0x6a587b, 0x181722]),
+    ("paris", "Parisian Dawn", [0xd6a4a8, 0x5e758e, 0x171c24]), ("seoul", "Seoul Afterglow", [0xd47b9e, 0x3a589c, 0x0c1020]),
+    ("nordic", "Nordic Winter", [0x9cb8c6, 0x335b5e, 0x0d171c]), ("roman", "Roman Afternoon", [0xd97b54, 0x5e6b47, 0x1c1612]),
+    ("ocean", "Ocean Solitude", [0x78b0be, 0x244a73, 0x07111f]),
+];
+
+/// The scene that is seen, if any.
+pub fn scene(look: &Look) -> Option<[u32; 3]> {
+    SCENES.iter().find(|x| look.gradient && x.0 == look.scene).map(|x| x.2)
+}
+
 /// Id, name, corners of panes and of panels.
 pub const CORNERS: [(&str, &str, f32, f32); 3] = [("small", "小", 3.0, 4.0), ("medium", "中", 6.0, 8.0), ("large", "大", 10.0, 12.0)];
 
@@ -125,6 +139,8 @@ pub struct Theme {
     pub scale: f32,
     /// The background of the window from top to bottom, with the middle at 55 %. The side bar and the title let it through.
     pub gradient: Option<[u32; 3]>,
+    /// Two colours over that, from the upper corners, and how strong they are there.
+    pub glow: Option<([u32; 2], f32)>,
     /// The pane being worked in has a frame.
     pub frame: bool,
     pub font: Font,
@@ -151,6 +167,7 @@ impl Theme {
             size: 13.0, size_list: 12.0, size_small: 11.0, size_tiny: 10.0,
             scale: 1.0,
             gradient: None,
+            glow: None,
             frame: false,
             font: face(pick(&["Inter", "Segoe UI"])),
             mono: face(pick(&["JetBrains Mono", "Consolas"])),
@@ -161,7 +178,12 @@ impl Theme {
     pub fn of(look: &Look, installed: &[String]) -> Self {
         let mut t = Self::standard(installed);
         let tint = TINTS.iter().find(|x| x.0 == look.tint).unwrap_or(&TINTS[0]);
-        let (h, own) = (tint.2, tint.3);
+        let scene = scene(look);
+        // A scene brings its own shade of grey, unless the user chose one.
+        let (h, own) = match scene {
+            Some(c) if tint.3 == 0.0 => (hue(c[2]), 0.12),
+            _ => (tint.2, tint.3),
+        };
         let sat = if look.gradient && own == 0.0 { 0.07 } else { own };
         let gray = |v: u32| (v & 0xff) as f32 / 255.0;
         for c in [
@@ -182,6 +204,11 @@ impl Theme {
         if look.gradient {
             let (gh, gs) = if own > 0.0 { (h, own * 0.6 + 0.04) } else { (220.0, 0.1) };
             t.gradient = Some([hsl(gh, gs, 0.16), hsl(gh, gs * 0.8, 0.165), hsl(gh + 150.0, gs, 0.16)]);
+            if let Some([a, b, dark]) = scene {
+                // As strong as it can be while quiet text is still read on it.
+                let most = (0..=70).rev().map(|i| i as f32 / 100.0).find(|k| glows([a, b], *k, dark).iter().all(|c| contrast(QUIET, *c) >= TEXT)).unwrap_or(0.0);
+                (t.gradient, t.glow) = (Some([dark; 3]), Some(([a, b], most)));
+            }
             (t.pane, t.pane_off, t.aside, t.pane_edge) = (hsl(h, sat, 0.265), hsl(h, sat, 0.25), hsl(h, sat, 0.25), hsl(h, sat, 0.205));
             t.band = mix(t.pane, 0xffffff, 0.05);
             t.tab = t.selected;
@@ -203,6 +230,7 @@ impl Theme {
     fn grounds(&self) -> Vec<u32> {
         let mut v = vec![self.window, self.title, self.side, self.aside, self.center, self.pane, self.pane_off, self.band, self.field, self.raised, self.shelf, self.shelf_tabs, self.popup];
         v.extend(self.gradient.into_iter().flatten());
+        v.extend(self.glow.iter().zip(&self.gradient).flat_map(|((c, k), g)| glows(*c, *k, g[0])));
         v
     }
 
@@ -234,6 +262,9 @@ impl Theme {
     }
 }
 
+/// The darkest text that lies on a scene.
+const QUIET: u32 = 0xb4b4b4;
+
 /// Least contrast of text, and of lines that tell something (WCAG 2.1, level AA).
 const TEXT: f32 = 4.5;
 const SIGN: f32 = 3.0;
@@ -245,6 +276,20 @@ fn hsl(h: f32, sat: f32, l: f32) -> u32 {
         ((l - a * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0)) * 255.0).round() as u32
     };
     f(0.0) << 16 | f(8.0) << 8 | f(4.0)
+}
+
+/// In the corners, and where both colours are.
+fn glows([a, b]: [u32; 2], k: f32, dark: u32) -> [u32; 3] {
+    let left = mix(dark, a, k);
+    [left, mix(dark, b, k), mix(left, b, k)]
+}
+
+fn hue(c: u32) -> f32 {
+    let [r, g, b] = parts(c);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let d = (most - least).max(1.0);
+    let h = if most == r { (g - b) / d } else if most == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 };
+    (h * 60.0).rem_euclid(360.0)
 }
 
 fn parts(c: u32) -> [f32; 3] {
@@ -342,14 +387,16 @@ mod tests {
     fn everything_can_be_read_in_every_look() {
         let (mut worst, mut n) = ((99.0f32, String::new()), 0);
         for tint in TINTS {
-            for (accent, _) in ACCENTS {
-                for gradient in [false, true] {
-                    let t = Theme::of(&Look { tint: tint.0.into(), accent, gradient, ..Default::default() }, &[]);
+            for accent in ACCENTS.iter().map(|a| a.0).chain(SCENES.iter().map(|x| x.2[0])) {
+                for (gradient, scene) in [(false, ""), (true, "")].into_iter().chain(SCENES.iter().map(|x| (true, x.0))) {
+                    let t = Theme::of(&Look { tint: tint.0.into(), accent, gradient, scene: scene.into(), ..Default::default() }, &[]);
+                    // One sees the colours.
+                    assert!(t.glow.is_none_or(|g| g.1 >= 0.2), "{scene} {:?}", t.glow);
                     let g = t.grounds();
                     let mut check = |what: &str, a: u32, b: &[u32], least: f32| for b in b {
                         let c = contrast(a, *b);
                         n += 1;
-                        assert!(c >= least, "{} {accent:06x} {gradient} {what}: {a:06x} on {b:06x} = {c:.2}", tint.0);
+                        assert!(c >= least, "{} {accent:06x} {gradient} {scene} {what}: {a:06x} on {b:06x} = {c:.2}", tint.0);
                         if least == TEXT && c < worst.0 {
                             worst = (c, format!("{} {accent:06x} {gradient} {what}", tint.0));
                         }

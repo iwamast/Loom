@@ -881,6 +881,9 @@ impl Spaces {
 #[serde(default)]
 pub struct Excluded {
     pub names: Vec<String>,
+    /// A text file that says it as a `.gitignore` does: from the root with `/`, or a whole path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 impl Kept for Excluded {

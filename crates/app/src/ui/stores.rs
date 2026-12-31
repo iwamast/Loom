@@ -21,6 +21,10 @@ fn mono(x: impl Into<SharedString>) -> Div {
 pub(super) const READING: &str = "再読み込みしています…";
 pub(super) const MAKING: &str = "サムネイルを再生成しています…";
 
+/// What a new text file with exclusions is called, and what it says.
+const LIST: &str = "loomignore.txt";
+const LIST_TEXT: &str = "\u{feff}# Loom の一覧から除外するものを、1 行に 1 つ書きます（.gitignore と同じ書き方）。\r\n# 保存すると、数秒で反映されます。# で始まる行は説明です。\r\n#\r\n# 例（使うときは、先頭の # と空白を消します）\r\n# *.tmp\r\n# Saved/\r\n# /Env/Old/\r\n# *_backup*\r\n# !keep_backup.png\r\n\r\n";
+
 impl Main {
     // ---- paths with a variable ----
 
@@ -420,6 +424,7 @@ impl Main {
     fn excluded_changed(&mut self, cx: &mut Context<Self>) {
         if let (Some(o), Some(x)) = (&mut self.open, &self.setup) {
             o.project.exclude = x.excluded.names.clone();
+            o.project.exclude_file = x.excluded.file.clone();
             o.engine.exclude(&o.project);
         }
         cx.notify();
@@ -445,6 +450,64 @@ impl Main {
         if self.kept(r, cx).is_some() {
             self.excluded_changed(cx);
         }
+    }
+
+    /// The text file with more of what is left out, or none.
+    pub(super) fn exclude_by(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        let (Some(o), Some(x)) = (&self.open, &mut self.setup) else { return };
+        let file = file.map(|p| o.project.rel(&p));
+        let r = x.excluded.edit(|e| (e.file != file).then(|| e.file = file));
+        if self.kept(r, cx).is_some() {
+            self.setup.as_mut().unwrap().list_lost = false;
+            self.excluded_changed(cx);
+        }
+    }
+
+    /// One to begin with, in the project's own folder. It only explains itself.
+    pub(super) fn new_list(&mut self, cx: &mut Context<Self>) -> Option<PathBuf> {
+        let p = self.open.as_ref()?.project.root.join(LIST);
+        let made = std::fs::File::options().write(true).create_new(true).open(&p).and_then(|mut f| std::io::Write::write_all(&mut f, LIST_TEXT.as_bytes()));
+        match made {
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                self.error = Some(format!("{LIST} を作れません: {e}"));
+                cx.notify();
+                return None;
+            }
+            // One that is there already is used as it is.
+            _ => {}
+        }
+        self.exclude_by(Some(p.clone()), cx);
+        Some(p)
+    }
+
+    fn pick_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("除外を書いたテキストファイルを選ぶ".into()) });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(p))) = rx.await {
+                let _ = this.update(cx, |m, cx| m.exclude_by(p.into_iter().next(), cx));
+            }
+        })
+        .detach();
+    }
+
+    fn part_list(&self, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let (Some(o), Some(x)) = (&self.open, &self.setup) else { return div() };
+        let file = x.excluded.file.as_ref().map(|f| (o.project.abs(f), o.project.display_path(f, false)));
+        let row = div().flex().flex_wrap().items_center().gap(s(6.0));
+        let row = match file {
+            None => row.child(plain("list-pick", "ファイルを選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_list(w, cx))))
+                .child(plain("list-new", "新しく作る").on_click(cx.listener(|m, _, _, cx| if let Some(p) = m.new_list(cx) { cx.open_with_system(&p) }))),
+            Some((p, shown)) => row.child(icon("file", 13.0, t.dim)).child(text(shown).flex_1().min_w(s(120.0)))
+                .when(x.list_lost, |d| d.child(div().flex_none().text_size(s(t.size_small)).text_color(rgb(t.warn)).child("見つかりません")))
+                .when(!x.list_lost, |d| d.child(setup::way(button("list-open", "開く")).on_click(move |_, _, cx| cx.open_with_system(&p))))
+                .child(setup::way(button("list-pick", "選び直す…")).on_click(cx.listener(|m, _, w, cx| m.pick_list(w, cx))))
+                .child(setup::way(icon_button("list-off", "close", "使うのをやめる（ファイルは残ります）", false).border_1().border_color(rgba(0))).on_click(cx.listener(|m, _, _, cx| m.exclude_by(None, cx)))),
+        };
+        div().mt(s(8.0)).pt(s(8.0)).border_t_1().border_color(rgb(t.raised_edge)).flex().flex_col().gap(s(4.0))
+            .child(div().flex().items_center().gap(s(4.0)).child(div().px(s(8.0)).child("テキストファイルで指定"))
+                .child(self.help("list-help", "テキストファイルで指定", &[".gitignore と同じ書き方のテキストファイルを使えます。.gitignore や .p4ignore を、そのまま選ぶこともできます。", "1 行に 1 つ書きます。# で始まる行は説明です。", "Saved/ は、どこにあるその名前のフォルダも、中身ごと除外します。先頭に / を付けると、そのファイルがあるフォルダからの場所になります。", "* ? [0-9] ** が使えます。! で始まる行は、除外したものを元に戻します（除外したフォルダの中のものは戻せません）。", "ファイルを保存すると、数秒で一覧に反映されます。上で追加した名前とは、両方が効きます。"], cx)))
+            .child(row.px(s(8.0)))
     }
 
     fn pick_excluded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -500,6 +563,7 @@ impl Main {
             .child(self.head_help("除外するフォルダと名前", "exclude-help", &["除外したものは、自分の一覧にも検索にも出なくなります。ファイルやタグは消えず、除外をやめると元どおりに出ます。", "名前を追加すると、同じ名前のファイルとフォルダをすべて除外します。", "ワイルドカードが使えます。* は何文字でも、? は 1 文字に当てはまります（例: *.tmp、*_backup*、v??）。", "/ を入れると、プロジェクトのルートからの場所になります。** は、何階層でも当てはまります（例: /Env/*/Old、/Env/**/*.bak）。", "最初から除外しているものはありません。Windows で「隠しファイル」になっているもの（.git など）は、除外とは別に、「表示」の「隠しファイルとフォルダを表示」がオフのあいだ出しません。"], cx))
             .children(rows).children(none).children(shared)
             .child(div().flex().flex_wrap().items_center().gap(s(6.0)).child(field(&x.skip, window, cx)).child(plain("exclude", "名前を追加").on_click(cx.listener(|m, _, _, cx| m.exclude_typed(cx)))).child(plain("exclude-dir", "フォルダを選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_excluded(w, cx)))))
+            .child(self.part_list(cx))
     }
 
     fn part_again(&self, cx: &mut Context<Self>) -> Div {

@@ -1,6 +1,7 @@
 //! Projects, per-user data locations, and the file catalog (SQLite cache + live diffing).
 mod catalog;
 mod home;
+mod ignore;
 mod kept;
 mod marks;
 mod project;

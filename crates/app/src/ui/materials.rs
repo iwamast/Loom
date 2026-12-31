@@ -173,6 +173,7 @@ impl Main {
         (self.menu, self.context, self.arranging, self.form) = (Menu::None, None, false, None);
         self.leave_setup();
         (self.ue.open, self.ue.front) = (true, true);
+        self.slides.turn();
         window.focus(&self.focus, cx);
         self.look_for_materials(cx);
         cx.notify();
@@ -180,6 +181,7 @@ impl Main {
 
     /// What Unreal is doing goes on.
     pub(super) fn close_materials(&mut self, cx: &mut Context<Self>) {
+        self.leaves(tabs::UE, usize::MAX - 1, "UE マテリアル".into(), self.ue_front());
         (self.ue.open, self.ue.front) = (false, false);
         cx.notify();
     }

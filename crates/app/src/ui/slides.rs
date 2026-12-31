@@ -115,11 +115,31 @@ impl Slides {
         Slide { key, shift, slides: self.clone(), child: child.into_any_element(), see: None }
     }
 
+    /// A layer that glides to whatever `at` tells while the window is laid out, below all that is drawn after it. At rest it
+    /// ends where the row ends that it belongs to, if that can be scrolled. Without a colour it only goes along.
+    pub fn under(&self, key: String, at: Target, row: Option<ScrollHandle>, color: Option<u32>, round: Pixels) -> impl IntoElement + use<> {
+        let slides = self.clone();
+        canvas(|_, _, _| {}, move |_, _, w, _| {
+            let Some(b) = at.get() else { return };
+            let (by, moving) = slides.0.borrow_mut().step(&key, b, Point::default(), Instant::now());
+            if moving {
+                w.request_animation_frame();
+            }
+            let Some(c) = color else { return };
+            let corners = Corners { top_left: round, top_right: round, ..Default::default() };
+            let mask = row.filter(|_| !moving).map(|r| ContentMask { bounds: r.bounds() });
+            w.with_content_mask(mask, |w| w.paint_quad(fill(b + by, rgb(c)).corner_radii(corners)));
+        }).absolute().size_0()
+    }
+
     #[cfg(test)]
     pub fn drawn(&self, key: &str) -> Option<Point<Pixels>> {
         self.0.borrow().places.get(key).map(|p| p.at.origin + p.shift + p.rest(Instant::now()))
     }
 }
+
+/// Where something is in the layout, once that is known.
+pub(super) type Target = Rc<Cell<Option<Bounds<Pixels>>>>;
 
 type See = Box<dyn FnOnce(Bounds<Pixels>)>;
 
@@ -233,6 +253,9 @@ impl Main {
             self.slides.throw(&g.key, g.origin());
             if g.key == tabs::tab_key(self.tabs.tab().id) {
                 self.slides.throw(tabs::FRONT, g.origin());
+            }
+            if let Some(p) = (0..self.parts()).find(|p| self.shown_shelf(*p).is_some_and(|t| g.key == shelf::tab_key(*p, t))) {
+                self.slides.throw(&shelf::front_key(p), g.origin());
             }
         }
     }

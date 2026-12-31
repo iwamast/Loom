@@ -5,7 +5,7 @@ use super::sidebar::Section;
 use super::*;
 use crate::keys::{FIXED, GROUPS, Refused, command, written};
 use crate::settings::{Look, Settings};
-use crate::theme::{self, ACCENTS, CORNERS, DENSITIES, FONTS, SCALES, TINTS};
+use crate::theme::{self, ACCENTS, CORNERS, DENSITIES, FONTS, SCALES, SCENES, TINTS};
 use clio_catalog::{Cache, Excluded, Seen};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -54,6 +54,8 @@ pub(super) struct Setup {
     pub ext_for: Option<usize>,
     pub menus: super::editor::Menus,
     pub excluded: Store<Excluded>,
+    /// Its text file is not there.
+    pub list_lost: bool,
     pub caches: Option<Vec<Cache>>,
     /// The cache that is about to be deleted.
     pub doomed: Option<String>,
@@ -135,6 +137,16 @@ fn cards() -> Div {
     div().flex().flex_wrap().gap(s(8.0))
 }
 
+/// The background of the window. A scene brings an accent, which goes with it unless the user has chosen another one since.
+fn put_scene(l: &mut Look, gradient: bool, scene: &str) {
+    let own = |l: &Look| theme::scene(l).map(|c| c[0]);
+    if own(l) == Some(l.accent) {
+        l.accent = crate::settings::ACCENT;
+    }
+    (l.gradient, l.scene) = (gradient, scene.into());
+    l.accent = own(l).unwrap_or(l.accent);
+}
+
 impl Main {
     /// A title with its explanation behind the "?" at the right end.
     pub(super) fn head_help(&self, title: &'static str, id: &'static str, lines: &[&str], cx: &mut Context<Self>) -> Div {
@@ -165,12 +177,13 @@ impl Main {
             let group = new("グループの名前", cx);
             let focus = group.read(cx).focus.clone();
             cx.on_blur(&focus, window, |m, _, cx| m.finish_group(true, cx)).detach();
-            self.setup = Some(Setup { menus: super::editor::Menus::new(group), front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default(), steps: HashMap::new() });
+            self.setup = Some(Setup { menus: super::editor::Menus::new(group), front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), list_lost: false, caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default(), steps: HashMap::new() });
             self.fill_setup(cx);
         }
         let x = self.setup.as_mut().unwrap();
         x.front = true;
         self.ue.front = false;
+        self.slides.turn();
         window.focus(&self.focus, cx);
         let page = page.unwrap_or(self.setup.as_ref().unwrap().page);
         self.turn_page(page, cx);
@@ -182,6 +195,7 @@ impl Main {
         let Some(o) = &self.open else { return };
         let (e, note) = Store::load(&o.project.pref_dir);
         x.excluded = e;
+        x.list_lost = x.excluded.file.as_ref().is_some_and(|f| !o.project.abs(f).is_file());
         (x.caches, x.doomed) = (None, None);
         let (n, v) = (o.project.shared.name.clone().unwrap_or_default(), o.project.shared.variable.clone().unwrap_or_default());
         x.name.update(cx, |i, cx| i.set_text(&n, cx));
@@ -212,6 +226,9 @@ impl Main {
     }
 
     pub(super) fn close_setup(&mut self, cx: &mut Context<Self>) {
+        if self.setup.is_some() {
+            self.leaves(tabs::SETUP, usize::MAX, "設定".into(), self.setup_front());
+        }
         self.leave_setup();
         (self.setup, self.set_light) = (None, Default::default());
         cx.notify();
@@ -466,12 +483,20 @@ impl Main {
                 None => d.cursor_default().border_color(rgba(0)).tab_stop(false),
             }
         }).collect::<Vec<_>>();
+        let scenes = SCENES.iter().map(|&(id, name, c)| {
+            let on = look.gradient && look.scene == id;
+            card(id, on).w(s(150.0)).p(s(6.0))
+                .child(div().relative().overflow_hidden().h(s(48.0)).rounded(s(3.0)).bg(rgb(c[2])).children(super::frame::glow([c[0], c[1]], 0.9)))
+                .child(div().mt(s(4.0)).flex().justify_between().text_size(s(t.size_list)).text_color(rgb(if on { t.strong } else { t.item })).child(name).when(on, |d| d.child("✓")))
+                .on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| put_scene(l, true, id), w, cx)))
+        }).collect::<Vec<_>>();
         div()
             .child(head("背景の色")).child(cards().children(tints))
             .child(band(title).px(s(12.0)).mt(s(6.0))).child(div().flex().flex_wrap().items_center().gap(s(4.0)).children(accents).child(self.accent_button(cx)).child(div().pl(s(8.0)).quiet(t.dim).child(accent)))
-            .child(self.head_help("ウィンドウの背景", "ground-help", &["単色は、ふつうの塗りつぶしです。", "グラデーションにすると、サイドバーが背景になじみます。"], cx)).child(cards()
-                .child(pick("solid", !look.gradient, "単色", |l| l.gradient = false, cx))
-                .child(pick("gradient", look.gradient, "グラデーション", |l| l.gradient = true, cx)))
+            .child(self.head_help("ウィンドウの背景", "ground-help", &["単色は、ふつうの塗りつぶしです。", "グラデーションにすると、サイドバーが背景になじみます。", "名前のついたものは、その場所をイメージした配色です。選ぶと、アクセントの色もその配色に変わります（あとから変えられます）。"], cx)).child(cards()
+                .child(pick("solid", !look.gradient, "単色", |l| put_scene(l, false, ""), cx))
+                .child(pick("gradient", look.gradient && theme::scene(look).is_none(), "グラデーション", |l| put_scene(l, true, ""), cx)))
+            .child(cards().children(scenes))
             .child(self.head_help("操作中のペイン", "mark-help", &["2 つに分けたとき、キーボードで操作している方のペインにつける印です。", "上辺の線は、ペインの上部に色の線を出します。枠は、ペイン全体を色の枠で囲みます。"], cx)).child(cards()
                 .child(pick("mark-top", !look.frame, "上辺の線", |l| l.frame = false, cx))
                 .child(pick("mark-frame", look.frame, "枠", |l| l.frame = true, cx)))
@@ -741,4 +766,26 @@ fn row_key(list: Order, id: &str) -> String {
 /// A number for an id made of text and more.
 pub(super) fn hash(id: &str) -> usize {
     id.bytes().fold(7, |h: usize, b| h.wrapping_mul(131) ^ b as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_scene_brings_its_accent() {
+        let mut l = Look::default();
+        put_scene(&mut l, true, "ocean");
+        assert_eq!((l.gradient, l.accent), (true, 0x78b0be));
+        put_scene(&mut l, true, "roman");
+        assert_eq!(l.accent, 0xd97b54);
+        put_scene(&mut l, false, "");
+        assert_eq!(l, Look::default());
+        // One that was chosen since stays.
+        put_scene(&mut l, true, "roman");
+        l.accent = 0x123456;
+        put_scene(&mut l, true, "");
+        assert_eq!((l.gradient, l.accent), (true, 0x123456));
+    }
 }

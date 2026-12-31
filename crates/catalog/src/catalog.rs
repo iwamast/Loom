@@ -181,11 +181,12 @@ struct Skip {
     names: Vec<String>,
     /// From the root, for those that were given with a `/`.
     paths: Vec<String>,
+    list: crate::ignore::List,
 }
 
 impl Skip {
     fn new(p: &Project) -> Self {
-        let mut s = Self { hidden: p.hidden, ..Self::default() };
+        let mut s = Self { hidden: p.hidden, list: crate::ignore::List::new(p.exclude_file.as_ref().map(|f| p.abs(f)).as_deref(), &p.root), ..Self::default() };
         for x in p.shared.ignore.iter().chain(&p.exclude) {
             let x = x.trim().replace('\\', "/").to_lowercase();
             let path = x.trim_matches('/');
@@ -197,11 +198,11 @@ impl Skip {
         s
     }
 
-    fn hits(&self, rel: &str) -> bool {
+    fn hits(&self, rel: &str, dir: impl Fn() -> bool) -> bool {
         let rel = rel.to_lowercase();
         let n = rel.rsplit('/').next().unwrap();
         // Our own, half written: files being unpacked (crates/files/src/archive.rs) and the shared settings.
-        n.starts_with(".cliotheca-tmp-") || n.starts_with("cliotheca.project.json.") || self.names.iter().any(|x| fits(x, n)) || self.paths.iter().any(|x| fits_path(x, &rel))
+        n.starts_with(".cliotheca-tmp-") || n.starts_with("cliotheca.project.json.") || self.names.iter().any(|x| fits(x, n)) || self.paths.iter().any(|x| fits_path(x, &rel)) || self.list.hits(&rel, dir)
     }
 
     fn unseen(&self, attributes: u32) -> bool {
@@ -219,7 +220,7 @@ fn scan(dir: &Path, rel: &str, skip: &Skip) -> std::io::Result<Vec<Found>> {
         let Ok(m) = e.metadata() else { continue };
         // Links and junctions are skipped: they can loop back into the project.
         let rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-        if m.is_symlink() || skip.unseen(m.file_attributes()) || skip.hits(&rel) {
+        if m.is_symlink() || skip.unseen(m.file_attributes()) || skip.hits(&rel, || m.is_dir()) {
             continue;
         }
         out.push(if m.is_dir() {
@@ -399,6 +400,11 @@ impl Catalog {
         self.skip = Skip::new(p);
     }
 
+    /// The text file with what is left out was changed.
+    pub fn skip_changed(&self) -> bool {
+        self.skip.list.stale()
+    }
+
     /// Reads everything anew. Files that are the same keep their picture and the day they came.
     pub fn rebuild(&mut self) -> Result<Delta> {
         let old = std::mem::take(&mut self.entries);
@@ -502,7 +508,7 @@ impl Catalog {
         for p in paths {
             let Ok(rel) = p.strip_prefix(&self.root) else { continue };
             let rel = rel.to_string_lossy().replace('\\', "/");
-            if rel.match_indices('/').map(|(i, _)| i).chain([rel.len()]).any(|i| self.skip.hits(&rel[..i])) {
+            if rel.match_indices('/').map(|(i, _)| i).chain([rel.len()]).any(|i| self.skip.hits(&rel[..i], || i < rel.len() || p.is_dir())) {
                 continue;
             }
             dirs.insert(parent(&rel).to_string());
@@ -801,6 +807,21 @@ mod tests {
         let d = [t.p.abs("Tex/Sub/new.png")];
         assert!(t.c.sync_paths(&d).unwrap().is_empty());
         t.p.exclude.clear();
+        // From a text file, which is read again when it is written.
+        fs::write(t.p.abs("no.txt"), "*.png\n!new.png\nno.txt\n").unwrap();
+        t.p.exclude_file = Some("no.txt".into());
+        t.c.set_skip(&t.p);
+        t.c.sync_all().unwrap();
+        assert_eq!(names(&t.c), ["Tex", "Tex/Sub", "Tex/Sub/b.fbx", "Tex/Sub/new.png", "Tex/c.hda"]);
+        assert!(!t.c.skip_changed());
+        fs::write(t.p.abs("no.txt"), "Sub/").unwrap();
+        assert!(t.c.skip_changed());
+        t.c.set_skip(&t.p);
+        t.c.sync_all().unwrap();
+        assert_eq!(names(&t.c), ["Tex", "Tex/a.png", "Tex/c.hda", "no.txt"]);
+        assert!(t.c.sync_paths(&[t.p.abs("Tex/Sub"), t.p.abs("Tex/Sub/new.png")]).unwrap().is_empty());
+        fs::remove_file(t.p.abs("no.txt")).unwrap();
+        t.p.exclude_file = None;
         t.c.set_skip(&t.p);
         let d = t.c.rebuild().unwrap();
         assert!(d.removed.is_empty() && d.upserted.len() == 6);

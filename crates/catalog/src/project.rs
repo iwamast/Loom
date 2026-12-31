@@ -296,6 +296,8 @@ pub struct Project {
     pub shared: SharedConfig,
     /// Names, and folders as paths, that the user leaves out of the catalog.
     pub exclude: Vec<String>,
+    /// And a text file with more of them, as a path from the root or a whole one.
+    pub exclude_file: Option<String>,
     /// Shows what Windows marks as hidden, a choice for all projects.
     pub hidden: bool,
 }
@@ -467,10 +469,12 @@ impl Project {
         };
         // The ID comes from the path: two checkouts of one project must not share a cache.
         let key = format!("{folder}_{}", mark(&root));
+        let excluded = read_json::<crate::Excluded>(&roaming.join(&key).join("pref").join("excluded.json")).ok().flatten().unwrap_or_default();
         let p = Self {
             name: shared.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or(folder),
             hidden: false,
-            exclude: read_json::<crate::Excluded>(&roaming.join(&key).join("pref").join("excluded.json")).ok().flatten().unwrap_or_default().names,
+            exclude: excluded.names,
+            exclude_file: excluded.file,
             pref_dir: roaming.join(&key).join("pref"),
             cache_dir: local.join(&key).join("cache"),
             root,
