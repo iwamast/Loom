@@ -2,6 +2,7 @@
 pub mod anim;
 pub mod mesh;
 pub mod model;
+pub mod places;
 pub mod roles;
 pub mod tex;
 use std::path::Path;

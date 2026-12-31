@@ -276,6 +276,9 @@ impl Main {
         }
         if let Some(s) = self.set.news() {
             self.set = s;
+            if let Some(o) = &self.open {
+                o.engine.dress(!self.set.gray_models);
+            }
             filter::use_exts(&self.set.kinds);
             self.look_changed(window, cx);
             self.name_keys(cx);
@@ -387,6 +390,12 @@ impl Main {
             .child(div().flex().justify_end().child(plain("columns-reset", "初期の列と幅に戻す").on_click(cx.listener(|m, _, _, cx| m.reset_list(cx)))))
             .child(self.head_help("タイルの名前の下に出す項目", "tile-help", &["解像度は、テクスチャにだけ出します。ほかのファイルは種類を出します。"], cx))
             .child(cards().children(tile))
+            .child(self.head_help("モデルのサムネイル", "models-help", &[
+                "FBX と OBJ のサムネイルに、マテリアルの色とテクスチャを付けます。法線や ORM は出しません。",
+                "「UE マテリアル」に同じ名前のマテリアルがあれば、そこで選ばれているものを使います。なければ、ファイルに書かれているテクスチャを使います。どちらもない部分は灰色です。",
+                "オフにすると、形だけを灰色で出します。切り替えると、モデルのサムネイルを作り直します。",
+            ], cx))
+            .child(tick("dress-models", "マテリアルを付けて表示", !self.set.gray_models).debug_selector(|| "dress-models".into()).on_click(cx.listener(|m, _, _, cx| m.dress_models(m.set.gray_models, cx))))
             .child(self.head_help("サイドバーに表示する欄", "sections-help", &["ドラッグするか、選んで Alt+↑↓ で並べ替えられます。サイドバーの見出しでも、同じように入れ替えられます。"], cx))
             .child(div().flex().flex_col().children(rows))
             .child(self.head_help("フォルダツリー", "tree-help", &[
@@ -407,6 +416,15 @@ impl Main {
             ], cx))
             .child(tick("hidden", "隠しファイルとフォルダを表示", self.set.hidden).on_click(cx.listener(|m, _, _, cx| m.show_hidden(!m.set.hidden, cx))))
             .text_color(rgb(t.item))
+    }
+
+    /// With their materials, or only their shape.
+    fn dress_models(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.set.gray_models = !on;
+        if let Some(o) = &self.open {
+            o.engine.dress(on);
+        }
+        self.save_set(cx);
     }
 
     fn page_look(&self, cx: &mut Context<Self>) -> Div {

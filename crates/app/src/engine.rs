@@ -1,10 +1,11 @@
 //! Background thread that owns the catalog, the folder watcher and the thumbnail worker process.
 use anyhow::Result;
-use clio_catalog::{Catalog, Delta, Entry, Meta, Project, ThumbState, outside, watch};
-use clio_thumbnailer::{Client, Event as Worker, Reply, Request};
+use clio_catalog::{Catalog, Delta, Dress, Entry, Kind, Meta, Project, ThumbState, outside, watch};
+use clio_thumbnailer::looks::Looks;
+use clio_thumbnailer::{Client, Event as Worker, Reply, Request, Tell};
 use futures::channel::mpsc::UnboundedSender;
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -44,6 +45,9 @@ enum Msg {
     Look,
     /// Makes all pictures again.
     Pictures,
+    Looks(Looks),
+    /// Whether models have their materials on.
+    Dress(bool),
     Quit,
 }
 
@@ -52,14 +56,14 @@ pub struct Engine {
 }
 
 impl Engine {
-    pub fn start(project: Project, out: UnboundedSender<Event>) -> Self {
+    pub fn start(project: Project, dress: bool, out: UnboundedSender<Event>) -> Self {
         let (tx, rx) = channel();
         let t = tx.clone();
         std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
                 let err = out.clone();
-                let run = State::new(project, out, t).and_then(|mut s| s.run(rx));
+                let run = State::new(project, dress, out, t).and_then(|mut s| s.run(rx));
                 if let Err(e) = run {
                     let _ = err.unbounded_send(Event::Error(Some(format!("カタログを開けません: {e:#}"))));
                 }
@@ -94,6 +98,15 @@ impl Engine {
 
     pub fn remake_pictures(&self) {
         let _ = self.tx.send(Msg::Pictures);
+    }
+
+    /// What Unreal Engine has on materials. Pictures that would not be the same any more are made again.
+    pub fn looks(&self, l: Looks) {
+        let _ = self.tx.send(Msg::Looks(l));
+    }
+
+    pub fn dress(&self, on: bool) {
+        let _ = self.tx.send(Msg::Dress(on));
     }
 }
 
@@ -130,16 +143,30 @@ struct State {
     suspects: Vec<String>,
     idle_since: Option<Instant>,
     reported: usize,
+    dress: bool,
+    /// `None` until it is known whether there are any.
+    looks: Option<Looks>,
+    /// Whether the worker knows the pictures of the project, and the looks.
+    told: [bool; 2],
+}
+
+/// The name of a file without its ending.
+fn stem(rel: &str) -> String {
+    Path::new(rel).file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+fn model(e: &Entry) -> bool {
+    e.kind == Kind::Mesh && e.thumb == ThumbState::Ready
 }
 
 impl State {
-    fn new(project: Project, out: UnboundedSender<Event>, tx: Sender<Msg>) -> Result<Self> {
+    fn new(project: Project, dress: bool, out: UnboundedSender<Event>, tx: Sender<Msg>) -> Result<Self> {
         let cat = Catalog::open(&project)?;
         Ok(Self {
             project, cat, out, tx, _watch: None, changed: vec![], burst: None, resync_at: None, offline: false, root_check: Instant::now(),
             pending: BTreeSet::new(), visible: vec![], outside: HashMap::new(), worker: None, worker_gen: 0, next_id: 0,
             in_flight: HashMap::new(), retry: vec![], tries: HashMap::new(), suspects: vec![],
-            idle_since: None, reported: 0,
+            idle_since: None, reported: 0, dress, looks: None, told: [false; 2],
         })
     }
 
@@ -150,6 +177,7 @@ impl State {
     fn run(&mut self, rx: Receiver<Msg>) -> Result<()> {
         self.send(Event::Loaded(self.cat.entries().values().cloned().collect()));
         self.pending = self.waiting();
+        self.mend(|_| false);
         self.sync_all();
         if !self.offline {
             self.clean_cache();
@@ -233,7 +261,7 @@ impl State {
                 self.send(Event::Indexed(false));
                 self.resync_at = Some(Instant::now());
             }
-            Msg::Pictures => match self.cat.forget_thumbs() {
+            Msg::Pictures => match self.cat.forget_thumbs(|_| true) {
                 Ok(v) => {
                     for e in v {
                         // Ours alone, and made again right away.
@@ -244,6 +272,16 @@ impl State {
                 }
                 Err(e) => self.send(Event::Error(Some(format!("カタログに書き込めません: {e:#}")))),
             },
+            Msg::Looks(l) => {
+                if self.looks.as_ref() != Some(&l) {
+                    (self.looks, self.told[1]) = (Some(l), false);
+                    self.mend(|_| false);
+                }
+            }
+            Msg::Dress(on) => {
+                self.dress = on;
+                self.mend(|_| false);
+            }
             Msg::Worker(g, Worker::Reply(r)) if g == self.worker_gen => self.reply(r),
             Msg::Worker(g, Worker::Exited) if g == self.worker_gen => self.worker_died(),
             Msg::Worker(..) => {}
@@ -306,8 +344,14 @@ impl State {
                         self.pending.insert(e.rel.clone());
                     }
                 }
+                let names: HashSet<String> = d.removed.iter().map(String::as_str).chain(d.upserted.iter().map(|e| e.rel.as_str())).filter(|r| Kind::of(r) == Kind::Image)
+                    .map(|r| r.rsplit('/').next().unwrap_or(r).to_lowercase()).collect();
                 if !d.is_empty() {
                     self.send(Event::Changed(d));
+                }
+                if !names.is_empty() {
+                    self.told[0] = false;
+                    self.mend(|w| w.pictures.iter().any(|p| names.contains(p)));
                 }
                 self.send(Event::Indexed(true));
             }
@@ -318,6 +362,43 @@ impl State {
                 self._watch = None;
                 self.resync_at = Some(Instant::now() + RECONNECT);
                 self.send(Event::Error(Some(format!("プロジェクトのフォルダを読めません: {e:#}"))));
+            }
+        }
+    }
+
+    /// Whether a picture of a model shows something else than it should.
+    fn odd(&self, e: &Entry) -> bool {
+        if !model(e) {
+            return false;
+        }
+        match (&e.meta.dress, self.dress, &self.looks) {
+            (d, false, _) => d.is_some(),
+            (None, true, _) => true,
+            (Some(d), true, Some(l)) => l.sign(&stem(&e.rel), &d.materials) != d.sign,
+            (Some(_), true, None) => false,
+        }
+    }
+
+    /// Has the pictures of models made again that are not right any more, or that `also` is true for.
+    fn mend(&mut self, also: impl Fn(&Dress) -> bool) {
+        let odd: HashSet<String> = self.cat.entries().values().chain(self.outside.values()).filter(|e| self.odd(e) || model(e) && self.dress && e.meta.dress.as_ref().is_some_and(|d| also(d))).map(|e| e.rel.clone()).collect();
+        if odd.is_empty() {
+            return;
+        }
+        crate::log(|| format!("{} models look different", odd.len()));
+        match self.cat.forget_thumbs(|e| odd.contains(&e.rel)) {
+            Ok(v) => for e in v {
+                self.pending.insert(e.rel.clone());
+                self.send(Event::Thumb(e));
+            },
+            Err(e) => self.send(Event::Error(Some(format!("カタログに書き込めません: {e:#}")))),
+        }
+        for rel in odd.into_iter().filter(|r| outside(r)) {
+            if let Some(e) = self.outside.get_mut(&rel) {
+                e.thumb = ThumbState::Pending;
+                let e = e.clone();
+                self.pending.insert(rel);
+                self.send(Event::Thumb(e));
             }
         }
     }
@@ -352,9 +433,11 @@ impl State {
         let note = std::fs::read(self.project.outside_thumb(e.key).with_extension("json")).ok();
         if let Some(meta) = note.and_then(|b| serde_json::from_slice::<Meta>(&b).ok()) {
             let thumb = if meta.error.is_some() { ThumbState::Failed } else { ThumbState::Ready };
-            let e = Entry { thumb, meta, ..e };
-            self.outside.insert(e.rel.clone(), e.clone());
-            return self.send(Event::Thumb(e));
+            let was = Entry { thumb, meta, ..e.clone() };
+            if !self.odd(&was) {
+                self.outside.insert(was.rel.clone(), was.clone());
+                return self.send(Event::Thumb(was));
+            }
         }
         self.pending.insert(e.rel.clone());
         self.outside.insert(e.rel.clone(), e);
@@ -380,9 +463,10 @@ impl State {
             if self.in_flight.values().any(|(_, k)| *k == key) {
                 continue;
             }
+            let dress = self.dress && e.kind == Kind::Mesh;
             self.next_id += 1;
-            let req = Request { id: self.next_id, path: self.project.abs(&rel), out };
-            let sent = self.worker().and_then(|w| w.send(&req));
+            let req = Request { id: self.next_id, path: self.project.abs(&rel), out, dress };
+            let sent = self.tell(dress).and_then(|w| w.send(&Tell::Make(req)));
             if let Err(e) = sent {
                 self.send(Event::Error(Some(format!("サムネイル生成プロセスを起動できません: {e:#}"))));
                 self.stop_worker();
@@ -412,9 +496,26 @@ impl State {
             let (tx, g) = (self.tx.clone(), self.worker_gen);
             let c = Client::spawn(&exe, move |e| drop(tx.send(Msg::Worker(g, e))))?;
             crate::log(|| format!("worker started pid={}", c.id()));
-            self.worker = Some(c);
+            (self.worker, self.told) = (Some(c), [false; 2]);
         }
         Ok(self.worker.as_mut().unwrap())
+    }
+
+    /// The worker, knowing what it needs for models with their materials.
+    fn tell(&mut self, dress: bool) -> Result<&mut Client> {
+        self.worker()?;
+        if dress && !self.told[0] {
+            let all = self.cat.entries().values().filter(|e| e.kind == Kind::Image).map(|e| e.rel.clone()).collect();
+            let t = Tell::Images(self.project.root.clone(), all);
+            self.worker()?.send(&t)?;
+            self.told[0] = true;
+        }
+        if dress && !self.told[1] {
+            let t = Tell::Looks(self.looks.clone().unwrap_or_default());
+            self.worker()?.send(&t)?;
+            self.told[1] = true;
+        }
+        self.worker()
     }
 
     fn stop_worker(&mut self) {
@@ -450,8 +551,13 @@ impl State {
         let meta = Meta {
             width: r.width, height: r.height, channels: r.channels, bits: r.bits, float: r.float,
             triangles: r.triangles, vertices: r.vertices, parts: r.parts, error: r.error,
+            dress: r.dress.map(|d| Box::new(Dress { materials: d.materials, sign: d.sign, pictures: d.pictures })),
         };
         self.finish(&rel, key, state, meta);
+        // What it was drawn with may have changed meanwhile.
+        if self.entry(&rel).is_some_and(|e| self.odd(e)) {
+            self.mend(|_| false);
+        }
     }
 
     fn finish(&mut self, rel: &str, key: u64, state: ThumbState, meta: Meta) {

@@ -5,7 +5,7 @@ mod kept;
 mod marks;
 mod project;
 
-pub use catalog::{Catalog, Delta, Entry, Kind, Meta, ONLINE, ThumbState, entry_at, look, watch};
+pub use catalog::{Catalog, Delta, Dress, Entry, Kind, Meta, ONLINE, ThumbState, entry_at, look, watch};
 pub use home::{Cache, caches, copy_home, drop_cache_of, first_place, places, target, use_home};
 pub use kept::{BAR, Excluded, GAP, ROOT, Seen, View, is_bar, is_program, Collection, Collections, Cond, External, Folders, Kept, Look, MyFilter, MyFilters, Place, Rule, ShelfItem, ShelfTab, Shelves, Store, shift};
 pub use marks::{Done, Favorite, Marks, Retag, Trail};

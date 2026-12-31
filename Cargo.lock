@@ -785,6 +785,7 @@ dependencies = [
  "tempfile",
  "tobj",
  "ufbx",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -799,6 +800,7 @@ dependencies = [
  "pollster 0.4.0",
  "serde",
  "serde_json",
+ "tempfile",
  "wgpu",
 ]
 
@@ -2953,6 +2955,7 @@ dependencies = [
  "anyhow",
  "clio-catalog",
  "clio-files",
+ "clio-media",
  "clio-thumbnailer",
  "clio-viewer",
  "futures",

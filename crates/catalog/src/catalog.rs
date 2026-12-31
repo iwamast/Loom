@@ -62,6 +62,19 @@ pub struct Meta {
     pub vertices: Option<u64>,
     pub parts: Option<u32>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dress: Option<Box<Dress>>,
+}
+
+/// What a model has on in its picture.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dress {
+    pub materials: Vec<String>,
+    /// Another number would mean another picture.
+    pub sign: u64,
+    /// Names of the pictures that the file asks for, in small letters.
+    pub pictures: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -372,8 +385,9 @@ impl Catalog {
     }
 
     /// All pictures are to be made again.
-    pub fn forget_thumbs(&mut self) -> Result<Vec<Entry>> {
-        let all: Vec<_> = self.entries.values().filter(|e| !matches!(e.thumb, ThumbState::None | ThumbState::Pending)).map(|e| Entry { thumb: ThumbState::Pending, ..e.clone() }).collect();
+    /// Those that `f` is true for are to be made again.
+    pub fn forget_thumbs(&mut self, f: impl Fn(&Entry) -> bool) -> Result<Vec<Entry>> {
+        let all: Vec<_> = self.entries.values().filter(|e| f(e) && !matches!(e.thumb, ThumbState::None | ThumbState::Pending)).map(|e| Entry { thumb: ThumbState::Pending, ..e.clone() }).collect();
         self.write_all(&all)?;
         Ok(all)
     }
@@ -738,7 +752,7 @@ mod tests {
         assert!(d.removed.is_empty() && d.upserted.len() == 6);
         assert_eq!((t.c.entries()["Tex/a.png"].thumb, t.c.entries()["Tex/a.png"].added), (ThumbState::Ready, old["Tex/a.png"].added));
         check(&mut t);
-        let v = t.c.forget_thumbs().unwrap();
+        let v = t.c.forget_thumbs(|_| true).unwrap();
         assert!(v.len() == 1 && v[0].thumb == ThumbState::Pending);
         check(&mut t);
     }

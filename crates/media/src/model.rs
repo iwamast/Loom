@@ -241,7 +241,7 @@ fn note(all: &mut Vec<Named>, t: Named) -> Option<u32> {
     }) as u32)
 }
 
-fn fbx_material(m: &ufbx::Material, all: &mut Vec<Named>) -> Material {
+pub(crate) fn fbx_material(m: &ufbx::Material, all: &mut Vec<Named>) -> Material {
     let mut picture = |maps: [&ufbx::MaterialMap; 2]| {
         let t = maps.into_iter().filter(|m| m.texture_enabled).find_map(|m| m.texture.as_ref())?;
         // Layers and nodes: the first file below them.
@@ -483,15 +483,15 @@ fn load_obj(path: &Path, colors: bool) -> Result<Model> {
 
 /// What the reader for the shape leaves out.
 #[derive(Default)]
-struct ObjLines {
+pub(crate) struct ObjLines {
     names: Vec<String>,
     /// First face and its material.
-    runs: Vec<(usize, u32)>,
-    faces: usize,
+    pub runs: Vec<(usize, u32)>,
+    pub faces: usize,
     libs: Vec<String>,
 }
 
-fn obj_lines(path: &Path) -> std::io::Result<ObjLines> {
+pub(crate) fn obj_lines(path: &Path) -> std::io::Result<ObjLines> {
     use std::io::BufRead;
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let (mut line, mut out, mut known) = (vec![], ObjLines::default(), std::collections::HashMap::<Vec<u8>, u32>::new());
@@ -557,7 +557,7 @@ fn sort_by_material(m: &mut Model, mesh: usize, places: &[(usize, usize)], runs:
 }
 
 /// Looks for the materials in the files that the model names.
-fn obj_looks(path: &Path, l: ObjLines) -> (Vec<Material>, Vec<Named>) {
+pub(crate) fn obj_looks(path: &Path, l: ObjLines) -> (Vec<Material>, Vec<Named>) {
     let (mut known, mut all) = (std::collections::HashMap::new(), vec![]);
     for lib in &l.libs {
         if let Ok(b) = std::fs::read(path.with_file_name("").join(lib.replace('\\', "/"))) {

@@ -449,7 +449,7 @@ impl Main {
         }
         window.set_window_title(&format!("{} - Loom", project.name));
         let (tx, mut rx) = unbounded();
-        let engine = Engine::start(project.clone(), tx);
+        let engine = Engine::start(project.clone(), !self.set.gray_models, tx);
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(e) = rx.next().await {
                 let mut batch = vec![e];
@@ -461,7 +461,7 @@ impl Main {
                     m.engine_events(batch, window);
                     if found {
                         m.count_soon(cx);
-                        if m.ue.front && m.ue.uproject.is_none() {
+                        if m.ue.uproject.is_none() {
                             m.look_for_materials(cx);
                         }
                     }
@@ -508,10 +508,12 @@ impl Main {
                 }
                 Event::Thumb(e) if outside(&e.rel) => {
                     self.meta_changed = true;
+                    self.images.outdate(e.key);
                     self.outside.update(e);
                 }
                 Event::Thumb(e) => {
                     self.meta_changed = true;
+                    self.images.outdate(e.key);
                     self.entries.insert(e.rel.clone(), e);
                 }
                 Event::Indexed(on) => {

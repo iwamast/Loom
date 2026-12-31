@@ -33,6 +33,8 @@ struct Slot {
     image: Arc<RenderImage>,
     bytes: usize,
     used: u64,
+    /// Shown only until the new one is read.
+    old: bool,
 }
 
 pub struct Images {
@@ -41,6 +43,8 @@ pub struct Images {
     loading: HashSet<Id>,
     queue: Arc<Queue>,
     tick: u64,
+    /// Replaced, but still with the graphics card.
+    gone: Vec<Arc<RenderImage>>,
 }
 
 fn load(w: &Want) -> Option<(Arc<RenderImage>, usize)> {
@@ -75,7 +79,7 @@ impl Images {
                 }
             });
         }
-        Self { slots: HashMap::new(), bytes: 0, loading: HashSet::new(), queue, tick: 0 }
+        Self { slots: HashMap::new(), bytes: 0, loading: HashSet::new(), queue, tick: 0, gone: vec![] }
     }
 
     pub fn get(&mut self, id: Id) -> Option<Arc<RenderImage>> {
@@ -89,17 +93,27 @@ impl Images {
     }
 
     pub fn has(&self, id: Id) -> bool {
-        self.slots.contains_key(&id)
+        self.slots.get(&id).is_some_and(|s| !s.old)
+    }
+
+    /// The picture of this file was made anew.
+    pub fn outdate(&mut self, key: u64) {
+        for big in [false, true] {
+            if let Some(s) = self.slots.get_mut(&(key, big)) {
+                s.old = true;
+            }
+        }
     }
 
     pub fn insert(&mut self, l: &Loaded) {
         self.loading.remove(&l.id);
         if let Some(image) = &l.image {
             let bytes = image.as_bytes(0).map_or(0, <[u8]>::len);
-            let slot = Slot { image: image.clone(), bytes, used: self.tick };
+            let slot = Slot { image: image.clone(), bytes, used: self.tick, old: false };
             self.bytes += bytes;
             if let Some(old) = self.slots.insert(l.id, slot) {
                 self.bytes -= old.bytes;
+                self.gone.push(old.image);
             }
         }
     }
@@ -111,12 +125,15 @@ impl Images {
             self.loading.remove(&w.id);
         }
         for w in want.into_iter().rev() {
-            if !self.slots.contains_key(&w.id) && self.loading.insert(w.id) {
+            if !self.has(w.id) && self.loading.insert(w.id) {
                 q.push(w);
             }
         }
         drop(q);
         self.queue.cv.notify_all();
+        for i in self.gone.drain(..) {
+            let _ = window.drop_image(i);
+        }
         if self.bytes > LIMIT {
             let mut old: Vec<_> = self.slots.iter().filter(|(_, s)| s.used < self.tick).map(|(i, s)| (s.used, *i)).collect();
             old.sort_unstable();

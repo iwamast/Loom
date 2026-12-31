@@ -186,6 +186,9 @@ impl Main {
     pub(super) fn look_for_materials(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.find_uproject() else {
             self.ue.read = self.loaded;
+            if self.loaded {
+                self.give_looks();
+            }
             return;
         };
         if self.ue.uproject.as_ref() != Some(&p) {
@@ -215,10 +218,21 @@ impl Main {
                     // What was there before is still of use.
                     Some(Err(e)) => m.ue.error = Some(format!("{e:#}")),
                 }
+                // While it cannot be read, the pictures stay as they are.
+                if m.ue.error.is_none() {
+                    m.give_looks();
+                }
                 m.sift_materials(cx);
             });
         })
         .detach();
+    }
+
+    /// Models show on their pictures what is chosen here.
+    fn give_looks(&self) {
+        if let Some(o) = &self.open {
+            o.engine.looks(self.ue.list.as_ref().map(Listing::looks).unwrap_or_default());
+        }
     }
 
     pub(super) fn sift_materials(&mut self, cx: &mut Context<Self>) {
@@ -261,6 +275,7 @@ impl Main {
         match ue::save_choice(up, path, n.map(|i| m.choices[i].key())) {
             Ok(()) => {
                 (m.picked, m.stale) = (n, false);
+                self.give_looks();
                 self.pass_on(cx);
             }
             Err(e) => self.error = Some(format!("保存できません: {e:#}")),

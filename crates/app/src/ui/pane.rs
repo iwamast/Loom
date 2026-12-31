@@ -128,7 +128,8 @@ impl Main {
     }
 
     pub(super) fn picture(&mut self, e: &Entry, size: f32, scale: f32) -> AnyElement {
-        if e.thumb == ThumbState::Ready {
+        // What is being made anew is still better than nothing.
+        if matches!(e.thumb, ThumbState::Ready | ThumbState::Pending) {
             if let Some(i) = self.images.get((e.key, size * scale > SMALL)) {
                 return img(i).size_full().object_fit(ObjectFit::Contain).into_any_element();
             }

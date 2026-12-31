@@ -16,3 +16,26 @@ struct V { @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @locat
     let sky = 0.5 + 0.5 * n.y;
     return vec4(vec3(0.62, 0.60, 0.57) * (0.12 + 0.18 * sky + 0.75 * key), 1.0);
 }
+
+// Has a picture; is cut by nothing (0), the alpha channel (1) or the brightness (2) of the other one.
+struct Mat { color: vec4<f32>, has: vec4<f32> };
+@group(1) @binding(0) var<uniform> mat: Mat;
+@group(1) @binding(1) var smooth_s: sampler;
+@group(1) @binding(2) var base_t: texture_2d<f32>;
+@group(1) @binding(3) var cut_t: texture_2d<f32>;
+struct W { @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @location(1) p: vec3<f32>, @location(2) uv: vec2<f32> };
+@vertex fn worn_vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) uv: vec2<f32>) -> W {
+    return W(cam.mvp * vec4(pos, 1.0), nrm, pos, vec2(uv.x, 1.0 - uv.y));
+}
+@fragment fn worn_fs(i: W) -> @location(0) vec4<f32> {
+    let base = textureSample(base_t, smooth_s, i.uv).rgb;
+    let cut = textureSample(cut_t, smooth_s, i.uv);
+    let a = select(dot(cut.rgb, vec3(0.2126, 0.7152, 0.0722)), cut.a, mat.has.y < 1.5);
+    if (mat.has.y > 0.5 && a < 0.4) { discard; }
+    let v = normalize(cam.eye.xyz - i.p);
+    var n = normalize(i.n);
+    if (dot(n, v) < 0.0) { n = -n; }
+    let key = max(dot(n, normalize(v + vec3(0.4, 0.7, 0.0))), 0.0);
+    let sky = 0.5 + 0.5 * n.y;
+    return vec4(select(mat.color.rgb, base, mat.has.x > 0.5) * (0.12 + 0.18 * sky + 0.75 * key), 1.0);
+}

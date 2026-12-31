@@ -1,9 +1,11 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 //! Thumbnail worker. Reads `Request` lines, writes `Reply` lines, exits when stdin closes.
+mod dress;
 mod render;
 
 use clio_media::{is_busy, is_mesh, mesh, tex};
-use clio_thumbnailer::{Reply, Request, THUMB_SIZE};
+use clio_thumbnailer::{Reply, Request, THUMB_SIZE, Tell};
+use dress::{Known, Wardrobe};
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -52,10 +54,17 @@ fn save(out: &Path, rgb: &[u8], w: u32, h: u32) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn process(r: &Request, gpu: &Mutex<Option<Arc<render::Gpu>>>) -> anyhow::Result<Reply> {
+fn process(r: &Request, known: &Known, coats: &Wardrobe, gpu: &Mutex<Option<Arc<render::Gpu>>>) -> anyhow::Result<Reply> {
     let mut reply = Reply { id: r.id, ..Default::default() };
     if is_mesh(&r.path) {
-        let m = mesh::load(&r.path, false)?;
+        let m = if r.dress { mesh::dressed(&r.path)? } else { mesh::load(&r.path, false)? };
+        let worn = if r.dress {
+            let (worn, dress) = known.dress(&r.path, &m, coats);
+            reply.dress = Some(dress);
+            worn
+        } else {
+            vec![]
+        };
         let gpu = {
             // Created on first use: most batches are textures only.
             let mut g = gpu.lock().unwrap();
@@ -64,7 +73,7 @@ fn process(r: &Request, gpu: &Mutex<Option<Arc<render::Gpu>>>) -> anyhow::Result
                 None => g.insert(Arc::new(render::Gpu::new()?)).clone(),
             }
         };
-        let rgb = gpu.render(&m, THUMB_SIZE)?;
+        let rgb = gpu.render(&m, &worn, THUMB_SIZE)?;
         save(&r.out, &rgb, THUMB_SIZE, THUMB_SIZE)?;
         reply.triangles = Some(m.verts.len() as u64 / 3);
         reply.vertices = Some(m.vertices);
@@ -80,19 +89,20 @@ fn process(r: &Request, gpu: &Mutex<Option<Arc<render::Gpu>>>) -> anyhow::Result
 
 fn main() {
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 3).clamp(1, 6);
-    let (tx, rx) = mpsc::channel::<Request>();
+    let (tx, rx) = mpsc::channel::<(Request, Arc<Known>)>();
     let rx = Arc::new(Mutex::new(rx));
     let gpu = Arc::new(Mutex::new(None));
     let budget = Arc::new(Budget::default());
+    let coats = Arc::new(Wardrobe::default());
     let workers: Vec<_> = (0..threads)
         .map(|_| {
-            let (rx, gpu, budget) = (rx.clone(), gpu.clone(), budget.clone());
+            let (rx, gpu, budget, coats) = (rx.clone(), gpu.clone(), budget.clone(), coats.clone());
             std::thread::spawn(move || {
                 loop {
-                    let Ok(r) = rx.lock().unwrap().recv() else { return };
+                    let Ok((r, known)) = rx.lock().unwrap().recv() else { return };
                     let _lease = budget.take(estimate(&r.path));
                     // A panic in a decoder fails that file only.
-                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(&r, &gpu)));
+                    let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| process(&r, &known, &coats, &gpu)));
                     let reply = match res {
                         Ok(Ok(rep)) => rep,
                         Ok(Err(e)) => {
@@ -110,10 +120,14 @@ fn main() {
             })
         })
         .collect();
+    let mut known = Arc::new(Known::default());
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
-        if let Ok(r) = serde_json::from_str(&line) {
-            let _ = tx.send(r);
+        match serde_json::from_str(&line) {
+            Ok(Tell::Make(r)) => drop(tx.send((r, known.clone()))),
+            Ok(Tell::Images(root, rels)) => known = Arc::new(known.with_images(root, rels)),
+            Ok(Tell::Looks(l)) => known = Arc::new(known.with_looks(l)),
+            Err(_) => {}
         }
     }
     drop(tx);

@@ -155,6 +155,8 @@ pub struct Settings {
     pub list: ListLook,
     /// Hidden files and folders are shown.
     pub hidden: bool,
+    /// Models are drawn without their materials.
+    pub gray_models: bool,
     /// Extensions of the filters that the user changed.
     pub kinds: crate::filter::Exts,
     /// Colours that the user made, the last one first.

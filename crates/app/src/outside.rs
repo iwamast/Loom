@@ -73,16 +73,7 @@ pub struct Outside {
     tx: UnboundedSender<News>,
 }
 
-/// Google Drive shows a drive of its own, whose files do not tell whether they are here or only online.
-pub fn mute(p: &Path) -> bool {
-    use windows::Win32::Storage::FileSystem::GetVolumeInformationW;
-    use windows::core::HSTRING;
-    let Some(root) = p.ancestors().last() else { return false };
-    let mut name = [0u16; 261];
-    let ok = unsafe { GetVolumeInformationW(&HSTRING::from(root.as_os_str()), Some(&mut name), None, None, None, None) }.is_ok();
-    let name = String::from_utf16_lossy(&name).to_lowercase();
-    ok && name.contains("google") && (name.contains("drive") || name.contains("ドライブ"))
-}
+pub use clio_media::places::mute;
 
 /// `D:`, or `//server/share`.
 fn drive(rel: &str) -> &str {
