@@ -145,6 +145,7 @@ pub(super) enum Back {
     /// And where it was open: part of the shelf and place there.
     ShelfTab { at: usize, tab: ShelfTab, open: Vec<(usize, usize)> },
     Filter { at: usize, filter: MyFilter },
+    Space { at: usize, space: clio_catalog::Space },
 }
 
 struct Undo {
@@ -427,6 +428,18 @@ impl Main {
                     tab.id = x.tabs.iter().map(|t| t.id).max()? + 1;
                 }
                 x.tabs.insert((*at).min(x.tabs.len()), tab.clone());
+                Some(())
+            }),
+            Back::Space { space, .. } if redo => self.spaces.edit(|x| {
+                let i = x.list.iter().position(|t| t.id == space.id)?;
+                x.list.remove(i);
+                Some(())
+            }),
+            Back::Space { at, space } => self.spaces.edit(|x| {
+                if x.get(space.id).is_some() {
+                    space.id = x.list.iter().map(|t| t.id).max()? + 1;
+                }
+                x.list.insert((*at).min(x.list.len()), space.clone());
                 Some(())
             }),
             Back::Filter { filter, .. } if redo => self.mine.edit(|m| {

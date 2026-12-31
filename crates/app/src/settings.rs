@@ -151,6 +151,8 @@ pub struct Settings {
     pub remember: Remember,
     /// Folders of the tree can be put in an order by hand.
     pub tree_order: bool,
+    /// The tree is not unfolded down to the folder that is open.
+    pub tree_still: bool,
     pub keys: Keys,
     pub list: ListLook,
     /// Hidden files and folders are shown.

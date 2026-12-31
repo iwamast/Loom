@@ -233,6 +233,9 @@ pub struct TabPref {
     pub vertical: bool,
     /// Share of the first pane.
     pub ratio: f32,
+    /// Stays left of the others, and open.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// Per-user, per-project view state (`pref/view.json`).

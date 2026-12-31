@@ -33,7 +33,19 @@ pub(super) enum Middle {
     Tab(usize),
 }
 
-fn tab_key(id: usize) -> String {
+/// What lies behind the tab in front.
+pub(super) const FRONT: &str = "tab-front";
+
+/// A closed tab, which shrinks at its old place.
+pub(super) struct Gone {
+    id: usize,
+    since: std::time::Instant,
+    at: Bounds<Pixels>,
+    label: String,
+    front: bool,
+}
+
+pub(super) fn tab_key(id: usize) -> String {
     format!("tab {id}")
 }
 
@@ -116,6 +128,7 @@ impl Main {
         self.tabs.cur_mut().go(folder.clone());
         self.recall();
         self.tabs.at = at;
+        self.slides.turn();
         self.note = Some(format!("新しいタブで開きました: {}", self.place_name(&folder)));
         cx.notify();
     }
@@ -149,8 +162,11 @@ impl Main {
         cx.notify();
     }
 
-    /// Unfolds the tree down to the current folder.
-    fn reveal(&mut self) {
+    /// Unfolds the tree down to the current folder, unless the user wants it to stay as it is.
+    pub(super) fn reveal(&mut self) {
+        if self.set.tree_still {
+            return;
+        }
         let mut up = self.tabs.cur().p.folder.as_str();
         while let Some((d, _)) = up.rsplit_once('/') {
             if outside(d) && self.external.root_of(d).is_none() {
@@ -192,11 +208,12 @@ impl Main {
         self.sync_search(cx);
         self.reveal();
         self.relist();
-        self.tab_scroll.scroll_to_item(self.tabs.at);
+        self.slides.turn();
+        self.tab_scroll.scroll_to_item(self.tabs.at + 1);
         cx.notify();
     }
 
-    fn change_tabs(&mut self, f: impl FnOnce(&mut Self), cx: &mut Context<Self>) {
+    pub(super) fn change_tabs(&mut self, f: impl FnOnce(&mut Self), cx: &mut Context<Self>) {
         let t = std::time::Instant::now();
         self.close_quick(cx);
         self.leave_setup();
@@ -223,8 +240,14 @@ impl Main {
         self.close_one(self.tabs.tab().id, cx);
     }
 
-    fn close_one(&mut self, id: usize, cx: &mut Context<Self>) {
+    pub(super) fn close_one(&mut self, id: usize, cx: &mut Context<Self>) {
+        if self.tabs.list.iter().any(|t| t.id == id && t.pinned) {
+            self.note = Some("固定したタブは閉じません（右クリックの「固定を外す」で外せます）".into());
+            return cx.notify();
+        }
         let (front, ue) = (self.setup_front(), self.ue_front());
+        let at = self.slides.place(&tab_key(id)).filter(|_| self.slides.on());
+        self.tab_gone = at.map(|at| Gone { id, since: std::time::Instant::now(), at, label: self.tab_face(id).0, front: self.tabs.tab().id == id && !self.files_hidden() });
         self.change_tabs(|m| {
             let last = m.tabs.list.len() == 1;
             m.tabs.close(id);
@@ -236,6 +259,12 @@ impl Main {
             x.front = front;
         }
         self.ue.front = ue;
+    }
+
+    pub(super) fn turn_pin(&mut self, id: usize, cx: &mut Context<Self>) {
+        self.tabs.turn_pin(id);
+        self.slides.turn();
+        cx.notify();
     }
 
     pub(super) fn new_tab(&mut self, cx: &mut Context<Self>) {
@@ -250,7 +279,7 @@ impl Main {
         self.change_tabs(|m| m.tabs.tab_mut().close_pane(), cx);
     }
 
-    fn tab_face(&self, id: usize) -> (String, Option<String>) {
+    pub(super) fn tab_face(&self, id: usize) -> (String, Option<String>) {
         self.tabs.list.iter().find(|t| t.id == id).map_or(Default::default(), |t| {
             let names: Vec<_> = t.panes.iter().map(|v| self.place_name(&v.p.folder)).collect();
             (names.join("　|　"), Some(t.panes[0].p.folder.clone()))
@@ -288,6 +317,11 @@ impl Main {
         Bounds::from_corners(point(p.left(), b.top() - s(4.0)), point(p.right(), b.bottom()))
     }
 
+    /// The first thing in the row is what lies behind the tabs.
+    pub(super) fn tab_bounds(&self, i: usize) -> Option<Bounds<Pixels>> {
+        self.tab_scroll.bounds_for_item(i + 1)
+    }
+
     /// Moves the held tab along with the mouse. Over the panes it can be let go to become one of them.
     pub(super) fn drag_tab(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let front = self.files_hidden();
@@ -316,14 +350,13 @@ impl Main {
         if self.tab_moved || !in_strip {
             return;
         }
-        let bounds: Option<Vec<_>> = (0..self.tabs.list.len()).map(|i| self.tab_scroll.bounds_for_item(i)).map(|b| b.map(|b| (f32::from(b.left()), f32::from(b.size.width)))).collect();
+        let bounds: Option<Vec<_>> = (0..self.tabs.list.len()).map(|i| self.tab_bounds(i)).map(|b| b.map(|b| (f32::from(b.left()), f32::from(b.size.width)))).collect();
         let (Some(bounds), Some(i)) = (bounds, self.tabs.list.iter().position(|t| t.id == id)) else { return };
         let to = work::drop_place(&bounds, i, f32::from(at.x - self.tab_scroll.offset().x));
-        if to != i {
-            self.tabs.order(i, to);
+        if to != i && self.tabs.order(i, to) {
             self.slides.turn();
             self.tab_moved = true;
-            self.tab_scroll.scroll_to_item(to);
+            self.tab_scroll.scroll_to_item(to + 1);
         }
     }
 
@@ -375,7 +408,7 @@ impl Main {
 
     #[cfg(test)]
     pub(super) fn tab_place(&self, i: usize) -> Point<Pixels> {
-        self.tab_scroll.bounds_for_item(i).unwrap().center()
+        self.tab_bounds(i).unwrap().center()
     }
 
     pub(super) fn tab_strip(&mut self, cx: &mut Context<Self>) -> Div {
@@ -385,7 +418,7 @@ impl Main {
         let dirs: Vec<&str> = self.tabs.list.iter().flat_map(|t| &t.panes).map(|v| if places::coll_of(&v.p.folder).is_some() { "" } else { v.p.folder.as_str() }).collect();
         let mut above = parents(&dirs, &self.place_name("")).into_iter();
         let tabs: Vec<_> = self.tabs.list.iter().enumerate().map(|(i, tab)| {
-            let (id, on) = (tab.id, i == self.tabs.at && !self.files_hidden());
+            let (id, pinned, on) = (tab.id, tab.pinned, i == self.tabs.at && !self.files_hidden());
             let parts = tab.panes.iter().enumerate().map(|(j, v)| {
                 let name = self.place_name(&v.p.folder);
                 let above = above.next().filter(|a| !a.is_empty());
@@ -422,23 +455,23 @@ impl Main {
                 .rounded_t(s(4.0))
                 .text_size(s(t.size_list))
                 .text_color(rgb(if on { t.strong } else { t.dim }))
-                .when(on, |d| d.bg(rgb(t.tab)))
                 .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.side)).text_color(rgb(t.dim_on))))
                 .relative()
                 .tooltip(tip(full.join("　|　")))
                 .children(self.zone(&tab.panes[tab.at].p.folder, cx))
+                .children(pinned.then(|| div().flex_none().pl(s(2.0)).child(icon("pin", 12.0, if on { t.dim_on } else { t.dim }))))
                 .children(row)
-                .child(
+                .children((!pinned).then(||
                     div().id("close").size(s(24.0)).flex_none().flex().items_center().justify_center().rounded(s(t.r_button)).group(LIT).hover(|x| x.bg(rgb(t.hover)))
                         .child(icon("close", 9.0, if on { t.faint_on } else { t.faint }))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(cx.listener(move |m, _, _, cx| m.close_one(id, cx))),
-                )
+                ))
                 .on_mouse_down(MouseButton::Middle, self.middle(Middle::Tab(id), cx))
-                .when(tab.panes.len() > 1, |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
+                .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
                     cx.stop_propagation();
                     m.open_context(super::context::On::Tab, vec![id.to_string()], e.position, w, cx)
-                })))
+                }))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, e: &MouseDownEvent, _, _| m.hold_tab(id, e.position)));
             self.slides.wrap(tab_key(id), Point::default(), tab)
         }).collect();
@@ -448,13 +481,35 @@ impl Main {
         let ue = (self.ue.open && self.open.is_some()).then(|| own_tab("ue-tab", "sphere", "UE マテリアル", self.ue_front(), cx.listener(|m, _, _, cx| m.close_materials(cx))).on_mouse_down(MouseButton::Left, cx.listener(|m, _, w, cx| m.open_materials(w, cx))));
         let open = self.open.is_some();
         let tabs = if open { tabs } else { vec![] };
+        // It glides to the tab that comes to the front, below the names of all.
+        let front = (open && !self.files_hidden()).then(|| div().absolute().inset_0().flex().gap(s(2.0)).children(self.tabs.list.iter().enumerate().map(|(i, tab)| {
+            let d = div().id(("tab-back", i)).map(tab_size);
+            if i != self.tabs.at {
+                return d.into_any_element();
+            }
+            let held = self.grabbed(&tab_key(tab.id));
+            self.slides.wrap(FRONT.into(), Point::default(), d.rounded_t(s(4.0)).bg(rgb(t.tab)).when(held, |d| d.opacity(0.0))).into_any_element()
+        }))).unwrap_or_else(div);
+        self.tab_gone.take_if(|g| g.since.elapsed() > slides::TIME);
+        let gone = self.tab_gone.as_ref().map(|g| {
+            let (at, from) = (g.at, self.tab_scroll.bounds().origin - point(s(6.0), s(4.0)));
+            div().absolute().left(at.left() - from.x).top(at.top() - from.y).w(at.size.width).h(at.size.height).rounded_t(s(4.0)).overflow_hidden().when(g.front, |d| d.bg(rgb(t.tab)))
+                .flex().items_center().px(s(24.0)).text_size(s(t.size_list)).text_color(rgb(t.dim)).child(text(g.label.clone()).min_w_0())
+                .with_animation(("tab-gone", g.id), Animation::new(slides::TIME), move |d, k| {
+                    let left = slides::left(slides::TIME.mul_f32(k));
+                    d.w(at.size.width * left).opacity(left)
+                })
+        });
         // Said outright: from long names the row would reckon a width that its tabs do not take, and leave a gap.
         let wide = tabs.len() as f32 * (TAB_W + 2.0) - 2.0;
-        div().flex_none().w_full().h(s(TABS_H)).pt(s(4.0)).px(s(6.0)).flex().gap(s(2.0))
-            .child(div().id("tabs").flex_basis(s(wide.max(0.0))).flex_grow_0().flex_shrink(1.0).min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.tab_scroll).children(tabs))
+        div().relative().flex_none().w_full().h(s(TABS_H)).pt(s(4.0)).px(s(6.0)).flex().gap(s(2.0))
+            .children(gone)
+            .child(div().id("tabs").flex_basis(s(wide.max(0.0))).flex_grow_0().flex_shrink(1.0).min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.tab_scroll).relative().child(front).children(tabs))
             .children(ue)
             .children(setup)
             .children(open.then_some(add))
+            .children(open.then(|| div().flex_1()))
+            .children(open.then(|| self.space_button(cx)))
     }
 }
 

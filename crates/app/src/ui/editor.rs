@@ -35,11 +35,17 @@ pub(super) struct Menus {
     /// The group that gets a name.
     naming: Option<usize>,
     pub name: Entity<input::TextInput>,
+    /// Before which entry the dragged one is now: the others make room there.
+    over: Option<(Part, usize)>,
+    /// Where the dragged one comes from.
+    held: Option<(Part, usize)>,
+    /// Where on the entry it was taken.
+    grip: Rc<Cell<Point<Pixels>>>,
 }
 
 impl Menus {
     pub fn new(name: Entity<input::TextInput>) -> Self {
-        Self { scene: Scene::File, group: None, naming: None, name }
+        Self { scene: Scene::File, group: None, naming: None, name, over: None, held: None, grip: Rc::default() }
     }
 
     /// The lists are others now: places in the old ones mean nothing.
@@ -54,7 +60,15 @@ struct Held {
     from: Option<(Part, usize)>,
     id: String,
     name: SharedString,
+    /// Of the entry on its way to another place.
+    key: String,
 }
+
+fn slide_key(scene: Scene, id: &str, nth: usize) -> String {
+    format!("menu {} {id} {nth}", scene.key())
+}
+
+const ROW: f32 = 28.0;
 
 /// What of it is seen under the mouse.
 struct Ghost(SharedString);
@@ -69,6 +83,7 @@ impl Render for Ghost {
 impl Main {
     pub(super) fn menu_changed(&mut self, f: impl FnOnce(&mut menu::Menu), cx: &mut Context<Self>) {
         f(&mut self.menu_set);
+        self.slides.turn();
         if let Err(e) = self.menu_set.save() {
             self.error = Some(format!("メニューの設定を保存できません: {e:#}"));
         }
@@ -131,6 +146,34 @@ impl Main {
         }
     }
 
+    fn can_go(&self, h: &Held, to: Part) -> bool {
+        let Some(x) = &self.setup else { return false };
+        let set = self.menu_set.set(x.menus.scene);
+        match h.from {
+            Some((Part::Items, i)) => set.items.get(i).is_some_and(|i| set.takes(to, i)),
+            _ => set.takes(to, &Item::One(h.id.clone())),
+        }
+    }
+
+    /// While an entry is dragged over the list `part`, which is at `area`..
+    fn drag_entry(&mut self, h: &Held, part: Part, keys: &[String], area: Bounds<Pixels>, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let over = (area.contains(&at) && self.can_go(h, part)).then(|| (part, keys.iter().position(|k| self.slides.place(k).is_some_and(|b| at.y < b.center().y)).unwrap_or(keys.len())));
+        let Some(x) = &mut self.setup else { return };
+        if x.menus.over != over && (over.is_some() || x.menus.over.is_some_and(|o| o.0 == part)) {
+            (x.menus.over, x.menus.held) = (over, h.from);
+            cx.notify();
+        }
+    }
+
+    fn drop_entry(&mut self, h: &Held, to: Option<(Part, usize)>, window: &Window, cx: &mut Context<Self>) {
+        if let Some(x) = &mut self.setup {
+            x.menus.over = None;
+            self.slides.throw(&h.key, window.mouse_position() - x.menus.grip.get());
+        }
+        self.move_entry(h, to, cx);
+        cx.notify();
+    }
+
     fn name_group(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(x) = &mut self.setup else { return };
         let Some(Item::Group { group, .. }) = self.menu_set.set(x.menus.scene).items.get(i) else { return };
@@ -167,17 +210,36 @@ impl Main {
         let set = self.menu_set.set(scene);
         let tabs = Scene::ALL.map(|c| super::setup::plain(("scene", c as usize), c.title()).when(c == scene, |b| b.bg(rgb(t.selected)).border_color(rgb(t.accent)).text_color(rgb(t.strong))).on_click(cx.listener(move |m, _, _, cx| m.turn_scene(c, cx))));
         let icons = scene.has_icons().then(|| {
-            let all: Vec<_> = set.icons.iter().enumerate().map(|(i, id)| self.entry_row(Part::Icons, i, &Item::One(id.clone()), 0, window, cx).flex_none().w(s(168.0))).collect();
+            let all: Vec<_> = set.icons.iter().enumerate().map(|(i, id)| {
+                let row = self.entry_row(Part::Icons, i, &Item::One(id.clone()), 1, window, cx).flex_none().w(s(168.0));
+                self.slides.wrap(slide_key(scene, id, 1), Point::default(), row)
+            }).collect();
             div().flex().flex_wrap().items_center().gap(s(4.0)).p(s(4.0)).min_h(s(40.0)).rounded(s(t.r_button)).bg(rgb(t.field)).children(all).child(self.end_of(Part::Icons, cx).h(s(30.0)).min_w(s(40.0)))
         });
         // Lines have no name: known by how many come before.
         let list = |part: Part, v: Vec<Item>, cx: &mut Context<Self>| {
             let mut seen: HashMap<String, usize> = HashMap::new();
-            v.iter().enumerate().map(|(i, e)| {
+            let dragged = if let (Some((p, to)), true) = (x.over, cx.has_active_drag()) { (p == part).then_some(to) } else { None };
+            let own = dragged.and(x.held).filter(|h| h.0 == part).map(|h| h.1);
+            let mut keys = vec![];
+            let rows = v.iter().enumerate().map(|(i, e)| {
                 let n = seen.entry(self.entry_name(e)).or_default();
                 *n += 1;
-                self.entry_row(part, i, e, *n, window, cx)
-            }).collect::<Vec<_>>()
+                let row = self.entry_row(part, i, e, *n, window, cx);
+                let key = row_key(scene, part, e, *n);
+                keys.push(key.clone());
+                let by = dragged.map_or(0.0, |to| own.map_or(if i >= to { 1.0 } else { 0.0 }, |own| slides::aside(i, own, to)));
+                self.slides.wrap(key, point(px(0.0), s(by * ROW)), row.when(own == Some(i), |d| d.opacity(0.0)))
+            }).collect::<Vec<_>>();
+            div().children(rows)
+                .on_drag_move(cx.listener(move |m, e: &DragMoveEvent<Held>, _, cx| {
+                    let h = e.drag(cx).clone();
+                    m.drag_entry(&h, part, &keys, e.bounds, e.event.position, cx)
+                }))
+                .on_drop(cx.listener(move |m, h: &Held, w, cx| {
+                    let to = m.setup.as_ref().and_then(|x| x.menus.over).filter(|o| o.0 == part);
+                    if to.is_some() { m.drop_entry(h, to, w, cx) }
+                }))
         };
         let one = |v: &[String]| v.iter().cloned().map(Item::One).collect::<Vec<_>>();
         let first = list(Part::Items, set.items.clone(), cx);
@@ -188,19 +250,21 @@ impl Main {
         let middle = list(part, inner, cx);
         let note = (part == Part::More).then(|| div().px(s(8.0)).py(s(6.0)).text_size(s(t.size_small)).quiet(t.dim).child("この下に Windows の項目が並びます。メニューを開いて「固定」を押すと、左の列に入ります。"));
         let hidden: Vec<_> = self.menu_set.hidden(scene).into_iter().map(|id| {
-            let held = Held { from: None, name: self.menu_set.label(&id).into(), id: id.clone() };
+            let own = slide_key(scene, &id, 1);
+            let held = Held { from: None, name: self.menu_set.label(&id).into(), id: id.clone(), key: own.clone() };
             let (key, click) = (id.clone(), id.clone());
-            self.line_of(&held, super::setup::hash(&id))
+            let row = self.line_of(&held, super::setup::hash(&id))
                 .child(super::setup::way(icon_button(("show", super::setup::hash(&id)), "plus", "メニューに出す", false).size(s(22.0)).border_1().border_color(rgba(0))).tab_stop(false).on_click(cx.listener(move |m, _, _, cx| m.show_entry(&click, cx))))
                 .on_key_down(cx.listener(move |m, e: &KeyDownEvent, _, cx| {
                     if ["enter", "space"].contains(&e.keystroke.key.as_str()) {
                         cx.stop_propagation();
                         m.show_entry(&key, cx);
                     }
-                }))
+                }));
+            self.slides.wrap(own, Point::default(), row)
         }).collect();
         let column = |title: String, body: Div| div().flex_1().min_w(s(190.0)).flex().flex_col().gap(s(4.0)).child(div().flex_none().text_size(s(t.size_small)).text_color(rgb(t.heading)).truncate().child(title)).child(body.flex_1().flex().flex_col().p(s(4.0)).min_h(s(160.0)).rounded(s(t.r_button)).bg(rgb(t.field)));
-        let out = div().id("menu-out").flex_1().min_h(s(26.0)).rounded(s(t.r_button)).drag_over::<Held>(|d, h, _, _| if h.from.is_some() { d.bg(rgb(th().selected)) } else { d }).on_drop(cx.listener(|m, h: &Held, _, cx| m.move_entry(h, None, cx)));
+        let out = div().id("menu-out").flex_1().min_h(s(26.0)).rounded(s(t.r_button)).drag_over::<Held>(|d, h, _, _| if h.from.is_some() { d.bg(rgb(th().selected)) } else { d }).on_drop(cx.listener(|m, h: &Held, w, cx| m.drop_entry(h, None, w, cx)));
         let add = |i: Item, cx: &mut Context<Self>, m: &mut Self| m.scene_changed(|s| s.put(Part::Items, usize::MAX, i), cx);
         div()
             .child(div().flex().flex_wrap().items_center().gap(s(6.0)).children(tabs).child(self.help("menus-help", "右クリックメニューの変え方", &[
@@ -225,8 +289,8 @@ impl Main {
                     m.menu_changed(|s| s.reset(scene), cx);
                 }))))
             .child(div().flex().flex_wrap().items_stretch().gap(s(10.0))
-                .child(column("メニュー".into(), div().children(first).child(self.end_of(Part::Items, cx))))
-                .child(column(title, div().children(middle).children(note).child(self.end_of(part, cx))))
+                .child(column("メニュー".into(), first))
+                .child(column(title, middle.children(note)))
                 .child(column("表示しない項目".into(), div().children(hidden).child(out))))
             .text_color(rgb(t.item))
     }
@@ -239,20 +303,24 @@ impl Main {
 
     /// The rest of a list, to drop something at its end.
     fn end_of(&self, part: Part, cx: &mut Context<Self>) -> Stateful<Div> {
-        div().id(("menu-end", part_key(part))).flex_1().min_h(s(26.0)).rounded(s(th().r_button)).drag_over::<Held>(|d, _, _, _| d.bg(rgb(th().selected))).on_drop(cx.listener(move |m, h: &Held, _, cx| m.move_entry(h, Some((part, usize::MAX)), cx)))
+        div().id(("menu-end", part_key(part))).flex_1().min_h(s(26.0)).rounded(s(th().r_button)).drag_over::<Held>(|d, _, _, _| d.bg(rgb(th().selected))).on_drop(cx.listener(move |m, h: &Held, w, cx| m.drop_entry(h, Some((part, usize::MAX)), w, cx)))
     }
 
     /// An entry that can be dragged, without its buttons.
     fn line_of(&self, h: &Held, key: usize) -> Stateful<Div> {
         let t = th();
+        let grip = self.setup.as_ref().map_or_else(Rc::default, |x| x.menus.grip.clone());
         let lost = self.menu_set.tool(&h.id).is_some_and(|t| !t.path().is_file());
-        let grip = div().flex_none().w(s(10.0)).flex().flex_col().gap(s(3.0)).children((0..3).map(|_| div().w_full().h(px(1.0)).bg(rgb(t.dim))));
+        let sign = div().flex_none().w(s(10.0)).flex().flex_col().gap(s(3.0)).children((0..3).map(|_| div().w_full().h(px(1.0)).bg(rgb(t.dim))));
         let name = if h.id == LINE { div().flex_1().h(px(1.0)).bg(rgb(t.dim)) } else { text(h.name.clone()).flex_1().min_w_0() };
-        super::setup::way(div().id(("entry", key)).h(s(28.0)).flex_none().pl(s(6.0)).pr(s(2.0)).flex().items_center().gap(s(6.0)).rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer().text_size(s(t.size_list)))
+        super::setup::way(div().id(("entry", key)).h(s(ROW)).flex_none().pl(s(6.0)).pr(s(2.0)).flex().items_center().gap(s(6.0)).rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer().text_size(s(t.size_list)))
             .group(LIT).hover(|x| x.bg(rgb(t.band)))
-            .child(grip).children(menu::icon_of(&h.id).map(|i| icon(i, 13.0, t.dim))).child(name)
+            .child(sign).children(menu::icon_of(&h.id).map(|i| icon(i, 13.0, t.dim))).child(name)
             .when(lost, |d| d.child(div().flex_none().text_color(rgb(t.warn)).child("⚠")).tooltip(tip("プログラムが見つかりません")))
-            .on_drag(h.clone(), |h, _, _, cx| cx.new(|_| Ghost(h.name.clone())))
+            .on_drag(h.clone(), move |h, at, _, cx| {
+                grip.set(at);
+                cx.new(|_| Ghost(h.name.clone()))
+            })
     }
 
     fn entry_row(&self, part: Part, i: usize, e: &Item, nth: usize, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -267,7 +335,7 @@ impl Main {
             Item::One(i) => i.clone(),
             Item::Group { .. } => format!("group {name} {nth}"),
         };
-        let held = Held { from: Some((part, i)), id: id.clone(), name: name.into() };
+        let held = Held { from: Some((part, i)), id: id.clone(), name: name.into(), key: row_key(x.scene, part, e, nth) };
         // Its place may change while the keyboard is at it.
         let row = self.line_of(&held, if id == LINE { part_key(part) * 1000 + nth } else { super::setup::hash(&id) });
         let more = id == "more";
@@ -295,8 +363,9 @@ impl Main {
                     cx.stop_propagation();
                     m.move_entry(&out, None, cx);
                 })))
-            .drag_over::<Held>(|d, _, _, _| d.border_0().border_t_2().border_color(rgb(th().accent)))
-            .on_drop(cx.listener(move |m, h: &Held, _, cx| m.move_entry(h, Some((part, i)), cx)))
+            // The lists look for the place themselves.
+            .when(part == Part::Icons, |d| d.drag_over::<Held>(|d, _, _, _| d.border_0().border_l_2().border_color(rgb(th().accent)))
+                .on_drop(cx.listener(move |m, h: &Held, w, cx| m.drop_entry(h, Some((part, i)), w, cx))))
             .on_key_down(cx.listener(move |m, e: &KeyDownEvent, w, cx| {
                 let k = e.keystroke.key.as_str();
                 let alt = e.keystroke.modifiers.alt;
@@ -442,6 +511,15 @@ impl Main {
                     .child(button("cancel-tool", "キャンセル").h(s(28.0)).on_click(cx.listener(|m, _, w, cx| m.close_dialog(w, cx))))
                     .child(done_button("save-tool", "保存").on_click(cx.listener(|m, _, w, cx| m.save_tool(w, cx)))),
             )
+    }
+}
+
+/// Lines have no name of their own: known by how many come before.
+fn row_key(scene: Scene, part: Part, i: &Item, nth: usize) -> String {
+    match i {
+        Item::One(i) if i == LINE => slide_key(scene, &format!("line {}", part_key(part)), nth),
+        Item::One(i) => slide_key(scene, i, 1),
+        Item::Group { group, .. } => slide_key(scene, &format!("group {group}"), nth),
     }
 }
 

@@ -132,6 +132,47 @@ fn time(t: std::io::Result<std::time::SystemTime>) -> i64 {
     t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| (d.as_nanos() / 100) as i64)
 }
 
+/// Whether nothing would be left.
+pub fn hides_all(pattern: &str) -> bool {
+    pattern.contains('*') && pattern.chars().all(|c| "*?./\\ ".contains(c))
+}
+
+/// `*` stands for anything within a name, `?` for one letter. Neither can be in a name on Windows.
+fn fits(pattern: &str, name: &str) -> bool {
+    if !pattern.contains(['*', '?']) {
+        return pattern == name;
+    }
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    // Where to go on when the last `*` has to stand for one letter more.
+    let (mut i, mut j, mut again) = (0, 0, None);
+    while j < n.len() {
+        if p.get(i) == Some(&'*') {
+            again = Some((i, j));
+            i += 1;
+        } else if p.get(i).is_some_and(|c| *c == '?' || *c == n[j]) {
+            (i, j) = (i + 1, j + 1);
+        } else if let Some((a, b)) = again {
+            again = Some((a, b + 1));
+            (i, j) = (a + 1, b + 1);
+        } else {
+            return false;
+        }
+    }
+    p[i..].iter().all(|c| *c == '*')
+}
+
+/// `**` stands for any number of folders, also none.
+fn fits_path(pattern: &str, rel: &str) -> bool {
+    fn go(p: &[&str], r: &[&str]) -> bool {
+        match (p.first(), r.first()) {
+            (Some(&"**"), _) => go(&p[1..], r) || !r.is_empty() && go(p, &r[1..]),
+            (Some(a), Some(b)) => fits(a, b) && go(&p[1..], &r[1..]),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+    if pattern.contains(['*', '?']) { go(&pattern.split('/').collect::<Vec<_>>(), &rel.split('/').collect::<Vec<_>>()) } else { pattern == rel }
+}
+
 /// What is left out: hidden files as in the Explorer, and what the user names. All in lower case.
 #[derive(Default)]
 struct Skip {
@@ -148,7 +189,7 @@ impl Skip {
         for x in p.shared.ignore.iter().chain(&p.exclude) {
             let x = x.trim().replace('\\', "/").to_lowercase();
             let path = x.trim_matches('/');
-            if path.is_empty() {
+            if path.is_empty() || hides_all(path) {
                 continue;
             }
             if x.contains('/') { s.paths.push(path.into()) } else { s.names.push(x) }
@@ -160,7 +201,7 @@ impl Skip {
         let rel = rel.to_lowercase();
         let n = rel.rsplit('/').next().unwrap();
         // Our own, half written: files being unpacked (crates/files/src/archive.rs) and the shared settings.
-        n.starts_with(".cliotheca-tmp-") || n.starts_with("cliotheca.project.json.") || self.names.iter().any(|x| x == n) || self.paths.contains(&rel)
+        n.starts_with(".cliotheca-tmp-") || n.starts_with("cliotheca.project.json.") || self.names.iter().any(|x| fits(x, n)) || self.paths.iter().any(|x| fits_path(x, &rel))
     }
 
     fn unseen(&self, attributes: u32) -> bool {
@@ -735,11 +776,24 @@ mod tests {
     }
 
     #[test]
+    fn wildcards() {
+        let all = |p: &str, v: &[&str]| v.iter().map(|n| fits(p, n)).collect::<Vec<_>>();
+        assert_eq!(all("*.tmp", &["a.tmp", ".tmp", "a.tmp.png", "tmp"]), [true, true, false, false]);
+        assert_eq!(all("*_old*", &["a_old", "a_old_b_old.x", "old"]), [true, true, false]);
+        assert_eq!(all("v??", &["v01", "v1", "v001"]), [true, false, false]);
+        assert_eq!(all("岩*a*b", &["岩ab", "岩xaxbxb", "岩ba"]), [true, true, false]);
+        let all = |p: &str, v: &[&str]| v.iter().map(|n| fits_path(p, n)).collect::<Vec<_>>();
+        assert_eq!(all("env/*/old", &["env/a/old", "env/old", "env/a/b/old"]), [true, false, false]);
+        assert_eq!(all("env/**/*.bak", &["env/a.bak", "env/a/b/c.bak", "a.bak", "env/a"]), [true, true, false, false]);
+        assert_eq!(["*", "**/*", "*.*", "/", "*.a", ".git"].map(hides_all), [true, true, true, false, false, false]);
+    }
+
+    #[test]
     fn leaving_out_and_rebuilding() {
         let mut t = setup();
         let old = t.c.entries().clone();
         t.c.set_thumb("Tex/a.png", old["Tex/a.png"].key, ThumbState::Ready, None).unwrap();
-        t.p.exclude = vec!["*".into(), "C.hda".into(), "tex/SUB/".into(), " ".into()];
+        t.p.exclude = vec!["*".into(), "?.HDA".into(), "t*/SUB/".into(), " ".into()];
         t.c.set_skip(&t.p);
         assert_eq!(t.c.sync_all().unwrap().removed.len(), 3);
         assert_eq!(names(&t.c), ["Tex", "Tex/a.png"]);

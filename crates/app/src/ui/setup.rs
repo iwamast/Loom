@@ -399,13 +399,20 @@ impl Main {
             .child(self.head_help("サイドバーに表示する欄", "sections-help", &["ドラッグするか、選んで Alt+↑↓ で並べ替えられます。サイドバーの見出しでも、同じように入れ替えられます。"], cx))
             .child(div().flex().flex_col().children(rows))
             .child(self.head_help("フォルダツリー", "tree-help", &[
-                "オンにすると、お気に入り以外のフォルダを、ドラッグか Alt+↑↓ で並べ替えられます。",
+                "「並べ替え」をオンにすると、お気に入り以外のフォルダを、ドラッグか Alt+↑↓ で並べ替えられます。",
                 "変わるのは、このツリーでの並び順だけです（自分用）。同じ親の中でだけ動かせて、実際のフォルダは移動しません。",
                 "オフにすると名前順に戻ります。並び順は残るので、またオンにすれば元どおりです。",
                 "お気に入りは、この設定に関係なくドラッグで並べ替えられます。",
+                "「自動で展開」をオフにすると、フォルダを移動してもツリーの開き方は変わりません。",
             ], cx))
             .child(tick("tree-order", "フォルダツリーのドラッグ＆ドロップでの並べ替え", self.set.tree_order).on_click(cx.listener(|m, _, _, cx| {
                 m.set.tree_order = !m.set.tree_order;
+                m.build_tree();
+                m.save_set(cx);
+            })))
+            .child(tick("tree-follow", "開いているフォルダまで自動で展開", !self.set.tree_still).on_click(cx.listener(|m, _, _, cx| {
+                m.set.tree_still = !m.set.tree_still;
+                m.reveal();
                 m.build_tree();
                 m.save_set(cx);
             })))

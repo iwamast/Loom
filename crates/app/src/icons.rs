@@ -10,6 +10,8 @@ const ICONS: &[(&str, &str, &str)] = &[
     ("split-h", "2", r#"<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M12 4v16"/>"#),
     ("apart", "2", r#"<path d="M9 5H3v14h6zM21 5h-6v14h6z"/>"#),
     ("split-v", "2", r#"<rect x="3" y="4" width="18" height="16" rx="1"/><path d="M3 12h18"/>"#),
+    ("pin", "2", r#"<path d="M8 3h8l-1 7 4 4H5l4-4zM12 14v7"/>"#),
+    ("spaces", "2", r#"<path d="M3 9h18v11H3zM6 6h12M9 3h6"/>"#),
     ("plus", "2.2", r#"<path d="M12 5v14M5 12h14"/>"#),
     ("up", "2", r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#),
     ("filter", "2", r#"<path d="M3 5h18l-7 8v6l-4-2v-4z"/>"#),

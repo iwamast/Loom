@@ -327,7 +327,7 @@ fn context_menus(cx: &mut TestAppContext) {
     let at = u.row(0, "a.txt");
     let v = u.right_click(at);
     assert_eq!(u.main.read_with(u.cx, |m, _| m.selection()), ["a.txt"]);
-    assert!(has(&v, "rename") && !has(&v, "tool:bru") && has(&v, "tag") && !has(&v, "to-copy") && !has(&v, "unpack") && !has(&v, "open-tab") && v.last().unwrap() == "edit", "{v:?}");
+    assert!(has(&v, "rename") && !has(&v, "tool:bru") && has(&v, "tag") && !has(&v, "to-copy") && !has(&v, "unpack") && !has(&v, "open-tab") && !has(&v, "edit"), "{v:?}");
     u.keys("escape");
     let at = u.row(0, "b.zip");
     assert!(has(&u.right_click(at), "unpack-here"));
@@ -562,7 +562,7 @@ fn renaming_tags(cx: &mut TestAppContext) {
     assert_eq!(u.tags("a.txt"), ["stone"]);
     // Merged from the menu.
     let at = u.side(SideRow::Tag("stone".into()));
-    assert_eq!(u.right_click(at), ["tag-filter", "tag-name", "-", "edit"]);
+    assert_eq!(u.right_click(at), ["tag-filter", "tag-name"]);
     u.pick("tag-name");
     u.cx.simulate_input("岩");
     u.keys("enter");
@@ -1018,7 +1018,7 @@ fn the_middle_button(cx: &mut TestAppContext) {
     click(&mut u, at, 0.0);
     assert_eq!(tabs(&mut u), (vec!["".into(), "C".into(), "A/B".into(), "C".into(), "A".into()], 0));
     // On a tab it closes that one.
-    let at = u.main.read_with(u.cx, |m, _| m.tab_scroll.bounds_for_item(1).unwrap().center());
+    let at = u.main.read_with(u.cx, |m, _| m.tab_place(1));
     click(&mut u, at, 0.0);
     assert_eq!(tabs(&mut u), (vec!["".into(), "A/B".into(), "C".into(), "A".into()], 0));
 }
@@ -2822,7 +2822,7 @@ impl Ui<'_> {
     /// The names in the menu, without lines and what is always there.
     fn shown(&mut self, on: context::On, rels: &[&str]) -> String {
         self.menu_on(on, rels);
-        let v = self.menu().into_iter().map(|r| r.0).filter(|r| r != "-" && r != "edit").collect::<Vec<_>>().join(" ");
+        let v = self.menu().into_iter().map(|r| r.0).filter(|r| r != "-").collect::<Vec<_>>().join(" ");
         self.keys("escape");
         v
     }
@@ -2981,8 +2981,7 @@ fn settings_of_two_windows(cx: &mut TestAppContext) {
 fn menus_in_the_settings(cx: &mut TestAppContext) {
     use crate::menu::{Item, Part, Scene};
     let mut u = ui(cx, &["D/x.txt", "a.txt"]);
-    u.menu_on(context::On::Items, &["D"]);
-    u.pick("edit");
+    u.main.update_in(u.cx, |m, w, cx| m.edit_menus(Scene::Folder, w, cx));
     let set = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.menu_set.set(Scene::Folder).clone());
     assert!(u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().menus.scene == Scene::Folder));
     let first = set(&mut u);
@@ -3536,7 +3535,7 @@ fn no_gap_behind_the_tabs(cx: &mut TestAppContext) {
     u.main.update(u.cx, |m, cx| m.open_tab(long.into(), cx));
     u.settle();
     u.main.read_with(u.cx, |m, _| {
-        let (row, last) = (m.tab_scroll.bounds(), m.tab_scroll.bounds_for_item(1).unwrap());
+        let (row, last) = (m.tab_scroll.bounds(), m.tab_bounds(1).unwrap());
         assert!((row.right() - last.right()).abs() < px(1.0), "{row:?} {last:?}");
         assert_eq!(last.size.width, px(200.0));
     });

@@ -395,10 +395,13 @@ impl Main {
     /// Names, or paths from the root that start with `/`.
     pub(super) fn exclude(&mut self, new: Vec<String>, cx: &mut Context<Self>) {
         let Some(x) = &mut self.setup else { return };
+        let mut all = false;
         let r = x.excluded.edit(|e| {
             let n = e.names.len();
             for v in new.into_iter().map(|v| v.replace('\\', "/")).filter(|v| !v.trim_matches(['/', ' ']).is_empty()) {
-                if !e.names.iter().any(|o| o.to_lowercase() == v.to_lowercase()) {
+                if clio_catalog::hides_all(&v) {
+                    all = true;
+                } else if !e.names.iter().any(|o| o.to_lowercase() == v.to_lowercase()) {
                     e.names.push(v);
                 }
             }
@@ -406,6 +409,10 @@ impl Main {
         });
         if self.kept(r, cx).is_some() {
             self.excluded_changed(cx);
+        }
+        if all {
+            self.note = Some("* だけでは、すべてが除外されてしまうので追加しませんでした".into());
+            cx.notify();
         }
     }
 
@@ -489,7 +496,7 @@ impl Main {
         let none = rows.is_empty().then(|| say("まだありません").px(s(8.0)));
         let shared = (!o.project.shared.ignore.is_empty()).then(|| say(format!("プロジェクトの共有設定でも除外しています: {}", o.project.shared.ignore.join("、"))).px(s(8.0)));
         div()
-            .child(self.head_help("除外するフォルダと名前", "exclude-help", &["除外したものは、自分の一覧にも検索にも出なくなります。ファイルやタグは消えず、除外をやめると元どおりに出ます。", "名前を追加すると、同じ名前のファイルとフォルダをすべて除外します。", "最初から除外しているものはありません。Windows で「隠しファイル」になっているもの（.git など）は、除外とは別に、「表示」の「隠しファイルとフォルダを表示」がオフのあいだ出しません。"], cx))
+            .child(self.head_help("除外するフォルダと名前", "exclude-help", &["除外したものは、自分の一覧にも検索にも出なくなります。ファイルやタグは消えず、除外をやめると元どおりに出ます。", "名前を追加すると、同じ名前のファイルとフォルダをすべて除外します。", "ワイルドカードが使えます。* は何文字でも、? は 1 文字に当てはまります（例: *.tmp、*_backup*、v??）。", "/ を入れると、プロジェクトのルートからの場所になります。** は、何階層でも当てはまります（例: /Env/*/Old、/Env/**/*.bak）。", "最初から除外しているものはありません。Windows で「隠しファイル」になっているもの（.git など）は、除外とは別に、「表示」の「隠しファイルとフォルダを表示」がオフのあいだ出しません。"], cx))
             .children(rows).children(none).children(shared)
             .child(div().flex().flex_wrap().items_center().gap(s(6.0)).child(field(&x.skip, window, cx)).child(plain("exclude", "名前を追加").on_click(cx.listener(|m, _, _, cx| m.exclude_typed(cx)))).child(plain("exclude-dir", "フォルダを選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_excluded(w, cx)))))
     }

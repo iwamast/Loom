@@ -401,7 +401,7 @@ impl Main {
     pub(super) fn follow(&mut self, moved: &[(String, String)], fresh: &[Entry]) {
         let t = std::time::Instant::now();
         let trail = Trail::new(moved, fresh, &self.entries);
-        for r in [self.marks.follow(&trail), self.shelves.follow(&trail), self.colls.follow(&trail), self.folders.follow(&trail)] {
+        for r in [self.marks.follow(&trail), self.shelves.follow(&trail), self.colls.follow(&trail), self.spaces.follow(&trail), self.folders.follow(&trail)] {
             match r {
                 Ok(true) => log(|| format!("marks followed in {:.0} ms", t.elapsed().as_secs_f64() * 1e3)),
                 Ok(false) => {}

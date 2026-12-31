@@ -161,6 +161,8 @@ impl Main {
         self.colls = load(project, &mut notes);
         self.folders = load(project, &mut notes);
         self.external = load(project, &mut notes);
+        self.spaces = load(project, &mut notes);
+        (self.tabs_before, self.tab_gone) = (None, None);
         let mut all = self.error.take().into_iter().chain(notes).collect::<Vec<_>>();
         self.error = (!all.is_empty()).then(|| if all.len() == 1 { all.remove(0) } else { all.join("　") });
         self.outside.tend(&HashSet::new(), &HashSet::new(), |_| PathBuf::new());

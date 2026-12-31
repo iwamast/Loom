@@ -776,6 +776,53 @@ impl Folders {
     }
 }
 
+/// Saved tabs of the browser.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Space {
+    pub id: u64,
+    pub name: String,
+    /// A single tab, and not all that were open.
+    pub one: bool,
+    pub tabs: Vec<crate::TabPref>,
+    pub at: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Spaces {
+    pub list: Vec<Space>,
+}
+
+impl Kept for Spaces {
+    const FILE: &'static str = "spaces";
+    const WHAT: &'static str = "ワークスペース";
+    fn places(&mut self, f: &mut dyn FnMut(&mut Place)) {
+        for p in self.list.iter_mut().flat_map(|s| &mut s.tabs).flat_map(|t| &mut t.panes) {
+            let mut at = Place::at(&p.folder);
+            f(&mut at);
+            p.folder = at.path;
+        }
+    }
+}
+
+impl Spaces {
+    pub fn get(&self, id: u64) -> Option<&Space> {
+        self.list.iter().find(|s| s.id == id)
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut Space> {
+        self.list.iter_mut().find(|s| s.id == id)
+    }
+
+    /// With a number of its own.
+    pub fn add(&mut self, s: Space) -> u64 {
+        let id = self.list.iter().map(|s| s.id).max().unwrap_or(0) + 1;
+        self.list.push(Space { id, ..s });
+        id
+    }
+}
+
 /// What the user leaves out of the catalog: names, and folders as paths from the root.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

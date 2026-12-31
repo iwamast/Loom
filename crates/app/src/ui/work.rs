@@ -129,11 +129,19 @@ pub struct Tab {
     pub vertical: bool,
     /// Share of the first pane.
     pub ratio: f32,
+    /// Such tabs are left of all others, and do not close.
+    pub pinned: bool,
 }
 
 impl Tab {
     pub fn new(p: PanePref) -> Self {
-        Self { id: next_id(), panes: vec![View::new(p)], at: 0, vertical: false, ratio: 0.5 }
+        Self { id: next_id(), panes: vec![View::new(p)], at: 0, vertical: false, ratio: 0.5, pinned: false }
+    }
+
+    /// None for one without a pane.
+    fn load(t: &TabPref) -> Option<Self> {
+        let n = t.panes.len().min(2);
+        (n > 0).then(|| Self { id: next_id(), panes: t.panes.iter().take(2).cloned().map(View::new).collect(), at: t.at.min(n - 1), vertical: t.vertical, ratio: if t.ratio > 0.0 { t.ratio } else { 0.5 }, pinned: t.pinned })
     }
 
     /// Splits, or turns an existing split.
@@ -161,21 +169,18 @@ pub struct Tabs {
 
 impl Tabs {
     pub fn load(p: &Prefs) -> Self {
-        let mut list: Vec<Tab> = p.tabs.iter().filter(|t| !t.panes.is_empty()).map(|t| Tab {
-            id: next_id(),
-            panes: t.panes.iter().take(2).cloned().map(View::new).collect(),
-            at: t.at.min(t.panes.len().min(2) - 1),
-            vertical: t.vertical,
-            ratio: t.ratio,
-        }).collect();
+        let mut list: Vec<Tab> = p.tabs.iter().filter_map(Tab::load).collect();
         if list.is_empty() {
             list.push(Tab::new(PanePref::default()));
         }
-        Self { at: p.tab.min(list.len() - 1), list }
+        let at = p.tab.min(list.len() - 1);
+        let now = list[at].id;
+        list.sort_by_key(|t| !t.pinned);
+        Self { at: list.iter().position(|t| t.id == now).unwrap(), list }
     }
 
     pub fn save(&self) -> Vec<TabPref> {
-        self.list.iter().map(|t| TabPref { panes: t.panes.iter().map(|v| v.p.clone()).collect(), at: t.at, vertical: t.vertical, ratio: t.ratio }).collect()
+        self.list.iter().map(|t| TabPref { panes: t.panes.iter().map(|v| v.p.clone()).collect(), at: t.at, vertical: t.vertical, ratio: t.ratio, pinned: t.pinned }).collect()
     }
 
     pub fn tab(&self) -> &Tab {
@@ -211,9 +216,33 @@ impl Tabs {
     }
 
     pub fn add(&mut self) {
-        let p = self.cur().p.clone();
-        self.at += 1;
-        self.list.insert(self.at, Tab::new(p));
+        let t = Tab::new(self.cur().p.clone());
+        self.put(t);
+    }
+
+    /// Right of the current one, and in front.
+    fn put(&mut self, t: Tab) {
+        self.at = (self.at + 1).max(self.pins());
+        self.list.insert(self.at, t);
+    }
+
+    /// A saved one.
+    pub fn insert(&mut self, t: &TabPref) {
+        if let Some(t) = Tab::load(t) {
+            self.put(Tab { pinned: false, ..t });
+        }
+    }
+
+    fn pins(&self) -> usize {
+        self.list.iter().take_while(|t| t.pinned).count()
+    }
+
+    /// Fixes a tab at the end of the others that are, or lets it go to the start of the rest.
+    pub fn turn_pin(&mut self, id: usize) {
+        let Some(i) = self.list.iter().position(|t| t.id == id) else { return };
+        let to = self.pins() - usize::from(self.list[i].pinned);
+        self.list[i].pinned = !self.list[i].pinned;
+        self.shift(i, to);
     }
 
     /// Puts the pane of another tab beside, above or below the one of the current tab. Whether that was possible.
@@ -236,8 +265,12 @@ impl Tabs {
         let (t, front) = (&mut self.list[i], self.at);
         let (v, second) = (t.panes.remove(1), t.at == 1);
         (t.at, t.vertical, t.ratio) = (0, false, 0.5);
-        self.list.insert(i + 1, Tab { id: next_id(), panes: vec![v], at: 0, vertical: false, ratio: 0.5 });
-        if front > i || front == i && second {
+        // Not among those that are pinned.
+        let to = (i + 1).max(self.pins());
+        self.list.insert(to, Tab { id: next_id(), panes: vec![v], at: 0, vertical: false, ratio: 0.5, pinned: false });
+        if front == i && second {
+            self.at = to;
+        } else if front >= to {
             self.at += 1;
         }
         true
@@ -245,11 +278,18 @@ impl Tabs {
 
     /// Another tab, and both of one pane.
     pub fn can_join(&self, id: usize) -> bool {
-        id != self.tab().id && self.tab().panes.len() == 1 && self.list.iter().any(|t| t.id == id && t.panes.len() == 1)
+        id != self.tab().id && self.tab().panes.len() == 1 && self.list.iter().any(|t| t.id == id && t.panes.len() == 1 && !t.pinned)
     }
 
-    /// Moves a tab to another place. The current one stays the current one.
-    pub fn order(&mut self, from: usize, to: usize) {
+    /// Moves a tab to another place among its like. The current one stays the current one. Whether it moved.
+    pub fn order(&mut self, from: usize, to: usize) -> bool {
+        let n = self.pins();
+        let to = if self.list[from].pinned { to.min(n - 1) } else { to.max(n) };
+        self.shift(from, to);
+        from != to
+    }
+
+    fn shift(&mut self, from: usize, to: usize) {
         let now = self.tab().id;
         let t = self.list.remove(from);
         self.list.insert(to, t);
@@ -335,9 +375,33 @@ mod tests {
     }
 
     #[test]
+    fn pinned_tabs_stay_on_the_left() {
+        let mut t = Tabs { list: "abcd".chars().map(|c| Tab { panes: vec![view(&c.to_string())], ..Tab::new(PanePref::default()) }).collect(), at: 0 };
+        let shown = |t: &Tabs| t.list.iter().enumerate().map(|(i, x)| format!("{}{}{}", if i == t.at { ">" } else { "" }, x.panes[0].p.folder, if x.pinned { "!" } else { "" })).collect::<Vec<_>>().join(" ");
+        let id = |t: &Tabs, i: usize| t.list[i].id;
+        t.turn_pin(id(&t, 2));
+        assert_eq!(shown(&t), "c! >a b d");
+        t.turn_pin(id(&t, 3));
+        assert_eq!(shown(&t), "c! d! >a b");
+        // Each stays among its like.
+        assert!(!t.order(1, 3) && !t.order(2, 0) && t.order(0, 3));
+        assert_eq!(shown(&t), "d! c! >a b");
+        t.at = 0;
+        t.add();
+        assert_eq!(shown(&t), "d! c! >d a b");
+        assert!(!t.can_join(id(&t, 0)) && t.can_join(id(&t, 3)));
+        let p = Prefs { tabs: { let mut v = t.save(); v.reverse(); v }, tab: 2, ..Default::default() };
+        assert_eq!(shown(&Tabs::load(&p)), "c! d! b a >d");
+        t.turn_pin(id(&t, 0));
+        assert_eq!(shown(&t), "c! d >d a b");
+        t.insert(&p.tabs[4]);
+        assert_eq!(shown(&t), "c! d d >d a b");
+    }
+
+    #[test]
     fn two_panes_become_two_tabs() {
         let make = |at: usize, front: usize| {
-            let two = Tab { id: next_id(), panes: vec![view("a"), view("b")], at, vertical: true, ratio: 0.3 };
+            let two = Tab { id: next_id(), panes: vec![view("a"), view("b")], at, vertical: true, ratio: 0.3, pinned: false };
             let mut t = Tabs { list: vec![Tab::new(PanePref::default()), two, Tab::new(PanePref::default())], at: front };
             let id = t.list[1].id;
             assert!(t.apart(id) && !t.apart(id));

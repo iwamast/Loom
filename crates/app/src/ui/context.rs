@@ -51,8 +51,11 @@ pub(super) enum On {
     OpenWith,
     /// The heads of the list.
     Columns,
-    /// A browser tab of two panes.
+    /// A browser tab.
     Tab,
+    /// Saved workspaces and tabs, and what can be done with one of them.
+    Spaces,
+    Space(u64),
     Sort,
     /// Lists beside an entry of a menu: how the files are shown, a group of the user's own (by its place),
     /// "その他のオプション", and what lies below an entry of Windows.
@@ -150,8 +153,14 @@ fn beside(id: &str) -> Option<On> {
         "view" => On::View,
         "sort" => On::Sort,
         "more" => On::More,
+        _ if id.starts_with("space:") => On::Space(id[6..].parse().ok()?),
         _ => return id.strip_prefix("group:").and_then(|g| g.parse().ok()).map(On::Group).or_else(|| id.starts_with("winsub:").then_some(On::Win)),
     })
+}
+
+/// What a click on an entry does although there is a list beside it.
+fn at_once(id: &str) -> bool {
+    id.starts_with("space:")
 }
 
 impl Main {
@@ -244,11 +253,10 @@ impl Main {
             let line = (!ids.is_empty()).then(|| LINE.to_string());
             ids.splice(0..0, first.iter().map(|x| x.to_string()).chain(line));
         }
-        // Always there, so that an emptied menu can be filled again.
-        if !ids.is_empty() {
-            ids.push(LINE.into());
+        // Only so that an emptied menu can be filled again.
+        if ids.is_empty() && rows.is_empty() {
+            ids.push("edit".into());
         }
-        ids.push("edit".into());
         rows.extend(make(ids));
         rows
     }
@@ -326,7 +334,7 @@ impl Main {
 
     /// What the list beside an entry holds. Nothing for what Windows has not told yet.
     fn rows_beside(&self, c: &ContextMenu, on: On, win: &[usize]) -> Vec<Row> {
-        let Some(scene) = c.scene else { return vec![] };
+        let Some(scene) = c.scene else { return self.fixed_rows(on, &c.ask.rels).unwrap_or_default() };
         let set = self.menu_set.set(scene);
         let own = |ids: &[String]| {
             let kinds = self.kinds_of(&c.ask.rels);
@@ -590,7 +598,38 @@ impl Main {
             On::Path => vec![row("full-paths", "絶対パスを表示", "", Some(self.prefs.full_paths)), row("copy-path", "パスをコピー", "", Some(false)), off(!outside(folder) && coll_of(folder).is_none(), row("copy-var", "変数つきパスをコピー", "", Some(false))), off(coll_of(folder).is_none(), row("shelf-here", "このフォルダをシェルフに追加", "", Some(false)))],
             On::ShelfTab => [row("name", "名前を変更", rename.clone(), None), row("shelf-close", "閉じる（保存は残ります）", "中クリック", None), line()].into_iter()
                 .chain(self.part_rows()).chain([line(), row("shelf-new", "新しいシェルフを作る", "", None), line(), row("drop", "削除…", "", None)]).collect(),
-            On::Tab => vec![row("apart", "別々のタブに分ける", self.set.keys.of("apart").to_string(), None)],
+            On::Tab => {
+                let tab = one.parse().ok().and_then(|id: usize| self.tabs.list.iter().find(|t| t.id == id));
+                let (pinned, two) = tab.map_or((false, false), |t| (t.pinned, t.panes.len() > 1));
+                let mut v = vec![row("tab-pin", if pinned { "固定を外す" } else { "タブを固定" }, "", None), row("tab-save", "このタブを保存…", "", None)];
+                if two {
+                    v.push(row("apart", "別々のタブに分ける", self.set.keys.of("apart").to_string(), None));
+                }
+                v.extend([line(), off(!pinned, row("tab-close", "閉じる", self.set.keys.of("close-tab").to_string(), None))]);
+                v
+            }
+            On::Spaces => {
+                let saved = |one: bool| {
+                    let v: Vec<_> = self.spaces.list.iter().filter(|x| x.one == one).map(|x| Row { sub: true, ..row(format!("space:{}", x.id), x.name.clone(), "", None) }).collect();
+                    if v.is_empty() { vec![say("　まだありません")] } else { v }
+                };
+                let mut v = vec![say("ワークスペース（タブ全体の組み合わせ）")];
+                v.extend(saved(false));
+                v.extend([row("space-save", "いまのタブ全体を保存…", "", None), off(self.tabs_before.is_some(), row("space-back", "開く前のタブに戻す", "", None)), line(), say("保存したタブ")]);
+                v.extend(saved(true));
+                v.push(row("tab-save", "いまのタブを保存…", "", None));
+                v
+            }
+            On::Space(id) => {
+                let one = self.spaces.get(id).is_some_and(|x| x.one);
+                vec![
+                    row(format!("space-open:{id}"), if one { "新しいタブで開く" } else { "開く（いまのタブと入れ替え）" }, "", None),
+                    row(format!("space-over:{id}"), if one { "いまのタブで上書き" } else { "いまのタブ全体で上書き" }, "", None),
+                    row(format!("space-name:{id}"), "名前を変更…", "", None),
+                    line(),
+                    row(format!("space-drop:{id}"), "削除", "", None),
+                ]
+            }
             On::ShelfPart => self.part_rows(),
             On::Saved => {
                 let p = self.part();
@@ -723,7 +762,7 @@ impl Main {
                 let at = icons.iter().position(|i| Some(*i) == hot).unwrap_or(0) + if k == "left" { icons.len() - 1 } else { 1 };
                 l.hot = Some(icons[at % icons.len()]);
             }
-            "enter" | "space" | "right" if hot.is_some_and(|h| l.rows[h].sub) => {
+            k @ ("enter" | "space" | "right") if hot.is_some_and(|h| l.rows[h].sub && (k == "right" || !at_once(&l.rows[h].id))) => {
                 // While something is still to come, the first entry is not known.
                 if self.open_beside(n, hot.unwrap(), window, cx) && !self.context.as_ref().is_some_and(|c| c.levels.last().unwrap().rows.iter().any(|r| r.id == "wait")) {
                     self.context_step(1);
@@ -760,7 +799,8 @@ impl Main {
     }
 
     fn choose_in(&mut self, n: usize, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open_beside(n, row, window, cx) {
+        let now = self.context.as_ref().and_then(|c| c.levels.get(n)?.rows.get(row)).is_some_and(|r| at_once(&r.id));
+        if !now && self.open_beside(n, row, window, cx) {
             return;
         }
         let Some(mut c) = self.context.take_if(|c| c.levels.get(n).and_then(|l| l.rows.get(row)).is_some_and(|r| r.id != LINE && !r.off)) else { return };
@@ -865,6 +905,10 @@ impl Main {
         if let Some((what, x)) = id.split_once(':').filter(|x| x.0 != "tool") {
             match what {
                 "column" => self.turn_column(x, cx),
+                "space" | "space-open" => self.open_space(x.parse().unwrap_or(0), cx),
+                "space-over" => self.overwrite_space(x.parse().unwrap_or(0), cx),
+                "space-name" => self.ask_name(super::spaces::Naming::Old(x.parse().unwrap_or(0)), window, cx),
+                "space-drop" => self.drop_space(x.parse().unwrap_or(0), cx),
                 "saved" => self.turn_shelf(x.parse().unwrap_or(0), cx),
                 "sort" => {
                     if let Some(k) = x.parse::<usize>().ok().and_then(|i| find::SORTS.get(i)).filter(|k| self.tabs.cur().p.sort != k.0) {
@@ -968,6 +1012,11 @@ impl Main {
             "drop" if c.on == On::Coll => self.delete_coll(&one, cx),
             "drop" => self.ask_drop_shelf(number, window, cx),
             "shelf-close" => self.close_shelf(self.part(), number, cx),
+            "tab-pin" => self.turn_pin(number as usize, cx),
+            "tab-close" => self.close_one(number as usize, cx),
+            "tab-save" => self.ask_name(super::spaces::Naming::Tab(if c.on == On::Tab { number as usize } else { self.tabs.tab().id }), window, cx),
+            "space-save" => self.ask_name(super::spaces::Naming::Space, window, cx),
+            "space-back" => self.tabs_back(cx),
             "apart" => self.apart(number as usize, cx),
             "shelf-split" => self.split_shelf(cx),
             "shelf-unsplit" => self.unsplit_shelf(cx),
@@ -1066,6 +1115,7 @@ impl Main {
         let wide = match l.on {
             On::ShelfTab | On::ShelfPart | On::Saved => 270.0,
             On::Side | On::Chip | On::Sort => 210.0,
+            On::Spaces | On::Space(_) => 270.0,
             On::Path | On::Tab | On::View => 240.0,
             On::Offers => 330.0,
             _ => 310.0,
@@ -1096,7 +1146,7 @@ impl Main {
             div().id(("context", i)).flex().items_center().gap(s(20.0)).h(s(26.0)).px(s(12.0)).text_size(s(t.size_list)).text_color(rgb(if r.off { t.dim } else { t.item }))
                 .when(r.off, |d| d.opacity(0.6))
                 .when(!r.off, |d| d.cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover))).on_click(cx.listener(move |m, _, w, cx| m.choose_in(n, i, w, cx))))
-                .when(c.scene.is_some(), |d| d.on_hover(cx.listener(move |m, on: &bool, w, cx| m.over_row(n, i, *on, w, cx))))
+                .when(c.scene.is_some() || c.ask.on == On::Spaces, |d| d.on_hover(cx.listener(move |m, on: &bool, w, cx| m.over_row(n, i, *on, w, cx))))
                 .when(hot, |d| d.bg(rgb(t.hover)))
                 .when_some(r.tick, |d, on| d.gap(s(8.0)).child(div().w(s(14.0)).flex_none().child(if on { "✓" } else { "" })))
                 .when_some(r.color, |d, c| d.gap(s(8.0)).child(div().flex_none().size(s(10.0)).rounded(px(2.0)).bg(rgb(c))))

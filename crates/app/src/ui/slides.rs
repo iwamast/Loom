@@ -6,10 +6,10 @@ use super::*;
 use std::time::{Duration, Instant};
 
 /// How long a movement takes. It is quick at first and ends gently.
-const TIME: Duration = Duration::from_millis(140);
+pub(super) const TIME: Duration = Duration::from_millis(140);
 
 /// How much of a way is left after `t`.
-fn left(t: Duration) -> f32 {
+pub(super) fn left(t: Duration) -> f32 {
     let x = (t.as_secs_f32() / TIME.as_secs_f32()).min(1.0);
     (1.0 - x).powi(3)
 }
@@ -42,14 +42,15 @@ struct State {
     /// Goes up with every new order. Other reasons to be elsewhere, like scrolling, move nothing.
     turn: usize,
     places: HashMap<String, Place>,
-    thrown: Option<(String, Point<Pixels>)>,
+    /// And in which drawing.
+    thrown: Vec<(String, Point<Pixels>, usize)>,
 }
 
 impl State {
     /// How far from its place in the layout something is painted now, and whether it is still moving.
     fn step(&mut self, key: &str, at: Bounds<Pixels>, shift: Point<Pixels>, now: Instant) -> (Point<Pixels>, bool) {
         let (frame, turn, on) = (self.frame, self.turn, self.on);
-        let thrown = self.thrown.take_if(|t| t.0 == key).map(|t| t.1);
+        let thrown = self.thrown.iter().position(|t| t.0 == key).map(|i| self.thrown.remove(i).1);
         let goal = at.origin + shift;
         let old = self.places.get(key).filter(|p| p.frame + 1 >= frame);
         let from = thrown.or_else(|| {
@@ -79,6 +80,9 @@ impl Slides {
         let x = &mut *self.0.borrow_mut();
         x.on = win::effects();
         x.frame += 1;
+        // Whoever did not come for it by now is not there.
+        let f = x.frame;
+        x.thrown.retain(|t| t.2 + 2 >= f);
         if x.places.len() > 500 {
             let f = x.frame;
             x.places.retain(|_, p| p.frame + 2 >= f);
@@ -90,9 +94,15 @@ impl Slides {
         self.0.borrow_mut().turn += 1;
     }
 
+    /// Whether anything moves at all.
+    pub fn on(&self) -> bool {
+        self.0.borrow().on
+    }
+
     /// The dragged one goes to its place from here.
     pub fn throw(&self, key: &str, from: Point<Pixels>) {
-        self.0.borrow_mut().thrown = Some((key.into(), from));
+        let f = self.0.borrow().frame;
+        self.0.borrow_mut().thrown.push((key.into(), from, f));
     }
 
     /// Where it is in the layout.
@@ -221,6 +231,9 @@ impl Main {
     pub(super) fn release(&mut self) {
         if let Some(g) = self.grab.take() {
             self.slides.throw(&g.key, g.origin());
+            if g.key == tabs::tab_key(self.tabs.tab().id) {
+                self.slides.throw(tabs::FRONT, g.origin());
+            }
         }
     }
 
@@ -267,7 +280,7 @@ mod tests {
         st.turn += 1;
         assert_eq!(at(&mut st, 80.0, 0.0, 500), (0.0, false));
         // Let go somewhere else.
-        st.thrown = Some(("a".into(), point(px(200.0), px(7.0))));
+        st.thrown.push(("a".into(), point(px(200.0), px(7.0)), 0));
         assert_eq!(at(&mut st, 80.0, 0.0, 600), (120.0, true));
         // Not seen for a while: it just is there.
         (st.frame, st.turn) = (st.frame + 5, st.turn + 1);
