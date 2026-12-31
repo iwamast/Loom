@@ -3693,3 +3693,155 @@ fn materials_of_unreal(cx: &mut TestAppContext) {
     u.until("empty", |m| m.ue.uproject.as_ref() == Some(&q) && m.ue.list.is_none());
     assert!(fs::read_to_string(u.root.join(clio_catalog::SHARED)).unwrap().contains("Other/Q.uproject"));
 }
+
+fn folders_of_tabs(u: &mut Ui) -> (Vec<String>, usize) {
+    u.main.read_with(u.cx, |m, _| (m.tabs.list.iter().map(|t| t.panes[t.at].p.folder.clone()).collect(), m.tabs.at))
+}
+
+#[gpui::test]
+fn pinned_tabs_and_workspaces(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt", "C/c.txt"]);
+    for d in ["A", "B"] {
+        u.main.update(u.cx, |m, cx| m.open_tab(d.into(), cx));
+        u.settle();
+    }
+    assert_eq!(folders_of_tabs(&mut u), (vec!["".into(), "A".into(), "B".into()], 2));
+    // Pinned from the menu of the tab: it goes to the left, and does not close.
+    let at = u.main.read_with(u.cx, |m, _| m.tab_place(2));
+    let v = u.right_click(at);
+    assert!(v.iter().any(|i| i == "tab-pin") && v.iter().any(|i| i == "tab-save"), "{v:?}");
+    u.pick("tab-pin");
+    assert_eq!(folders_of_tabs(&mut u), (vec!["B".into(), "".into(), "A".into()], 0));
+    u.keys("ctrl-w");
+    assert_eq!(folders_of_tabs(&mut u).0.len(), 3);
+    // All of them under a name.
+    u.menu_on(context::On::Spaces, &[]);
+    u.pick("space-save");
+    u.cx.simulate_input("制作");
+    u.keys("enter");
+    let id = u.main.read_with(u.cx, |m, _| (m.spaces.list.len() == 1 && m.spaces.list[0].name == "制作" && !m.spaces.list[0].one).then(|| m.spaces.list[0].id)).unwrap();
+    // Something else, and back to it, with its pin.
+    u.main.update(u.cx, |m, cx| {
+        m.tabs.at = 1;
+        m.close_tab(cx);
+        m.go("C".into(), cx);
+    });
+    u.settle();
+    let other = folders_of_tabs(&mut u);
+    assert_eq!(other.0.len(), 2);
+    u.main.update(u.cx, |m, cx| m.open_space(id, cx));
+    u.settle();
+    assert_eq!(folders_of_tabs(&mut u), (vec!["B".into(), "".into(), "A".into()], 0));
+    assert!(u.main.read_with(u.cx, |m, _| m.tabs.list[0].pinned && !m.tabs.list[1].pinned));
+    u.main.update(u.cx, |m, cx| m.tabs_back(cx));
+    u.settle();
+    assert_eq!(folders_of_tabs(&mut u), other);
+    // A single one comes beside the one in front.
+    let tab = u.main.read_with(u.cx, |m, _| m.tabs.list[1].id);
+    u.main.update_in(u.cx, |m, w, cx| m.ask_name(super::spaces::Naming::Tab(tab), w, cx));
+    u.keys("enter");
+    let one = u.main.read_with(u.cx, |m, _| m.spaces.list.iter().find(|s| s.one).unwrap().id);
+    u.main.update(u.cx, |m, cx| m.open_space(one, cx));
+    u.settle();
+    assert_eq!(folders_of_tabs(&mut u).0.len(), 3);
+    // Deleted with a way back.
+    u.main.update(u.cx, |m, cx| m.drop_space(id, cx));
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.spaces.list.len()), 1);
+    u.main.update(u.cx, |m, cx| m.undo(false, cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.spaces.get(id).is_some()));
+}
+
+#[gpui::test]
+fn collections_of_what_was_opened(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.png", "A/b.txt", "B/c.png"]);
+    let rule = |from: Option<&str>, days, kinds| clio_catalog::Rule { dir: None, deep: true, from: from.map(Into::into), days, filter: serde_json::to_value(crate::filter::Filter { kinds, ..Default::default() }).unwrap() };
+    let found = |u: &mut Ui, r: &clio_catalog::Rule| u.main.read_with(u.cx, |m, _| m.rule_files(r).iter().map(|e| e.rel.clone()).collect::<Vec<_>>());
+    for f in ["A/a.png", "B/c.png", "A/b.txt", "A/a.png"] {
+        u.main.update(u.cx, |m, cx| {
+            m.launch(f, crate::launch::How::Default, cx);
+            m.keep_opened();
+        });
+    }
+    // The last one first, each once.
+    assert_eq!(found(&mut u, &rule(Some("opened"), 30, 0)), ["A/a.png", "A/b.txt", "B/c.png"]);
+    assert_eq!(found(&mut u, &rule(Some("changed"), 1, 0)).len(), 3);
+    assert_eq!(found(&mut u, &rule(None, 0, 0)).len(), 3);
+    assert!(found(&mut u, &rule(Some("newer version"), 0, 0)).is_empty());
+    u.go("B");
+    u.main.update(u.cx, |m, _| m.keep_opened());
+    assert!(found(&mut u, &rule(Some("opened-dirs"), 0, 1)).contains(&"B".to_string()));
+    // Made in the window, with one kind only.
+    u.main.update_in(u.cx, |m, w, cx| m.open_rule(None, w, cx));
+    u.settle();
+    let image = crate::filter::KINDS.iter().position(|k| *k == "テクスチャ").unwrap();
+    let chip: &'static str = format!("rule-kind-{image}").leak();
+    click(&mut u, chip);
+    click(&mut u, "rule-save");
+    u.listed(&["A/a.png", "B/c.png"]);
+    let id = u.main.read_with(u.cx, |m, _| m.colls.list[0].id);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.colls.list[0].name.clone()), "最近開いたファイル");
+    // Changed to folders; the name that was given stays.
+    u.main.update_in(u.cx, |m, w, cx| m.open_rule(Some(id), w, cx));
+    u.settle();
+    click(&mut u, "rule-from-4");
+    click(&mut u, "rule-save");
+    assert!(u.main.read_with(u.cx, |m, _| m.colls.list[0].rule.as_ref().unwrap().from.is_none() && m.colls.list[0].name == "最近開いたファイル"));
+}
+
+#[gpui::test]
+fn own_filters_for_materials(cx: &mut TestAppContext) {
+    use clio_catalog::{Cond, Look, MyFilter};
+    let mut u = ui(cx, &["Tex/a.png", "UE/P.uproject"]);
+    unreal(&u.root.clone());
+    click(&mut u, "open-ue");
+    u.until("read", |m| m.ue_front() && m.ue.shown.len() == 4);
+    let shown = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.ue.shown.len());
+    let cond = |look, value: &str| Cond { look, other: false, value: value.into() };
+    let mut ids = vec![];
+    for c in [cond(Look::Place, "/M/Prop"), cond(Look::Name, "MI_W*")] {
+        ids.push(u.main.update(u.cx, |m, cx| {
+            let id = m.edit_mine(true, |f| Some(f.put(MyFilter { name: "x".into(), conds: vec![c], ..Default::default() }))).unwrap().unwrap();
+            m.look_for_materials(cx);
+            cx.notify();
+            id
+        }));
+    }
+    u.settle();
+    let chip = |id: u64| -> &'static str { format!("ue-mine-{id}").leak() };
+    click(&mut u, chip(ids[0]));
+    assert_eq!(shown(&mut u), 2);
+    // Both have to agree, also with the choice of what is there already.
+    click(&mut u, chip(ids[1]));
+    assert_eq!(shown(&mut u), 1);
+    click(&mut u, "ue-only-2");
+    assert_eq!(shown(&mut u), 0);
+    // The filters of files know nothing of them.
+    assert!(u.main.read_with(u.cx, |m, _| m.mine.list.iter().all(|f| f.name != "x")));
+}
+
+#[gpui::test]
+fn icons_of_the_user_and_a_tree_that_stays(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/B/C/a.txt"]);
+    let d = picker::my_folder().unwrap();
+    assert!(d.starts_with(u.dir.path()));
+    fs::create_dir_all(&d).unwrap();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 10, 20, 255])).save(d.join("b.png")).unwrap();
+    fs::write(d.join("note.txt"), "").unwrap();
+    u.menu_on(context::On::Items, &["A"]);
+    u.pick("color");
+    u.main.update(u.cx, |m, cx| m.turn_picker(picker::Page::Mine, cx));
+    u.settle();
+    u.main.update(u.cx, |m, cx| m.choose_icon(Some(format!("mine:{}", d.join("b.png").display())), cx));
+    u.main.update_in(u.cx, |m, w, cx| m.save_picker(w, cx));
+    u.settle();
+    // A copy is kept, so that the folder can be tidied up.
+    assert!(u.main.read_with(u.cx, |m, _| m.folders.icon("A").unwrap().starts_with("image:")));
+    u.main.update(u.cx, |m, _| m.set.tree_still = true);
+    u.go("A/B/C");
+    let open = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.side.contains(&SideRow::Folder("A/B/C".into())));
+    assert!(!open(&mut u));
+    u.go("");
+    u.main.update(u.cx, |m, _| m.set.tree_still = false);
+    u.go("A/B/C");
+    assert!(open(&mut u));
+}

@@ -95,6 +95,8 @@ impl Main {
             Some("opened" | "opened-dirs") => self.opened_since(dirs, since),
             _ => return vec![],
         };
+        // Kinds and own filters are about files, and cannot be chosen for folders.
+        let f = &if dirs { Filter { kinds: 0, my: vec![], ..f.clone() } } else { f.clone() };
         filter::narrow(&mut v, &self.marks, f, if dir.is_empty() { 0 } else { dir.len() + 1 });
         v.retain(|e| (e.kind == Kind::Dir) == dirs);
         v
