@@ -114,7 +114,7 @@ impl<D: Kept> Store<D> {
         }
         let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
         if serde_json::from_slice::<Version>(bytes).is_ok_and(|v| v.version > VERSION) {
-            bail!("{what}は、新しい版の Cliotheca で保存されています");
+            bail!("{what}は、新しい版の Loom で保存されています");
         }
         if let Ok(d) = serde_json::from_slice(bytes) {
             (self.data, self.stamp) = (d, now);

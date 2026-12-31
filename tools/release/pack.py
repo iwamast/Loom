@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = "x86_64-pc-windows-msvc"
-EXES = ["cliotheca.exe", "clio-thumbnailer.exe", "clio-viewer.exe", "clio-helper.exe"]
+EXES = ["loom.exe", "clio-thumbnailer.exe", "clio-viewer.exe", "clio-helper.exe"]
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
@@ -22,7 +22,7 @@ def out(*cmd):
 
 def build():
     flags = ["-Ctarget-feature=+crt-static"]
-    flags += [f"--remap-path-prefix={a}={b}" for a, b in [(Path.home(), "home"), (ROOT, "cliotheca")]]
+    flags += [f"--remap-path-prefix={a}={b}" for a, b in [(Path.home(), "home"), (ROOT, "loom")]]
     env = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)}
     # The same folder names for C, which writes them down where something is asserted.
     env["CFLAGS"] = f"/d1trimfile:{Path.home()}\\"
@@ -43,7 +43,7 @@ def licenses():
         if not found:
             bare.append(f'{name}\n  {", ".join(p["authors"]) or "its authors"}  {p["repository"] or ""}')
     line = "\n\n" + "=" * 80 + "\n"
-    s = "Cliotheca contains the following software of others.\nSQLite (in libsqlite3-sys) is in the public domain.\nThe standard library of Rust: see RUST_LIBRARY_LICENSES.html."
+    s = "Loom contains the following software of others.\nSQLite (in libsqlite3-sys) is in the public domain.\nThe standard library of Rust: see RUST_LIBRARY_LICENSES.html."
     s += line + "Without a text of their own. Copyright of the authors named here; under the MIT license\nbelow, or the license named, whose text is further down:\n\n" + "\n".join(bare) + "\n\n" + MIT
     for text, who in texts.items():
         s += line + "\n".join(sorted(set(who))) + "\n" + "-" * 80 + "\n" + text

@@ -35,7 +35,8 @@ jobs:
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add -f target/release/cliotheca.exe target/release/clio-helper.exe target/release/clio-thumbnailer.exe target/release/clio-viewer.exe
+          git add -f target/release/loom.exe target/release/clio-helper.exe target/release/clio-thumbnailer.exe target/release/clio-viewer.exe
+          git rm --ignore-unmatch target/release/cliotheca.exe
           git diff --cached --quiet
           if ($LASTEXITCODE -eq 0) { exit 0 }
           git commit -m 'Update Windows test executables'

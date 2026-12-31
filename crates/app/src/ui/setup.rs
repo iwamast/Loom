@@ -435,7 +435,7 @@ impl Main {
         let scales = SCALES.iter().map(|&v| named(("scale", v as usize), look.scale == v, format!("{v}%"), None).min_w(s(80.0)).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.scale = v, w, cx)))).collect::<Vec<_>>();
         let fonts = FONTS.iter().map(|x| {
             let (on, face) = (look.font == x.0, theme::installed(x.0));
-            let d = named_in(x.0, on, face.is_some(), x.1, Some(if face.is_some() { "Cliotheca あア亜 Aa 123" } else { "未インストール" }.into())).w(s(248.0)).flex_none();
+            let d = named_in(x.0, on, face.is_some(), x.1, Some(if face.is_some() { "Loom あア亜 Aa 123" } else { "未インストール" }.into())).w(s(248.0)).flex_none();
             match face {
                 Some(f) => d.font(Font { family: f.into(), ..t.font.clone() }).on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| l.font = x.0.into(), w, cx))),
                 None => d.cursor_default().border_color(rgba(0)).tab_stop(false),

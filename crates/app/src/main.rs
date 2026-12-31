@@ -60,11 +60,11 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(bounds),
                 window_min_size: Some(size(px(860.0), px(480.0))),
-                titlebar: Some(TitlebarOptions { title: Some("Cliotheca".into()), appears_transparent: true, ..Default::default() }),
+                titlebar: Some(TitlebarOptions { title: Some("Loom".into()), appears_transparent: true, ..Default::default() }),
                 ..Default::default()
             },
             move |window, cx| {
-                window.set_window_title("Cliotheca");
+                window.set_window_title("Loom");
                 cx.new(|cx| ui::Main::new(arg, layout, settings, window, cx))
             },
         )

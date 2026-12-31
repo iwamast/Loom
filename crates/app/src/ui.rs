@@ -445,7 +445,7 @@ impl Main {
         if let Err(e) = self.recent.push(&project.root) {
             self.error = Some(format!("履歴を保存できません: {e:#}"));
         }
-        window.set_window_title(&format!("{} - Cliotheca", project.name));
+        window.set_window_title(&format!("{} - Loom", project.name));
         let (tx, mut rx) = unbounded();
         let engine = Engine::start(project.clone(), tx);
         let events = cx.spawn_in(window, async move |this, cx| {

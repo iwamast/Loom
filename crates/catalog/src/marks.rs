@@ -156,7 +156,7 @@ fn read(file: &Path) -> Result<(Data, Option<String>)> {
     }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     if serde_json::from_slice::<Version>(bytes).is_ok_and(|v| v.version > VERSION) {
-        bail!("タグとお気に入りは、新しい版の Cliotheca で保存されています");
+        bail!("タグとお気に入りは、新しい版の Loom で保存されています");
     }
     if let Ok(d) = serde_json::from_slice(bytes) {
         return Ok((d, None));

@@ -1,12 +1,12 @@
-# Cliotheca
+# Loom
 
-Cliotheca は、3D モデルやテクスチャなどの制作アセットを管理する Windows 11 向けのデスクトップアプリです。
+Loom は、3D モデルやテクスチャなどの制作アセットを管理する Windows 11 向けのデスクトップアプリです。
 
 アセットを一覧で探す **Library**、フォルダを行き来する **Workspace**、よく使うアプリや場所をまとめる **Hub**、サムネイルや 3D 表示で中身を確かめる **Browser** として使えます。
 
 ## 使い始める
 
-1. Windows テスト版を取得し、下の手順で `target/release/cliotheca.exe` を起動します。
+1. Windows テスト版を取得し、下の手順で `target/release/loom.exe` を起動します。
 2. プロジェクトのフォルダを選びます。アセットの入ったルートフォルダを開いてください。
 3. タイル表示でサムネイルを確認します。検索範囲を選び、必要に応じてフィルタを表示します。
 4. ファイルを選んで **Space** でクイックルックを開きます。モデルはダブルクリックまたは **Enter** で 3D ビューアを開けます。
@@ -84,10 +84,10 @@ Maya のシェルフのように、フォルダ、アセット、アプリを自
 
 `main` に変更を push すると、GitHub Actions が Windows 向け Release ビルドを作成し、次の実行ファイルを `target/release/` にコミットします。
 
-- `cliotheca.exe` — 起動用
+- `loom.exe` — 起動用
 - `clio-helper.exe`、`clio-thumbnailer.exe`、`clio-viewer.exe` — 同じフォルダーに置く補助プログラム
 
-テスターは GitHub Desktop でリポジトリを一度 Clone します。更新時は **Fetch origin** の後、表示される **Pull origin** を実行してください。ビルド完了後の更新を取り込んでから、リポジトリ内の `target/release/cliotheca.exe` を起動します。更新前にアプリを終了してください。
+テスターは GitHub Desktop でリポジトリを一度 Clone します。更新時は **Fetch origin** の後、表示される **Pull origin** を実行してください。ビルド完了後の更新を取り込んでから、リポジトリ内の `target/release/loom.exe` を起動します。更新前にアプリを終了してください。
 
 開発者はソース変更を `main` に push し、Actions のビルドと実行ファイル更新コミットの完了を確認します。ビルドに失敗した場合は前の実行ファイルが残ります。Actions から `main` へのコミットが許可されている必要があります。非公開リポジトリの場合はテスターにアクセス権を付与してください。
 

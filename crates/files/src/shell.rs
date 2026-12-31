@@ -101,7 +101,7 @@ unsafe fn owner(ask: &MenuAsk) -> Result<HWND> {
         let app = GetModuleHandleW(None)?;
         let class = WNDCLASSW { lpfnWndProc: Some(window), hInstance: app.into(), lpszClassName: w!("ClioShellMenu"), ..Default::default() };
         RegisterClassW(&class);
-        CreateWindowExW(WS_EX_TOOLWINDOW, w!("ClioShellMenu"), w!("Cliotheca"), WS_POPUP, ask.x, ask.y, 0, 0, None, None, Some(app.into()), None)
+        CreateWindowExW(WS_EX_TOOLWINDOW, w!("ClioShellMenu"), w!("Loom"), WS_POPUP, ask.x, ask.y, 0, 0, None, None, Some(app.into()), None)
     }
 }
 
