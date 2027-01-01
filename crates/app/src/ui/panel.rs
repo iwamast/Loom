@@ -9,15 +9,21 @@ use clio_viewer::{Cmd, Count, Look, Paint, Stage, View};
 
 const HELP_W: f32 = 272.0;
 
+/// What can be on the surface, besides UVs laid out flat.
+pub(super) fn paints(slim: bool) -> [(&'static str, &'static str, Paint); 4] {
+    [("lit", words::LIT, Paint::Clay), ("materials", words::TEXTURES, Paint::Materials), ("slots", words::SLOTS, Paint::Slots), ("colors", if slim { words::COLORS_SHORT } else { words::COLORS }, Paint::Colors)]
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) enum Tab {
     #[default]
     Details,
     View,
     Light,
+    Materials,
 }
 
-pub(super) const TABS: [(Tab, &str, &str); 3] = [(Tab::Details, "details", words::TAB_DETAILS), (Tab::View, "view", words::TAB_VIEW), (Tab::Light, "light", words::TAB_LIGHT)];
+pub(super) const TABS: [(Tab, &str, &str); 4] = [(Tab::Details, "details", words::TAB_DETAILS), (Tab::View, "view", words::TAB_VIEW), (Tab::Light, "light", words::TAB_LIGHT), (Tab::Materials, "mats", words::TAB_MATERIALS)];
 
 impl Tab {
     pub fn named(name: Option<&str>) -> Self {
@@ -232,10 +238,13 @@ impl ModelWindow {
                 .children(names.filter(|_| self.named == Some(word)).map(|v| div().px(s(6.0)).pb(s(4.0)).flex().flex_col().text_size(s(t.size_small)).text_color(rgb(t.item)).children(v.into_iter().map(|n| div().child(n))))));
         }
         let model = self.info.as_ref().zip(self.count()).map(|(i, c)| {
+            // What belongs together stands together: how large, how heavy, and what it is made of.
             let numbers = [
-                (if i.lods.is_empty() { words::TRIANGLES.to_string() } else { fill(words::TRIANGLES_LOD, &[&c.level]) }, c.triangles), (words::VERTICES.into(), c.vertices), (words::MATERIALS.into(), c.materials as u64), (words::UV_SETS.into(), c.uv_sets as u64),
-                (words::PARTS.into(), c.parts as u64), (words::BONE_COUNT.into(), i.bones as u64), (words::SOLID_COUNT.into(), i.solids.len() as u64),
+                [(if i.lods.is_empty() { words::TRIANGLES.to_string() } else { fill(words::TRIANGLES_LOD, &[&c.level]) }, c.triangles), (words::VERTICES.into(), c.vertices)].to_vec(),
+                [(words::MATERIALS.to_string(), c.materials as u64), (words::UV_SETS.into(), c.uv_sets as u64)].to_vec(),
+                [(words::PARTS.to_string(), c.parts as u64), (words::BONE_COUNT.into(), i.bones as u64), (words::SOLID_COUNT.into(), i.solids.len() as u64)].to_vec(),
             ];
+            let numbers = numbers.map(|g| g.into_iter().filter(|n| n.1 > 0).map(|(w, n)| fact(w, thousands(n), false)).collect::<Vec<_>>());
             let size = i.size.map(|_| c.size).into_iter().flat_map(|s| {
                 let (f, unit) = if s.iter().all(|v| *v < 1.0) { (100.0, "cm") } else { (1.0, "m") };
                 [words::WIDTH, words::HEIGHT, words::DEPTH].into_iter().zip(s).map(move |(w, v)| {
@@ -243,7 +252,8 @@ impl ModelWindow {
                     fact(w, if v >= 100.0 { format!("{v:.0} {unit}") } else { format!("{v:.2} {unit}") }, false)
                 })
             });
-            part(words::MODEL).children(size).children(numbers.into_iter().filter(|n| n.1 > 0).map(|(w, n)| fact(w, thousands(n), false)))
+            let groups = [size.collect::<Vec<_>>()].into_iter().chain(numbers).filter(|g| !g.is_empty());
+            part(words::MODEL).child(div().flex().flex_col().gap(s(12.0)).children(groups.map(|g| div().flex().flex_col().gap(s(4.0)).children(g))))
                 .children((!i.meters && i.size.is_some()).then(|| div().text_size(s(t.size_small)).text_color(rgb(t.warn)).child(words::NO_UNIT)))
         });
         let i = &self.item;
@@ -312,10 +322,10 @@ impl ModelWindow {
         let warn = !self.troubles().is_empty();
         div().flex_none().h(s(32.0)).flex().border_b_1().border_color(rgb(t.edge)).children(TABS.into_iter().map(|(tab, id, word)| {
             let on = self.tab == tab;
-            div().id(id).debug_selector(move || format!("tab-{id}")).flex_1().min_w_0().h_full().flex().items_center().justify_center().gap(s(4.0)).px(s(4.0)).cursor_pointer().group(LIT)
+            div().id(id).debug_selector(move || format!("tab-{id}")).flex_auto().min_w_0().h_full().flex().items_center().justify_center().gap(s(4.0)).px(s(4.0)).cursor_pointer().group(LIT)
                 .border_t_2().border_color(if on { rgb(t.accent) } else { rgba(0) }).text_size(s(t.size_list))
                 .when(on, |d| d.text_color(rgb(t.strong)).font_weight(FontWeight::SEMIBOLD)).when(!on, |d| d.quiet(t.dim).hover(|x| x.bg(rgb(t.hover))))
-                .child(text(word).min_w_0()).children((warn && tab == Tab::Details).then(|| dot().flex_none()))
+                .child(text(word).min_w_0()).children((warn && tab == Tab::Details).then(|| dot().flex_none())).children((tab == Tab::Materials).then(|| self.mats_dot()).flatten())
                 .on_click(cx.listener(move |m, _, _, cx| m.turn_to(tab, cx)))
         }))
     }
@@ -340,6 +350,7 @@ impl ModelWindow {
             Tab::Details => scroll("model-details").p(s(10.0)).child(self.details(cx)),
             Tab::View => scroll("model-view").p(s(10.0)).child(self.display(wide, cx)),
             Tab::Light => scroll("model-light").child(self.light.clone()),
+            Tab::Materials => scroll("model-mats").p(s(10.0)).child(self.materials(window, cx)),
         }))
     }
 }

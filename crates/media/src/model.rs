@@ -111,6 +111,8 @@ pub struct Model {
     pub uvs: Vec<[f32; 2]>,
     /// The same for vertex colours, which are only read on request.
     pub colors: Vec<[u8; 4]>,
+    /// The same for where pictures run to the right, see `tangent`. 0 where the file does not say it.
+    pub tangents: Vec<u32>,
     /// Levels of detail, if there are any. What follows is about the first one.
     pub levels: Vec<u32>,
     pub uv_sets: u32,
@@ -183,7 +185,16 @@ pub fn colors(path: &Path) -> Result<Vec<[u8; 4]>> {
         return Ok(load_obj(path, true)?.colors);
     }
     let scene = ufbx::load_memory(&std::fs::read(path)?, opts()).map_err(|e| anyhow!("ufbx: {}", e.description))?;
-    Ok(shapes(&scene, true)?.0.colors)
+    Ok(shapes(&scene, true, false)?.0.colors)
+}
+
+/// The shape alone, with the tangents that are in the file.
+pub(crate) fn with_tangents(path: &Path) -> Result<Model> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj")) {
+        return load_obj(path, false);
+    }
+    let scene = ufbx::load_memory(&std::fs::read(path)?, opts()).map_err(|e| anyhow!("ufbx: {}", e.description))?;
+    Ok(shapes(&scene, false, true)?.0)
 }
 
 pub fn load_with(path: &Path, colors: bool) -> Result<Model> {
@@ -241,7 +252,7 @@ fn note(all: &mut Vec<Named>, t: Named) -> Option<u32> {
     }) as u32)
 }
 
-fn fbx_material(m: &ufbx::Material, all: &mut Vec<Named>) -> Material {
+pub(crate) fn fbx_material(m: &ufbx::Material, all: &mut Vec<Named>) -> Material {
     let mut picture = |maps: [&ufbx::MaterialMap; 2]| {
         let t = maps.into_iter().filter(|m| m.texture_enabled).find_map(|m| m.texture.as_ref())?;
         // Layers and nodes: the first file below them.
@@ -273,10 +284,10 @@ fn load_fbx(path: &Path, colors: bool) -> Result<Model> {
     let scene = ufbx::load_memory(&data, opts()).map_err(|e| anyhow!("ufbx: {}", e.description))?;
     if !anim::any(&scene) {
         drop(data);
-        return Ok(shapes(&scene, colors)?.0);
+        return Ok(shapes(&scene, colors, false)?.0);
     }
     // What moves is read beside that: without shapes it is quick.
-    let (m, moving) = rayon::join(|| shapes(&scene, colors), || anim::scene(&data, opts()));
+    let (m, moving) = rayon::join(|| shapes(&scene, colors, false), || anim::scene(&data, opts()));
     drop(data);
     let (mut m, ids, meshes) = m?;
     let (rig, deform) = anim::rig(&m, &scene, moving?, ids, &meshes)?;
@@ -287,14 +298,14 @@ fn load_fbx(path: &Path, colors: bool) -> Result<Model> {
 }
 
 /// Also which vertex of its mesh each corner is of, if any mesh changes its shape, and which mesh of the file each is.
-fn shapes(scene: &ufbx::SceneRoot, colors: bool) -> Result<(Model, Vec<u32>, Vec<u32>)> {
+fn shapes(scene: &ufbx::SceneRoot, colors: bool, tangents: bool) -> Result<(Model, Vec<u32>, Vec<u32>)> {
     let nodes = scene.nodes.iter().map(|n| Node {
         name: n.element.name.to_string(),
         parent: n.parent.as_ref().map(|p| p.element.typed_id),
         local: mat(&n.node_to_parent),
     }).collect();
     let mut m = Model {
-        nodes, meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], levels: vec![], uv_sets: 0, vertices: 0, triangles: 0, meters: true, min: Vec3::ZERO, max: Vec3::ZERO,
+        nodes, meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], tangents: vec![], levels: vec![], uv_sets: 0, vertices: 0, triangles: 0, meters: true, min: Vec3::ZERO, max: Vec3::ZERO,
         materials: vec![], textures: vec![], rig: None, deform: None,
     };
     let (mut ids, mut order) = (vec![], vec![]);
@@ -341,7 +352,7 @@ fn shapes(scene: &ufbx::SceneRoot, colors: bool) -> Result<(Model, Vec<u32>, Vec
             const STEP: usize = 1 << 13;
             let done: Vec<_> = (0..n.div_ceil(STEP)).into_par_iter().map(|c| {
                 let mesh = &scene.meshes[id];
-                let (mut out, mut uv, mut of, mut tri, mut col, mut blunt) = (vec![], vec![], vec![], vec![], vec![], false);
+                let (mut out, mut uv, mut of, mut tri, mut col, mut tan, mut blunt) = (vec![], vec![], vec![], vec![], vec![], vec![], false);
                 for f in c * STEP..((c + 1) * STEP).min(n) {
                     let f = if slots { mesh.material_parts[slot].face_indices[f] as usize } else { f };
                     let face = mesh.faces[f];
@@ -352,7 +363,18 @@ fn shapes(scene: &ufbx::SceneRoot, colors: bool) -> Result<(Model, Vec<u32>, Vec
                         let e = crate::mesh::edges(t.map(|i| (i - face.index_begin) as usize), face.num_indices as usize);
                         let nrm = t.map(|i| if mesh.vertex_normal.exists { v(mesh.vertex_normal[i as usize]) } else { Vec3::ZERO });
                         blunt |= nrm.iter().any(|n| n.length_squared() < 1e-24);
-                        out.extend(triangle(t.map(|i| v(mesh.vertex_position[i as usize])), nrm, e));
+                        let c = triangle(t.map(|i| v(mesh.vertex_position[i as usize])), nrm, e);
+                        out.extend(c);
+                        if tangents && mesh.vertex_uv.exists {
+                            let uv = t.map(|i| { let u = mesh.vertex_uv[i as usize]; [u.x as f32, u.y as f32] });
+                            tan.extend([0, 1, 2].map(|k| {
+                                let i = t[k] as usize;
+                                let up = mesh.vertex_bitangent.exists.then(|| v(mesh.vertex_bitangent[i])).filter(|u| u.length_squared() > 1e-12);
+                                if mesh.vertex_tangent.exists { crate::tangent::said(v(mesh.vertex_tangent[i]), up, &c, &uv, k) } else { 0 }
+                            }));
+                        } else if tangents {
+                            tan.extend([0; 3]);
+                        }
                         if bent {
                             of.extend(t.map(|i| mesh.vertex_indices[i as usize]));
                         }
@@ -365,9 +387,10 @@ fn shapes(scene: &ufbx::SceneRoot, colors: bool) -> Result<(Model, Vec<u32>, Vec
                         }
                     }
                 }
-                (out, uv, of, col, blunt)
+                (out, uv, of, col, tan, blunt)
             }).collect();
-            for (c, u, o, col, b) in done {
+            for (c, u, o, col, tan, b) in done {
+                m.tangents.extend(tan);
                 m.colors.extend(col);
                 blunt |= b;
                 m.corners.extend(c);
@@ -418,7 +441,7 @@ fn load_obj(path: &Path, colors: bool) -> Result<Model> {
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let (models, _) = tobj::load_obj_buf(&mut r, &opts, |_| Ok(Default::default()))?;
     let mut m = Model {
-        nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], levels: vec![], uv_sets: models.iter().any(|m| !m.mesh.texcoord_indices.is_empty()) as u32,
+        nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], tangents: vec![], levels: vec![], uv_sets: models.iter().any(|m| !m.mesh.texcoord_indices.is_empty()) as u32,
         vertices: 0, triangles: 0, meters: false, min: Vec3::ZERO, max: Vec3::ZERO, materials: vec![], textures: vec![], rig: None, deform: None,
     };
     // First and last corner of each run of faces with one material, by the number of its first face.
@@ -483,15 +506,15 @@ fn load_obj(path: &Path, colors: bool) -> Result<Model> {
 
 /// What the reader for the shape leaves out.
 #[derive(Default)]
-struct ObjLines {
+pub(crate) struct ObjLines {
     names: Vec<String>,
     /// First face and its material.
-    runs: Vec<(usize, u32)>,
-    faces: usize,
+    pub runs: Vec<(usize, u32)>,
+    pub faces: usize,
     libs: Vec<String>,
 }
 
-fn obj_lines(path: &Path) -> std::io::Result<ObjLines> {
+pub(crate) fn obj_lines(path: &Path) -> std::io::Result<ObjLines> {
     use std::io::BufRead;
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let (mut line, mut out, mut known) = (vec![], ObjLines::default(), std::collections::HashMap::<Vec<u8>, u32>::new());
@@ -557,7 +580,7 @@ fn sort_by_material(m: &mut Model, mesh: usize, places: &[(usize, usize)], runs:
 }
 
 /// Looks for the materials in the files that the model names.
-fn obj_looks(path: &Path, l: ObjLines) -> (Vec<Material>, Vec<Named>) {
+pub(crate) fn obj_looks(path: &Path, l: ObjLines) -> (Vec<Material>, Vec<Named>) {
     let (mut known, mut all) = (std::collections::HashMap::new(), vec![]);
     for lib in &l.libs {
         if let Ok(b) = std::fs::read(path.with_file_name("").join(lib.replace('\\', "/"))) {

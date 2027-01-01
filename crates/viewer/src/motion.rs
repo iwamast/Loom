@@ -18,6 +18,14 @@ struct Bend {
     shapes: wgpu::Buffer,
     bind: wgpu::BindGroup,
     groups: (u32, u32),
+    /// Which vertex each corner is of, and what acts on it.
+    acts: [wgpu::Buffer; 3],
+}
+
+/// Where pictures run to the right at each corner, as it is now.
+pub struct Rights {
+    pub now: wgpu::Buffer,
+    lean: Option<wgpu::BindGroup>,
 }
 
 fn rows(m: &Mat4) -> [[f32; 4]; 3] {
@@ -39,12 +47,12 @@ impl Motion {
             let entries: Vec<_> = all.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
             let bind = g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &g.bend().get_bind_group_layout(0), entries: &entries });
             let n = d.ids.len().div_ceil(256) as u32;
-            Bend { joints, shapes, bind, groups: (n.min(65535), n.div_ceil(65535)) }
+            Bend { joints, shapes, bind, groups: (n.min(65535), n.div_ceil(65535)), acts: [ids, links, weights] }
         });
         Ok(Self { rig, bend, order })
     }
 
-    pub fn put(&self, g: &Gpu, p: &Pose) {
+    pub fn put(&self, g: &Gpu, p: &Pose, rights: Option<&Rights>) {
         let Some(b) = &self.bend else { return };
         if !p.joints.is_empty() {
             let v: Vec<_> = p.joints.iter().map(rows).collect();
@@ -59,8 +67,39 @@ impl Motion {
             pass.set_pipeline(g.bend());
             pass.set_bind_group(0, &b.bind, &[]);
             pass.dispatch_workgroups(b.groups.0, b.groups.1, 1);
+            b.lean(g, &mut pass, rights);
         }
         g.queue.submit([enc.finish()]);
+    }
+
+    /// Brings them to where everything else is already.
+    pub fn follow(&self, g: &Gpu, rights: &Rights) {
+        let Some(b) = &self.bend else { return };
+        let mut enc = g.device.create_command_encoder(&Default::default());
+        b.lean(g, &mut enc.begin_compute_pass(&Default::default()), Some(rights));
+        g.queue.submit([enc.finish()]);
+    }
+}
+
+impl Bend {
+    fn lean(&self, g: &Gpu, pass: &mut wgpu::ComputePass, rights: Option<&Rights>) {
+        if let Some(l) = rights.and_then(|r| r.lean.as_ref()) {
+            pass.set_pipeline(g.lean());
+            pass.set_bind_group(0, l, &[]);
+            pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
+        }
+    }
+}
+
+impl Rights {
+    pub fn new(g: &Gpu, v: &[u32], motion: Option<&Motion>) -> Self {
+        let raw: &[u8] = bytemuck::cast_slice(v);
+        let Some(b) = motion.and_then(|m| m.bend.as_ref()) else { return Self { now: g.vertices(raw), lean: None } };
+        let (rest, now) = (g.keep(raw, U::STORAGE), g.keep(raw, U::VERTEX | U::STORAGE));
+        let all = [(2, &b.acts[0]), (3, &b.acts[1]), (4, &b.acts[2]), (6, &b.joints), (8, &rest), (9, &now)];
+        let entries: Vec<_> = all.iter().map(|(i, b)| wgpu::BindGroupEntry { binding: *i, resource: b.as_entire_binding() }).collect();
+        let lean = Some(g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &g.lean().get_bind_group_layout(0), entries: &entries }));
+        Self { now, lean }
     }
 }
 
@@ -179,13 +218,17 @@ pub(crate) mod tests {
     }
 
     pub fn corners(g: &Gpu, m: &GpuModel) -> Vec<Corner> {
-        let to = g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: m.corners.size(), usage: U::COPY_DST | U::MAP_READ, mapped_at_creation: false });
+        bytemuck::cast_slice(&bytes(g, &m.corners)).to_vec()
+    }
+
+    fn bytes(g: &Gpu, b: &wgpu::Buffer) -> Vec<u8> {
+        let to = g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: b.size(), usage: U::COPY_DST | U::MAP_READ, mapped_at_creation: false });
         let mut enc = g.device.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(&m.corners, 0, &to, 0, to.size());
+        enc.copy_buffer_to_buffer(b, 0, &to, 0, to.size());
         g.queue.submit([enc.finish()]);
         to.map_async(wgpu::MapMode::Read, .., |_| {});
         g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        bytemuck::cast_slice(&to.get_mapped_range(..).unwrap()).to_vec()
+        to.get_mapped_range(..).unwrap().to_vec()
     }
 
     fn unpack(v: u32) -> Vec3 {
@@ -259,6 +302,35 @@ pub(crate) mod tests {
         g.bend();
         for n in ["many.fbx", "shapes.fbx"] {
             check(&g, &file(n), 6);
+        }
+    }
+
+    /// What is to the right goes along: with one edge of each triangle in its place, it is along that edge afterwards, too.
+    #[test]
+    fn pictures_are_bent_along() {
+        let g = Gpu::new().unwrap();
+        let mut m = load(&file("many.fbx")).unwrap();
+        let rig = m.rig.take();
+        let on = stage::upload(&g, &m, rig).unwrap();
+        let mut reel = Reel::default();
+        let edges = |c: &[Corner]| c.chunks_exact(3).flat_map(|t| [(Vec3::from(t[1].pos) - Vec3::from(t[0].pos)).normalize_or_zero(); 3]).collect::<Vec<_>>();
+        let same = |on: &GpuModel| {
+            let now: Vec<u32> = bytemuck::cast_slice(&bytes(&g, &on.rights.get().unwrap().now)).to_vec();
+            let (now_edges, rest) = (edges(&corners(&g, on)), edges(&m.corners));
+            let off = |e: &[Vec3]| e.iter().zip(&now).filter(|(e, r)| e.dot(unpack(**r)) < 0.9).count();
+            let (far, bent, all) = (off(&now_edges), off(&rest), now_edges);
+            assert!(now.iter().all(|r| r >> 28 == 2));
+            (far, bent, all.len())
+        };
+        // They come while something moves already, and go on with it.
+        for n in [9.0, 20.0] {
+            reel.turn(1, &on.motion.as_ref().unwrap().rig, 0, n).unwrap();
+            on.put(&g, &reel.pose);
+            if on.rights.get().is_none() {
+                on.lean(&g, &edges(&m.corners).iter().map(|e| clio_media::model::pack(*e, 2)).collect::<Vec<_>>());
+            }
+            let (far, bent, all) = same(&on);
+            assert!(far * 5 < all && bent * 2 > all, "{far} {bent} {all}");
         }
     }
 

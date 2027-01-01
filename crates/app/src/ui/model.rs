@@ -6,7 +6,9 @@ use super::panel::{Hint, Tab, check, dot, joined, keyed, segment};
 use super::play::Playing;
 use super::*;
 use crate::listing::fill;
-use crate::pictures::{self, Found};
+use super::kits::{Kit, Mats, bases};
+use super::skins::{Asked, Near, Skin, Sought, seek};
+use crate::pictures::Found;
 use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Paint, Stage, View};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -45,20 +47,11 @@ enum Load {
     Online,
 }
 
-/// A picture that the materials name.
-struct Skin {
-    name: String,
-    found: Found,
-    /// The viewer has said how it went, and why it cannot be read.
-    done: bool,
-    error: Option<String>,
-}
-
 pub(super) struct ModelWindow {
     pub main: WeakEntity<Main>,
     /// Of the main window.
     home: AnyWindowHandle,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     hwnd: isize,
     pub item: Item,
     /// The models that were in the list it was opened from.
@@ -85,10 +78,11 @@ pub(super) struct ModelWindow {
     pub hint: Option<SharedString>,
     /// The same in the panel, where there is room below: which one, and whether the mouse has rested long enough.
     pub tipped: Option<((&'static str, usize), bool)>,
-    /// Only while the materials are shown.
-    skins: Vec<Skin>,
-    /// Files of the project with these names, and their keys.
-    near: Vec<Vec<(String, u64)>>,
+    pub sought: Sought,
+    pub asked_of: Asked,
+    pub mats: Mats,
+    /// A list of it that the press of now has closed.
+    pub menu_shut: Option<(usize, usize)>,
     /// The last search for pictures.
     search: u64,
     viewer: Option<Client>,
@@ -113,6 +107,7 @@ impl Main {
     /// Shows a model in a window of its own.
     pub(super) fn open_model(&mut self, rel: &str, cx: &mut Context<Self>) {
         let Some(item) = self.model_item(rel) else { return };
+        self.note_opened(rel);
         self.close_quick(cx);
         let mut list: Vec<String> = self.tabs.cur().items.iter().filter(|r| self.entry(r).is_some_and(|e| e.kind == Kind::Mesh)).cloned().collect();
         if !list.contains(&item.rel) {
@@ -135,12 +130,7 @@ impl Main {
         }
         let (main, home) = (cx.entity().downgrade(), self.home);
         self.coming = Some((item.clone(), list.clone()));
-        let paint = match self.layout.paint.as_deref() {
-            Some("materials") => Paint::Materials,
-            Some("slots") => Paint::Slots,
-            Some("colors") => Paint::Colors,
-            _ => Paint::Clay,
-        };
+        let paint = self.paint_of_models();
         let l = &self.layout;
         let look = Stage { paint, bones: l.bones, loops: l.loops, speed: l.speed, ..Default::default() };
         let start = self.open.as_ref().map(|o| (look.clone(), o.project.root.clone(), o.project.shared.viewer_light.clone().unwrap_or_default())).unwrap_or_default();
@@ -184,27 +174,13 @@ impl Main {
     /// Follows changes on disk.
     pub(super) fn sync_models(&mut self, cx: &mut Context<Self>) {
         for h in self.models.clone() {
-            let Ok((rel, names)) = h.read_with(cx, |w, _| (w.item.rel.clone(), w.names())) else { continue };
-            let (now, near) = (self.model_item(&rel), self.same_names(&names));
-            let _ = h.update(cx, |w, window, cx| w.follow(now, near, window, cx));
+            let Ok((rel, near, kits)) = h.update(cx, |w, _, _| { // reading one that is being closed would panic
+                let i = w.info.as_ref();
+                (w.item.rel.clone(), i.map(|i| self.near(&w.item.rel, i)).unwrap_or_default(), i.map(|i| self.kits(&bases(i, &w.sought))).unwrap_or_default())
+            }) else { continue };
+            let now = self.model_item(&rel);
+            let _ = h.update(cx, |w, window, cx| w.follow(now, near, kits, window, cx));
         }
-    }
-
-    /// Files of the project with each of these names, and their keys.
-    fn same_names(&self, names: &[String]) -> Vec<Vec<(String, u64)>> {
-        let mut v = vec![vec![]; names.len()];
-        if names.is_empty() {
-            return v;
-        }
-        for e in self.entries.values().filter(|e| e.kind != Kind::Dir) {
-            let n = e.name();
-            // Nearly all differ in length already, unless that changes with the case.
-            if !n.is_ascii() || names.iter().any(|x| x.len() == n.len()) {
-                let n = n.to_lowercase();
-                (0..names.len()).filter(|&i| names[i] == n).for_each(|i| v[i].push((e.rel.clone(), e.key)));
-            }
-        }
-        v
     }
 
     pub(super) fn redraw_models(&self, cx: &mut Context<Self>) {
@@ -266,7 +242,7 @@ impl ModelWindow {
         .detach();
         let stage = Stage { light: light.read(cx).light(), ..look };
         let mut w = Self {
-            light, panel, tab, playing: Default::default(), flaws: vec![], named: None, hint: None, tipped: None, skins: vec![], near: vec![], search: 0,
+            light, panel, tab, playing: Default::default(), flaws: vec![], named: None, hint: None, tipped: None, sought: Default::default(), asked_of: Default::default(), mats: Default::default(), menu_shut: None, search: 0,
             main, home, focus, hwnd, item: item.clone(), list, load: Load::Waiting, info: None, again: false, note: None, stage, sent: None, help: false,
             viewer: None, _events: None, child: 0, placed: Default::default(), seq: 0, since: std::time::Instant::now(), asked: std::time::Instant::now(),
         };
@@ -336,11 +312,13 @@ impl ModelWindow {
         self.note = None;
         let online = item.online;
         self.item = item;
+        self.asked_of = Default::default();
         if !self.again {
             (self.load, self.info) = (Load::Waiting, None);
             // What is said about collisions may come before the model itself.
-            (self.skins, self.near, self.flaws) = (vec![], vec![], vec![]);
+            (self.sought, self.flaws) = (Default::default(), vec![]);
             self.search += 1;
+            self.mats.another_model();
         }
         if online {
             self.load = Load::Online;
@@ -370,13 +348,14 @@ impl ModelWindow {
                     log(|| format!("texture {n} failed: {e}"));
                 }
                 let error = error.map(|e| unread(&e));
-                if let Some(s) = self.skins.get_mut(n).filter(|_| seq == self.seq) {
+                if let Some(s) = self.sought.told(n).filter(|_| seq == self.seq) {
                     (s.done, s.error) = (true, error);
-                    if self.skins.iter().all(|s| s.done || !matches!(s.found, Found::Here(_) | Found::Outside(_))) {
+                    if self.reading().is_none() {
                         log(|| format!("textures of {} in {} ms", self.item.rel, self.since.elapsed().as_millis()));
                     }
                 }
             }
+            ViewerEvent::Tones { path, tones } => self.asked_of.hear(path, tones.map_err(|e| unread(&e))),
             ViewerEvent::Frame { seq, .. } => if seq == self.seq {
                 self.frame_seen(e);
             },
@@ -443,11 +422,12 @@ impl ModelWindow {
         }
     }
 
-    fn follow(&mut self, now: Option<Item>, near: Vec<Vec<(String, u64)>>, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow(&mut self, now: Option<Item>, near: Near, kits: Vec<Option<Kit>>, window: &mut Window, cx: &mut Context<Self>) {
         match now {
             Some(i) if i.key != self.item.key => self.show(i, true, window, cx),
             Some(i) if i.online != self.item.online && self.load == Load::Online => self.show(i, false, window, cx),
-            Some(_) if near != self.near => self.find_skins_in(near, cx),
+            Some(_) if near != self.sought.near => self.find_skins_in(near, cx),
+            Some(_) if kits != self.sought.kits => self.take_kits(kits, cx),
             Some(_) => {}
             None => {
                 self.note = Some(words::GONE.into());
@@ -456,60 +436,74 @@ impl ModelWindow {
         }
     }
 
-    /// Names of the pictures that the materials are shown with.
-    fn names(&self) -> Vec<String> {
-        let shown = self.stage.paint == Paint::Materials && self.load == Load::Done;
-        self.info.iter().filter(|_| shown).flat_map(|i| &i.textures).map(|t| pictures::last(t).to_lowercase()).collect()
-    }
-
     fn find_skins(&mut self, cx: &mut Context<Self>) {
-        let names = self.names();
-        let near = self.main.read_with(cx, |m, _| m.same_names(&names)).unwrap_or_default();
+        let near = self.info.as_ref().and_then(|i| self.main.read_with(cx, |m, _| m.near(&self.item.rel, i)).ok()).unwrap_or_default();
         self.find_skins_in(near, cx);
     }
 
-    /// Looks for the pictures of the materials, if they are to be seen, and has the viewer read them.
-    fn find_skins_in(&mut self, near: Vec<Vec<(String, u64)>>, cx: &mut Context<Self>) {
+    pub(super) fn root(&self, cx: &App) -> PathBuf {
+        self.light.read(cx).root().to_path_buf()
+    }
+
+    /// What belongs to the pictures of the materials, as the list has it now.
+    pub(super) fn find_kits(&mut self, cx: &mut Context<Self>) {
+        let bases = self.info.as_ref().map(|i| bases(i, &self.sought)).unwrap_or_default();
+        let kits = self.main.read_with(cx, |m, _| m.kits(&bases)).unwrap_or_default();
+        self.take_kits(kits, cx);
+    }
+
+    fn take_kits(&mut self, kits: Vec<Option<Kit>>, cx: &mut Context<Self>) {
+        self.sought.kits = kits;
+        self.dress();
+        cx.notify();
+    }
+
+    /// Has the viewer read the pictures, if they are to be seen.
+    pub(super) fn dress(&mut self) {
+        if self.stage.paint == Paint::Materials && self.load == Load::Done {
+            let c = self.sought.textures(self.seq, &self.mats.said(&self.item.rel));
+            self.send(&c);
+        }
+    }
+
+    /// Looks for the pictures of the materials, and has the viewer read them if they are to be seen.
+    fn find_skins_in(&mut self, near: Near, cx: &mut Context<Self>) {
         self.search += 1;
-        let Some(i) = self.info.as_ref().filter(|i| self.stage.paint == Paint::Materials && self.load == Load::Done && !i.textures.is_empty()) else {
-            (self.skins, self.near) = (vec![], vec![]);
-            return cx.notify();
-        };
-        let (search, seq, names) = (self.search, self.seq, i.textures.clone());
-        self.near = near.clone();
-        let root = self.light.read(cx).root().to_path_buf();
+        // So that it is not looked for again as long as nothing changes.
+        self.sought.near = near.clone();
+        let Some(i) = self.info.clone().filter(|_| self.load == Load::Done) else { return };
+        let (search, seq, root) = (self.search, self.seq, self.root(cx));
         let (path, rel) = (self.item.path.clone(), self.item.rel.clone());
-        let job = cx.background_executor().spawn(async move {
-            let dir = rel.rsplit_once('/').map_or("", |r| r.0);
-            names.iter().zip(near).map(|(t, near)| {
-                let near: Vec<String> = near.into_iter().map(|n| n.0).collect();
-                Skin { name: pictures::last(t).into(), found: pictures::find(&root, &path, dir, t, &near), done: false, error: None }
-            }).collect::<Vec<_>>()
-        });
+        let job = cx.background_executor().spawn(async move { seek(&root, &path, &rel, &i, near) });
         cx.spawn(async move |this, cx| {
-            let skins = job.await;
+            let found = job.await;
             let _ = this.update(cx, |m, cx| if (m.search, m.seq) == (search, seq) {
-                m.send(&Cmd::Textures { seq, files: skins.iter().map(|s| match &s.found {
-                    Found::Here(p) | Found::Outside(p) => Some(p.clone()),
-                    _ => None,
-                }).collect() });
-                m.skins = skins;
-                cx.notify();
+                m.sought = found;
+                m.find_kits(cx);
             });
         })
         .detach();
+    }
+
+    /// Unfolds what is in a picture, or folds it.
+    pub(super) fn ask(&mut self, p: PathBuf, cx: &mut Context<Self>) {
+        if let Some(c) = self.asked_of.turn(p) {
+            self.send(&c);
+        }
+        cx.notify();
+    }
+
+    /// How many pictures are there, and how many there will be, while some are on their way.
+    fn reading(&self) -> Option<(usize, usize)> {
+        let v: Vec<bool> = self.sought.all().filter(|s| s.used && s.file().is_some() && self.stage.paint == Paint::Materials).map(|s| s.done).collect();
+        v.contains(&false).then(|| (v.iter().filter(|d| **d).count(), v.len()))
     }
 
     /// What the surface looks like, remembered for the next window.
     pub(super) fn paint(&mut self, p: Paint, cx: &mut Context<Self>) {
         self.change(|s| (s.look, s.paint) = (Look::Lit, p), cx);
         self.find_skins(cx);
-        let _ = self.main.update(cx, |m, _| m.layout.paint = match p {
-            Paint::Clay => None,
-            Paint::Materials => Some("materials".into()),
-            Paint::Slots => Some("slots".into()),
-            Paint::Colors => Some("colors".into()),
-        });
+        let _ = self.main.update(cx, |m, _| m.keep_paint(p));
     }
 
     pub(super) fn colored(&self) -> bool {
@@ -518,7 +512,8 @@ impl ModelWindow {
 
     /// What is wrong with pictures, with their names.
     pub(super) fn lacking(&self) -> Vec<(&'static str, Vec<String>)> {
-        let of = |f: &dyn Fn(&Skin) -> Option<String>| self.skins.iter().filter_map(f).collect::<Vec<_>>();
+        let seen = self.stage.paint == Paint::Materials;
+        let of = |f: &dyn Fn(&Skin) -> Option<String>| self.sought.all().filter(|s| seen && s.used).filter_map(f).collect::<Vec<_>>();
         let all = vec![
             (words::MISSING, of(&|s| (s.found == Found::Missing).then(|| s.name.clone()))),
             (words::UNREADABLE, of(&|s| s.error.as_ref().map(|e| fill(words::NAME_AND_WHY, &[&s.name, e])))),
@@ -583,6 +578,9 @@ impl ModelWindow {
 
     /// W, A, S, D, Q and E stay free: they fly while the right button is down.
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.key_in_mats(e, window, cx) {
+            return;
+        }
         let k = &e.keystroke;
         if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
             return;
@@ -634,8 +632,7 @@ impl ModelWindow {
         if let Some(h) = &self.hint {
             return vec![(h.to_string(), false)];
         }
-        let here: Vec<bool> = self.skins.iter().filter(|s| matches!(s.found, Found::Here(_) | Found::Outside(_))).map(|s| s.done).collect();
-        let reading = here.contains(&false).then(|| (fill(words::TEXTURES_LOADING, &[&here.iter().filter(|d| **d).count(), &here.len()]), false));
+        let reading = self.reading().map(|(n, all)| (fill(words::TEXTURES_LOADING, &[&n, &all]), false));
         let flat = self.stage.look == Look::Uv && self.info.as_ref().is_some_and(|i| i.uv_sets == 0);
         let note = if self.again { Some((words::RELOADING.into(), false)) } else if flat { Some((words::NO_UV.into(), true)) } else { self.note.clone().map(|n| (n, true)) };
         note.into_iter().chain(reading).collect()
@@ -657,7 +654,8 @@ impl ModelWindow {
             (d.when(slim, |d| d.px(s(5.0))).debug_selector(move || id.into()), on)
         };
         let mut looks = vec![];
-        for (id, word, paint, key) in [("lit", words::LIT, Paint::Clay, "1"), ("materials", words::TEXTURES, Paint::Materials, ""), ("slots", words::SLOTS, Paint::Slots, ""), ("colors", if slim { words::COLORS_SHORT } else { words::COLORS }, Paint::Colors, "")] {
+        for (id, word, paint) in panel::paints(slim) {
+            let key = if paint == Paint::Clay { "1" } else { "" };
             let off = paint == Paint::Colors && bare;
             let (d, on) = part(id, word, now(paint), off);
             let d = if off { d.hint(words::NO_COLORS, cx) } else { d.on_click(cx.listener(move |m, _, _, cx| m.paint(paint, cx))) };
@@ -737,6 +735,7 @@ impl Render for ModelWindow {
         div().size_full().flex().flex_col().bg(rgb(t.window)).text_color(rgb(t.text)).text_size(s(t.size)).line_height(relative(1.4)).font(t.font.clone())
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|m, _, window, cx| {
+                m.menu_shut = None;
                 if m.asked.elapsed() < QUIET {
                     window.prevent_default();
                     cx.stop_propagation();
@@ -762,10 +761,7 @@ impl ModelWindow {
 
     /// The files that the viewer was told to read.
     pub fn files(&self) -> Vec<Option<PathBuf>> {
-        self.skins.iter().map(|s| match &s.found {
-            Found::Here(p) | Found::Outside(p) => Some(p.clone()),
-            _ => None,
-        }).collect()
+        if self.stage.paint == Paint::Materials { self.sought.files() } else { vec![] }
     }
 
     /// The click that opened it is long over.

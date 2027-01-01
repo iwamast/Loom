@@ -6,10 +6,10 @@ use super::*;
 use std::time::{Duration, Instant};
 
 /// How long a movement takes. It is quick at first and ends gently.
-const TIME: Duration = Duration::from_millis(140);
+pub(super) const TIME: Duration = Duration::from_millis(140);
 
 /// How much of a way is left after `t`.
-fn left(t: Duration) -> f32 {
+pub(super) fn left(t: Duration) -> f32 {
     let x = (t.as_secs_f32() / TIME.as_secs_f32()).min(1.0);
     (1.0 - x).powi(3)
 }
@@ -42,14 +42,22 @@ struct State {
     /// Goes up with every new order. Other reasons to be elsewhere, like scrolling, move nothing.
     turn: usize,
     places: HashMap<String, Place>,
-    thrown: Option<(String, Point<Pixels>)>,
+    /// And in which drawing.
+    thrown: Vec<(String, Point<Pixels>, usize)>,
 }
 
 impl State {
+    fn enter(&mut self, key: &str, at: Bounds<Pixels>, since: Instant, from: Point<Pixels>) {
+        let (turn, frame) = (self.turn, self.frame);
+        if self.on && self.places.get(key).is_none_or(|p| p.frame + 1 < frame) {
+            self.places.insert(key.into(), Place { at, shift: Point::default(), from, since: Some(since), turn, frame });
+        }
+    }
+
     /// How far from its place in the layout something is painted now, and whether it is still moving.
     fn step(&mut self, key: &str, at: Bounds<Pixels>, shift: Point<Pixels>, now: Instant) -> (Point<Pixels>, bool) {
         let (frame, turn, on) = (self.frame, self.turn, self.on);
-        let thrown = self.thrown.take_if(|t| t.0 == key).map(|t| t.1);
+        let thrown = self.thrown.iter().position(|t| t.0 == key).map(|i| self.thrown.remove(i).1);
         let goal = at.origin + shift;
         let old = self.places.get(key).filter(|p| p.frame + 1 >= frame);
         let from = thrown.or_else(|| {
@@ -79,6 +87,9 @@ impl Slides {
         let x = &mut *self.0.borrow_mut();
         x.on = win::effects();
         x.frame += 1;
+        // Whoever did not come for it by now is not there.
+        let f = x.frame;
+        x.thrown.retain(|t| t.2 + 2 >= f);
         if x.places.len() > 500 {
             let f = x.frame;
             x.places.retain(|_, p| p.frame + 2 >= f);
@@ -90,9 +101,15 @@ impl Slides {
         self.0.borrow_mut().turn += 1;
     }
 
+    /// Whether anything moves at all.
+    pub fn on(&self) -> bool {
+        self.0.borrow().on
+    }
+
     /// The dragged one goes to its place from here.
     pub fn throw(&self, key: &str, from: Point<Pixels>) {
-        self.0.borrow_mut().thrown = Some((key.into(), from));
+        let f = self.0.borrow().frame;
+        self.0.borrow_mut().thrown.push((key.into(), from, f));
     }
 
     /// Where it is in the layout.
@@ -102,7 +119,30 @@ impl Slides {
     }
 
     pub fn wrap(&self, key: String, shift: Point<Pixels>, child: impl IntoElement) -> Slide {
-        Slide { key, shift, slides: self.clone(), child: child.into_any_element(), see: None }
+        Slide { key, shift, slides: self.clone(), child: child.into_any_element(), see: None, row: None, enter: None }
+    }
+
+    /// A layer that glides to whatever `at` tells while the window is laid out, below all that is drawn after it. At rest it
+    /// ends where the row ends that it belongs to, if that can be scrolled. Without a colour it only goes along.
+    pub fn under(&self, key: String, at: Target, row: Option<ScrollHandle>, color: Option<u32>, round: Pixels) -> impl IntoElement + use<> {
+        let slides = self.clone();
+        canvas(|_, _, _| {}, move |_, _, w, _| {
+            let Some(b) = at.get() else { return };
+            let (by, moving) = slides.0.borrow_mut().step(&key, b, Point::default(), Instant::now());
+            if moving {
+                w.request_animation_frame();
+            }
+            let Some(c) = color else { return };
+            let corners = Corners { top_left: round, top_right: round, ..Default::default() };
+            let mask = row.filter(|_| !moving).map(|r| ContentMask { bounds: r.bounds() });
+            w.with_content_mask(mask, |w| w.paint_quad(fill(b + by, rgb(c)).corner_radii(corners)));
+        }).absolute().size_0()
+    }
+
+    /// Where it is painted right now, if it is.
+    pub fn seen(&self, key: &str) -> Option<Bounds<Pixels>> {
+        let x = self.0.borrow();
+        x.places.get(key).filter(|p| p.frame + 1 >= x.frame).map(|p| Bounds::new(p.at.origin + p.shift + p.rest(Instant::now()), p.at.size))
     }
 
     #[cfg(test)]
@@ -110,6 +150,12 @@ impl Slides {
         self.0.borrow().places.get(key).map(|p| p.at.origin + p.shift + p.rest(Instant::now()))
     }
 }
+
+/// Where something is in the layout, once that is known.
+pub(super) type Target = Rc<Cell<Option<Bounds<Pixels>>>>;
+
+/// Whether something in a row has another width than before.
+pub(super) type Row = Rc<Cell<bool>>;
 
 type See = Box<dyn FnOnce(Bounds<Pixels>)>;
 
@@ -119,12 +165,27 @@ pub(super) struct Slide {
     slides: Slides,
     child: AnyElement,
     see: Option<See>,
+    row: Option<Row>,
+    enter: Option<(Instant, Point<Pixels>)>,
 }
 
 impl Slide {
     /// Tells its place in the layout, wherever it is painted.
     pub fn see(mut self, f: impl FnOnce(Bounds<Pixels>) + 'static) -> Self {
         self.see = Some(Box::new(f));
+        self
+    }
+
+    /// If it was not drawn until now, it comes from there, seen from its place, and is on its way since then.
+    pub fn enter(mut self, from: Option<(Instant, Point<Pixels>)>) -> Self {
+        self.enter = from;
+        self
+    }
+
+    /// It is one of a row, in which nothing glides from where one before it, or itself, gets another width: they would be
+    /// over each other on the way.
+    pub fn along(mut self, row: &Row) -> Self {
+        self.row = Some(row.clone());
         self
     }
 }
@@ -148,6 +209,16 @@ impl Element for Slide {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, at: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
         if let Some(f) = self.see.take() {
             f(at);
+        }
+        if let Some(r) = &self.row {
+            let mut x = self.slides.0.borrow_mut();
+            r.set(r.get() || x.places.get(&self.key).is_some_and(|p| (p.at.size.width - at.size.width).abs() > px(0.5)));
+            if r.get() {
+                x.places.remove(&self.key);
+            }
+        }
+        if let Some((since, from)) = self.enter {
+            self.slides.0.borrow_mut().enter(&self.key, at, since, from);
         }
         let (by, moving) = self.slides.0.borrow_mut().step(&self.key, at, self.shift, Instant::now());
         if moving {
@@ -221,6 +292,12 @@ impl Main {
     pub(super) fn release(&mut self) {
         if let Some(g) = self.grab.take() {
             self.slides.throw(&g.key, g.origin());
+            if g.key == tabs::tab_key(self.tabs.tab().id) {
+                self.slides.throw(tabs::FRONT, g.origin());
+            }
+            if let Some(p) = (0..self.parts()).find(|p| self.shown_shelf(*p).is_some_and(|t| g.key == shelf::tab_key(*p, t))) {
+                self.slides.throw(&shelf::front_key(p), g.origin());
+            }
         }
     }
 
@@ -267,7 +344,7 @@ mod tests {
         st.turn += 1;
         assert_eq!(at(&mut st, 80.0, 0.0, 500), (0.0, false));
         // Let go somewhere else.
-        st.thrown = Some(("a".into(), point(px(200.0), px(7.0))));
+        st.thrown.push(("a".into(), point(px(200.0), px(7.0)), 0));
         assert_eq!(at(&mut st, 80.0, 0.0, 600), (120.0, true));
         // Not seen for a while: it just is there.
         (st.frame, st.turn) = (st.frame + 5, st.turn + 1);

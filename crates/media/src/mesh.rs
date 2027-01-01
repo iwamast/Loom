@@ -1,6 +1,8 @@
+use crate::model::{Material, Named};
 use anyhow::{Result, anyhow, bail};
 use glam::Vec3;
 use std::io::BufRead;
+use std::ops::Range;
 use std::path::Path;
 
 #[repr(C)]
@@ -29,6 +31,18 @@ pub struct MeshData {
     pub materials: u32,
     /// Frames in a second, and the animations.
     pub clips: (f64, Vec<Clip>),
+    /// Only from `dressed`.
+    pub dress: Dress,
+}
+
+/// What the triangles are made of.
+#[derive(Default)]
+pub struct Dress {
+    pub materials: Vec<Material>,
+    /// Each only once; the materials name their places.
+    pub textures: Vec<Named>,
+    /// A material, if there is one, and the corners that have it. In their order, without gaps.
+    pub groups: Vec<(Option<u32>, Range<u32>)>,
 }
 
 /// Name, first and last frame.
@@ -52,17 +66,51 @@ fn finish(mut verts: Vec<Vertex>, parts: usize, vertices: usize, meters: bool) -
     if !(min.is_finite() && max.is_finite()) {
         bail!("non-finite positions");
     }
-    Ok(MeshData { verts, min, max, parts: parts as u32, vertices: vertices as u64, meters, uvs: vec![], uv_sets: 0, materials: 0, clips: Default::default() })
+    Ok(MeshData { verts, min, max, parts: parts as u32, vertices: vertices as u64, meters, uvs: vec![], uv_sets: 0, materials: 0, clips: Default::default(), dress: Default::default() })
 }
 
 /// `more` also reads UVs and counts materials.
 pub fn load(path: &Path, more: bool) -> Result<MeshData> {
+    read(path, more, false)
+}
+
+/// With UVs, and the triangles put together by their materials.
+pub fn dressed(path: &Path) -> Result<MeshData> {
+    let mut m = read(path, true, true)?;
+    // Without any material there may still be something known about the model.
+    if m.dress.materials.is_empty() && !m.dress.groups.is_empty() {
+        m.dress.materials.push(Material::default());
+        m.dress.groups.iter_mut().for_each(|g| g.0 = Some(0));
+    }
+    Ok(m)
+}
+
+fn read(path: &Path, more: bool, dress: bool) -> Result<MeshData> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
-        "fbx" => load_fbx(path, more),
-        "obj" => load_obj(path, more),
+        "fbx" => load_fbx(path, more, dress),
+        "obj" => load_obj(path, more, dress),
         _ => bail!("unsupported: {ext}"),
     }
+}
+
+/// Puts the triangles together by what `of` says of each.
+fn sorted(verts: &mut Vec<Vertex>, uvs: &mut Vec<[f32; 2]>, of: &[Option<u32>]) -> Vec<(Option<u32>, Range<u32>)> {
+    if of.windows(2).any(|w| w[0] > w[1]) {
+        let mut order: Vec<u32> = (0..of.len() as u32).collect();
+        order.sort_by_key(|i| of[*i as usize]);
+        fn take<T: Copy>(v: &[T], order: &[u32]) -> Vec<T> {
+            order.iter().flat_map(|i| v[*i as usize * 3..][..3].iter().copied()).collect()
+        }
+        *verts = take(verts, &order);
+        if !uvs.is_empty() {
+            *uvs = take(uvs, &order);
+        }
+    }
+    let mut n = std::collections::BTreeMap::<Option<u32>, u32>::new();
+    of.iter().for_each(|m| *n.entry(*m).or_default() += 3);
+    let mut at = 0;
+    n.into_iter().map(|(m, n)| { at += n; (m, at - n..at) }).collect()
 }
 
 /// Which sides of a triangle, given by corner numbers within its polygon of `n` corners, are real edges.
@@ -87,27 +135,37 @@ pub(crate) fn obj_materials(path: &Path) -> std::io::Result<Vec<String>> {
     Ok(names)
 }
 
-fn load_obj(path: &Path, more: bool) -> Result<MeshData> {
+fn load_obj(path: &Path, more: bool, dress: bool) -> Result<MeshData> {
     let file = path.to_path_buf();
-    let count = more.then(|| std::thread::spawn(move || obj_materials(&file)));
+    let count = (more && !dress).then(|| std::thread::spawn(move || obj_materials(&file)));
     let opts = tobj::LoadOptions { triangulate: false, ..Default::default() };
     // Materials are ignored: a missing .mtl must not fail the mesh.
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let (models, _) = tobj::load_obj_buf(&mut r, &opts, |_| Ok(Default::default()))?;
     let (mut verts, mut vertices, mut uvs, mut any) = (vec![], 0, vec![], false);
     let (jobs, _) = crate::roles::jobs(&models.iter().map(|m| crate::roles::named(&m.name)).collect::<Vec<_>>());
-    let models: Vec<_> = models.into_iter().zip(jobs).filter(|m| !m.1.solid && m.1.levels.start == 0).map(|m| m.0).collect();
-    let parts = models.len();
-    for m in models {
-        let m = m.mesh;
+    // If it was not read the same way, nothing is known about which face has what.
+    let faces = |m: &tobj::Mesh| if m.face_arities.is_empty() { m.indices.len() / 3 } else { m.face_arities.len() };
+    let lines = if dress { Some(crate::model::obj_lines(path)?).filter(|l| l.faces == models.iter().map(|m| faces(&m.mesh)).sum::<usize>()) } else { None };
+    let (mut parts, mut at_face, mut of) = (0, 0, vec![]);
+    for (m, job) in models.into_iter().zip(jobs) {
+        let (m, first) = (m.mesh, at_face);
+        at_face += faces(&m);
+        if job.solid || job.levels.start > 0 {
+            continue;
+        }
+        parts += 1;
         any |= !m.texcoord_indices.is_empty();
         vertices += m.positions.len() / 3;
         let at = |v: &[f32], i: usize| v.get(i * 3..i * 3 + 3).map(|s| [s[0], s[1], s[2]]);
-        // No arities means that every face is a triangle.
-        let faces = if m.face_arities.is_empty() { m.indices.len() / 3 } else { m.face_arities.len() };
         let mut begin = 0;
-        for f in 0..faces {
+        for f in 0..faces(&m) {
+            // No arities means that every face is a triangle.
             let n = m.face_arities.get(f).map_or(3, |&n| n as usize);
+            if let Some(l) = &lines {
+                let made = l.runs[..l.runs.partition_point(|r| r.0 <= first + f)].last().map(|r| r.1);
+                of.extend(std::iter::repeat_n(made, n.saturating_sub(2)));
+            }
             for i in 2..n {
                 let tri = [0, i - 1, i];
                 for c in tri {
@@ -126,8 +184,13 @@ fn load_obj(path: &Path, more: bool) -> Result<MeshData> {
         }
     }
     let materials = count.and_then(|c| c.join().ok()).and_then(|r| r.ok()).unwrap_or_default().len() as u32;
-    let uvs = if any { uvs } else { vec![] };
-    Ok(MeshData { uv_sets: any as u32, uvs, materials, ..finish(verts, parts, vertices, false)? })
+    let mut uvs = if any { uvs } else { vec![] };
+    let mut dress = Dress::default();
+    if let Some(l) = lines {
+        dress.groups = sorted(&mut verts, &mut uvs, &of);
+        (dress.materials, dress.textures) = crate::model::obj_looks(path, l);
+    }
+    Ok(MeshData { uv_sets: any as u32, uvs, materials, dress, ..finish(verts, parts, vertices, false)? })
 }
 
 /// Known without reading any curve. Those that hold none are left out.
@@ -147,7 +210,7 @@ pub fn clips(path: &Path) -> Result<(f64, Vec<Clip>)> {
     Ok(clips_of(&*ufbx::load_memory(&std::fs::read(path)?, opts).map_err(|e| anyhow!("ufbx: {}", e.description))?))
 }
 
-fn load_fbx(path: &Path, more: bool) -> Result<MeshData> {
+fn load_fbx(path: &Path, more: bool, dress: bool) -> Result<MeshData> {
     let opts = ufbx::LoadOpts {
         target_axes: ufbx::CoordinateAxes::right_handed_y_up(),
         target_unit_meters: 1.0,
@@ -163,6 +226,7 @@ fn load_fbx(path: &Path, more: bool) -> Result<MeshData> {
     let (mut parts, mut vertices) = (0, 0);
     let (mut uvs, mut uv_sets, mut materials) = (vec![], 0, std::collections::HashSet::new());
     let mended = crate::anim::mended(&scene);
+    let mut of = vec![];
     for (node, _) in scene.nodes.iter().zip(crate::roles::first_sight(&scene)).filter(|n| n.1) {
         let Some(mesh) = &node.mesh else { continue };
         parts += 1;
@@ -171,8 +235,14 @@ fn load_fbx(path: &Path, more: bool) -> Result<MeshData> {
         materials.extend(node.materials.iter().map(|m| m.element.element_id));
         let to_world = &crate::anim::placed(node, &mended);
         let nrm_m = ufbx::matrix_for_normals(to_world);
-        for &face in &mesh.faces {
+        for (f, &face) in mesh.faces.iter().enumerate() {
             let n = ufbx::triangulate_face_vec(&mut tri, mesh, face) as usize;
+            if dress {
+                // A mesh that is placed twice may have other materials there.
+                let slot = if f < mesh.face_material.len() { mesh.face_material[f] as usize } else { 0 };
+                let made = (slot < node.materials.len()).then(|| node.materials[slot].element.typed_id);
+                of.extend(std::iter::repeat_n(made, n));
+            }
             for (k, &ix) in tri[..n * 3].iter().enumerate() {
                 let t = &tri[k / 3 * 3..k / 3 * 3 + 3];
                 let e = edges([t[0], t[1], t[2]].map(|i| (i - face.index_begin) as usize), face.num_indices as usize);
@@ -190,8 +260,18 @@ fn load_fbx(path: &Path, more: bool) -> Result<MeshData> {
             }
         }
     }
-    let uvs = if uv_sets > 0 { uvs.into_iter().map(|v| [v.x as f32, v.y as f32]).collect() } else { vec![] };
-    Ok(MeshData { uvs, uv_sets: uv_sets as u32, materials: materials.len() as u32, clips: clips_of(&scene), ..finish(verts, parts, vertices, true)? })
+    let mut uvs: Vec<[f32; 2]> = if uv_sets > 0 { uvs.into_iter().map(|v| [v.x as f32, v.y as f32]).collect() } else { vec![] };
+    let mut worn = Dress::default();
+    if dress {
+        worn.groups = sorted(&mut verts, &mut uvs, &of);
+        for (m, _) in &mut worn.groups {
+            if let Some(id) = m {
+                worn.materials.push(crate::model::fbx_material(&scene.materials[*id as usize], &mut worn.textures));
+                *id = worn.materials.len() as u32 - 1;
+            }
+        }
+    }
+    Ok(MeshData { dress: worn, uvs, uv_sets: uv_sets as u32, materials: materials.len() as u32, clips: clips_of(&scene), ..finish(verts, parts, vertices, true)? })
 }
 
 #[cfg(test)]
@@ -209,6 +289,26 @@ mod tests {
         std::fs::write(&p, "v 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n").unwrap();
         let m = load(&p, true).unwrap();
         assert_eq!((m.uv_sets, m.materials, m.uvs.len()), (0, 0, 0));
+    }
+
+    #[test]
+    fn dressed_by_material() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("q.obj");
+        std::fs::write(d.path().join("q.mtl"), "newmtl b\nmap_Kd b.png\n").unwrap();
+        // A face with no material, two that take turns, and a collision in between.
+        std::fs::write(&p, "mtllib q.mtl\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\no x\nf 1/1 2/2 3/3\nusemtl a\nf 2/2 3/3 4/4\no UCX_x\nf 1/1 2/2 3/3\no y\nusemtl b\nf 1/1 2/2 3/3 4/4\nusemtl a\nf 3/3 4/4 1/1\n").unwrap();
+        let m = dressed(&p).unwrap();
+        assert_eq!(m.dress.groups, [(None, 0..3), (Some(0), 3..9), (Some(1), 9..15)]);
+        assert_eq!(m.dress.materials.iter().map(|m| (m.name.as_str(), m.base)).collect::<Vec<_>>(), [("a", None), ("b", Some(0))]);
+        assert_eq!((m.dress.textures[0].rel.as_str(), m.uvs.len(), m.parts), ("b.png", 15, 2));
+        assert_eq!((m.verts[3].pos, m.uvs[3], m.verts[6].pos), ([1.0, 0.0, 0.0], [1.0, 0.0], [1.0, 1.0, 0.0]));
+        // From elsewhere nothing changes.
+        assert!(load(&p, true).unwrap().dress.groups.is_empty());
+
+        let of = |n: &str| dressed(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/check").join(n)).unwrap();
+        let m = of("named.fbx");
+        assert_eq!(m.dress.groups.last().map(|g| g.1.end as usize), Some(m.verts.len()));
     }
 
     #[test]

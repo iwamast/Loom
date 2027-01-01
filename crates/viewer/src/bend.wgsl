@@ -61,3 +61,28 @@ fn pack(v: vec3<f32>) -> u32 {
     }
     now[i] = Corner(p.x, p.y, p.z, pack(n) | (c.nrm & 0xf0000000u));
 }
+
+// The same for where pictures run to the right, once they are needed. Shapes do not say anything about that.
+@group(0) @binding(8) var<storage, read> rights: array<u32>;
+@group(0) @binding(9) var<storage, read_write> rights_now: array<u32>;
+@compute @workgroup_size(256) fn lean(@builtin(global_invocation_id) at: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = at.x + at.y * groups.x * 256u;
+    if (i >= arrayLength(&ids)) { return; }
+    let id = ids[i];
+    if (id == 0xffffffffu) { return; }
+    let start = links[id].x;
+    let end = links[id + 1u].x;
+    if (start >= end) { return; }
+    var x = vec3(0.0); var y = vec3(0.0); var z = vec3(0.0);
+    for (var k = start; k < end; k++) {
+        let w = weights[k];
+        let m = joints[w.joint];
+        x += m.x.xyz * w.share; y += m.y.xyz * w.share; z += m.z.xyz * w.share;
+    }
+    let s = 1.0 / max(max(length(x), length(y)), max(length(z), 1e-30));
+    let t = unpack(rights[i]);
+    let o = vec3(dot(x, t), dot(y, t), dot(z, t)) * s;
+    // A joint that mirrors turns around which side is up.
+    let turned = select(0u, 0x10000000u, dot(x * s, cross(y * s, z * s)) < 0.0);
+    rights_now[i] = pack(o) | ((rights[i] & 0xf0000000u) ^ turned);
+}

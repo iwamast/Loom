@@ -37,10 +37,20 @@ impl Main {
             self.launch(r, How::Default, cx);
         }
         let anchor = self.tabs.cur().anchor.clone();
+        // A set is looked at as such, beginning with the picture in front.
+        let v = self.tabs.cur();
+        let set = v.lone_set().or(anchor.as_ref().filter(|a| v.selected.contains(*a)).and_then(|a| v.sets.all.get(a)));
+        if let Some((id, front)) = set.filter(|x| x.parts.iter().all(|p| look.contains(&p.rel))).map(|x| (x.entry.rel.clone(), x.front().to_string())) {
+            self.note_opened(&front);
+            return self.look_at(&id, false, cx);
+        }
         if let Some(r) = anchor.filter(|a| look.contains(a)).or(look.first().cloned()) {
             match self.entry(&r).map(|e| way(e.kind)) {
                 Some(Way::Model) => self.open_model(&r, cx),
-                _ => self.look_at(&r, false, cx),
+                _ => {
+                    self.note_opened(&r);
+                    self.look_at(&r, false, cx)
+                }
             }
         }
     }
@@ -50,6 +60,7 @@ impl Main {
         let path = o.project.abs(rel);
         let name = path.file_name().map_or(rel.to_string(), |n| n.to_string_lossy().into_owned());
         log(|| format!("opening {rel} {how:?}"));
+        self.note_opened(rel);
         self.note = (how != How::Ask).then(|| format!("開いています: {name}"));
         cx.notify();
         // Tests must not start what is installed here.

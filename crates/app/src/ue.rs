@@ -4,6 +4,7 @@
 //! The list is read by Maya and Arkitekt, too. Only the scripts write it; what is chosen here goes into the settings
 //! beside the `.uproject`.
 use anyhow::{Context, Result, bail};
+use clio_thumbnailer::looks::{Coat, Looks};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -35,6 +36,9 @@ pub struct Choice {
     /// The picture, if it is on this computer.
     #[serde(skip)]
     pub file: Option<PathBuf>,
+    /// When that was changed.
+    #[serde(skip)]
+    made: u64,
 }
 
 impl Choice {
@@ -42,6 +46,18 @@ impl Choice {
     pub fn key(&self) -> (&'static str, &str) {
         let kind = if self.texture.is_some() { "texture" } else { "color" };
         (kind, self.parameter.as_deref().or(self.texture.as_deref()).unwrap_or(""))
+    }
+
+    fn coat(&self) -> Option<Coat> {
+        // The stand-ins of Unreal itself say that nothing was chosen, as on a material that came in with a mesh.
+        if self.texture.as_ref().is_some_and(|t| ["/Engine/", "/InterchangeAssets/"].iter().any(|p| t.starts_with(p))) {
+            return None;
+        }
+        match (&self.file, self.color) {
+            (Some(p), _) => Some(Coat::Picture(p.clone(), self.made)),
+            (None, Some(c)) if self.texture.is_none() => Some(Coat::Color([16, 8, 0].map(|n| (screen(c) >> n) as u8))),
+            _ => None,
+        }
     }
 
     pub fn name(&self) -> String {
@@ -143,10 +159,23 @@ struct Entry {
     base_color_options: Vec<Choice>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct Slot {
+    slot: String,
+    /// As it was called in the file that the mesh came from.
+    imported: String,
+    #[serde(rename = "default")]
+    has: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct Listed {
     catalog_version: u64,
     materials: Vec<Entry>,
+    /// By their paths. Older lists do not have them.
+    #[serde(default)]
+    ue_meshes: HashMap<String, Vec<Slot>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -161,6 +190,7 @@ struct Rules {
 #[derive(Debug, Default)]
 pub struct Listing {
     pub materials: Vec<Material>,
+    meshes: Vec<(String, Vec<Slot>)>,
     /// When it was taken from Unreal.
     pub taken: Option<SystemTime>,
     pub placeholders: Vec<String>,
@@ -168,6 +198,37 @@ pub struct Listing {
     pub trouble: Option<String>,
     /// As the files were when they were read.
     pub stamp: Stamp,
+}
+
+impl Listing {
+    /// For the pictures of models.
+    pub fn looks(&self) -> Looks {
+        let mut l = Looks::default();
+        let mut by_path = HashMap::new();
+        for m in &self.materials {
+            if let Some(c) = m.now().and_then(Choice::coat) {
+                l.material(&m.name, c.clone());
+                by_path.insert(m.path.as_str(), c);
+            }
+        }
+        for (path, slots) in &self.meshes {
+            let slots = slots.iter().map(|s| (s.slot.clone(), s.imported.clone(), s.has.as_deref().and_then(|p| by_path.get(p).cloned())));
+            l.mesh(path.rsplit('/').next().unwrap_or(path), slots.collect());
+        }
+        l
+    }
+
+    /// Where Unreal has the materials of models.
+    pub fn places(&self) -> Looks<String> {
+        let mut l = Looks::default();
+        for m in &self.materials {
+            l.material(&m.name, m.path.clone());
+        }
+        for (path, slots) in &self.meshes {
+            l.mesh(path.rsplit('/').next().unwrap_or(path), slots.iter().map(|s| (s.slot.clone(), s.imported.clone(), s.has.clone())).collect());
+        }
+        l
+    }
 }
 
 pub type Stamp = [Option<SystemTime>; 2];
@@ -228,10 +289,12 @@ pub fn read(uproject: &Path) -> Result<Option<Listing>> {
     }
     let dir = out_dir(uproject);
     // The same picture is in many materials.
-    let mut known: HashMap<PathBuf, bool> = HashMap::new();
+    let mut known: HashMap<PathBuf, Option<u64>> = HashMap::new();
+    let time = |p: &Path| std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64));
     let mut find = |c: &mut Choice| {
         let all = c.source.iter().map(PathBuf::from).chain(c.png.iter().map(|p| dir.join(p.replace('/', "\\"))));
-        c.file = all.into_iter().find(|p| *known.entry(p.clone()).or_insert_with(|| p.is_file()));
+        let here = all.into_iter().find_map(|p| known.entry(p.clone()).or_insert_with(|| time(&p)).map(|t| (p, t)));
+        (c.file, c.made) = here.map_or((None, 0), |(p, t)| (Some(p), t));
     };
     let mut materials: Vec<Material> = all.materials.into_iter().map(|mut e| {
         e.base_color_options.iter_mut().for_each(&mut find);
@@ -253,7 +316,7 @@ pub fn read(uproject: &Path) -> Result<Option<Listing>> {
     materials.sort_by_cached_key(|m| (m.name.to_lowercase(), m.path.clone()));
     let taken = changed(&raw_file(uproject)).or(stamp[0]);
     let placeholders = rules.placeholder_folders.iter().map(|f| f.trim_end_matches('/').to_string()).collect();
-    Ok(Some(Listing { materials, taken, placeholders, trouble, stamp }))
+    Ok(Some(Listing { materials, meshes: all.ue_meshes.into_iter().collect(), taken, placeholders, trouble, stamp }))
 }
 
 /// Folders with textures that materials have, whether or not they are used.
@@ -483,6 +546,26 @@ mod tests {
         assert!(read(&up).is_err());
         fs::remove_file(list_file(&up)).unwrap();
         assert!(read(&up).unwrap().is_none() && read(&d.path().join("no.uproject")).is_err());
+    }
+
+    #[test]
+    fn looks_for_models() {
+        let d = tempfile::tempdir().unwrap();
+        let up = project(d.path(), None);
+        let list = list_file(&up);
+        let mut v: serde_json::Value = serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+        let l = read(&up).unwrap().unwrap();
+        let (solid, name) = l.materials.iter().find(|m| m.state() == State::Solid).map(|m| (m.path.clone(), m.name.clone())).unwrap();
+        v["ue_meshes"] = serde_json::json!({"/Game/E/SM_A": [{"slot": "Wall", "imported": "lambert2", "default": solid}, {"slot": "x", "imported": "x", "default": null}]});
+        fs::write(&list, v.to_string()).unwrap();
+        let all = read(&up).unwrap().unwrap();
+        let (l, p) = (all.looks(), all.places());
+        assert_eq!((p.of("", &name, false), p.of("SM_A", "lambert2", false), p.of("SM_A", "x", false)), (Some(&solid), Some(&solid), None));
+        assert!(matches!(l.of("nothing", &name, false), Some(Coat::Color(_))));
+        // The stand-in of Unreal is no look.
+        let c = |t: &str| Choice { texture: Some(t.into()), file: Some("D:/a.png".into()), ..Default::default() }.coat().is_some();
+        assert!(c("/Game/T/A.A") && !c("/Engine/EngineMaterials/DefaultDiffuse.DefaultDiffuse"));
+        assert_eq!((l.of("sm_a", "lambert2", false), l.of("SM_A", "x", false), l.of("SM_B", "lambert2", false)), (l.of("", &name, false), None, None));
     }
 
     #[test]

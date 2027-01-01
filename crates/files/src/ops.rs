@@ -425,6 +425,57 @@ pub fn rename(p: &Path, new: &str, root: Option<&Path>, host: &dyn Host) -> Outc
     r.out
 }
 
+/// Gives several files of one folder new names: all of them, or none. Nothing is asked and nothing is replaced.
+pub fn rename_all(items: &[(PathBuf, String)], root: Option<&Path>, host: &dyn Host) -> Outcome {
+    let mut r = Run::new(host, root);
+    let to = |i: usize| items[i].0.with_file_name(&items[i].1);
+    let mut seen = std::collections::HashSet::new();
+    for (i, (p, new)) in items.iter().enumerate() {
+        if let Err(e) = check_name(new) {
+            r.fail(p, e);
+        } else if !exists(p) {
+            r.fail(p, "見つかりません");
+        } else if !r.guarded(p) && (!seen.insert(new.to_lowercase()) || exists(&to(i)) && !same(p, &to(i))) {
+            r.fail(p, format!("「{new}」は、もうあります"));
+        }
+    }
+    if !r.out.failed.is_empty() {
+        return r.out;
+    }
+    let mut done = vec![];
+    for (i, (p, new)) in items.iter().enumerate().filter(|(_, (p, new))| name(p) != *new) {
+        host.progress(i as u64, items.len() as u64, new);
+        if r.stop() {
+            break;
+        }
+        if let Err(e) = move_file(p, &to(i)) {
+            r.fail(p, format!("{}（ほかの画像も元の名前に戻しました）", why(e)));
+            break;
+        }
+        host.moved(p, &to(i));
+        done.push((p.clone(), to(i)));
+    }
+    if r.out.failed.is_empty() && !r.out.cancelled {
+        r.out.made = (0..items.len()).map(to).collect();
+        r.out.steps = done.into_iter().map(|(from, to)| Step::Moved { from, to }).collect();
+        return r.out;
+    }
+    for (from, to) in done.into_iter().rev() {
+        match move_file(&to, &from) {
+            Ok(()) => host.moved(&to, &from),
+            // It can still be taken back by hand, or with Ctrl+Z.
+            Err(e) => {
+                r.fail(&to, format!("元の名前「{}」に戻せませんでした: {}", name(&from), why(e)));
+                r.out.steps.push(Step::Moved { from, to });
+            }
+        }
+    }
+    if let Some(f) = r.out.failed.first_mut().filter(|_| !r.out.steps.is_empty()) {
+        f.why = f.why.replace("（ほかの画像も元の名前に戻しました）", "");
+    }
+    r.out
+}
+
 pub fn new_folder(parent: &Path, host: &dyn Host) -> Outcome {
     let mut r = Run::new(host, None);
     let p = free(&parent.join("新しいフォルダー"));

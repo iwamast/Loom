@@ -13,6 +13,8 @@ pub struct Look {
     pub accent: u32,
     /// The window's background goes from one shade to another, and the side bar lets it through.
     pub gradient: bool,
+    /// Which of the colours of `theme::SCENES` it has then; without one it goes with the tint.
+    pub scene: String,
     /// The pane being worked in has a frame instead of a line on top.
     pub frame: bool,
     pub corners: String,
@@ -28,7 +30,7 @@ pub const ACCENT: u32 = 0x5f7ea3;
 
 impl Default for Look {
     fn default() -> Self {
-        Self { tint: "gray".into(), accent: ACCENT, gradient: false, frame: false, corners: "medium".into(), font: "default".into(), scale: 100, density: "standard".into() }
+        Self { tint: "gray".into(), accent: ACCENT, gradient: false, scene: String::new(), frame: false, corners: "medium".into(), font: "default".into(), scale: 100, density: "standard".into() }
     }
 }
 
@@ -73,7 +75,7 @@ impl Remember {
 }
 
 /// Id, name, and whether it is in the bar below the files.
-pub const PARTS: [(&str, &str, bool); 12] = [
+pub const PARTS: [(&str, &str, bool); 13] = [
     ("back", "戻る", false),
     ("forward", "進む", false),
     ("up", "上へ", false),
@@ -84,6 +86,7 @@ pub const PARTS: [(&str, &str, bool); 12] = [
     ("split-v", "上下に分割", false),
     ("apart", "別々のタブに分ける", false),
     ("close", "ペインを閉じる", false),
+    ("sets", "テクスチャをまとめる", true),
     ("view", "表示の切り替え", true),
     ("size", "サムネイルのサイズ", true),
 ];
@@ -151,10 +154,14 @@ pub struct Settings {
     pub remember: Remember,
     /// Folders of the tree can be put in an order by hand.
     pub tree_order: bool,
+    /// The tree is not unfolded down to the folder that is open.
+    pub tree_still: bool,
     pub keys: Keys,
     pub list: ListLook,
     /// Hidden files and folders are shown.
     pub hidden: bool,
+    /// Models are drawn without their materials.
+    pub gray_models: bool,
     /// Extensions of the filters that the user changed.
     pub kinds: crate::filter::Exts,
     /// Colours that the user made, the last one first.
@@ -233,7 +240,7 @@ mod tests {
         let mut b: Bars = serde_json::from_str(r#"{"top":["filter","path","filter","view","new thing","back"],"bottom":[],"off":["path","size","up"]}"#).unwrap();
         b.tidy();
         assert_eq!(b.top.join(" "), "filter path back forward star split-h split-v apart close");
-        assert_eq!((b.bottom.join(" "), b.off.join(" ")), ("view".into(), "size up".into()));
+        assert_eq!((b.bottom.join(" "), b.off.join(" ")), ("sets view".into(), "size up".into()));
         let mut b = Bars::default();
         b.tidy();
         assert_eq!(b, Bars::default());

@@ -334,6 +334,8 @@ enum Test {
     Time(i64),
     Res(u32),
     Tris(u64),
+    Place(Word),
+    Texture(Word),
 }
 
 pub struct Check {
@@ -348,6 +350,9 @@ fn test(c: &Cond) -> Result<Test, &'static str> {
     Ok(match c.look {
         Look::Name if v.is_empty() => return Err("名前に含む文字を入れてください"),
         Look::Name => Test::Name(Word::new(&v)),
+        Look::Place | Look::Texture if v.is_empty() => return Err("文字を入れてください"),
+        Look::Place => Test::Place(Word::new(&v.replace('\\', "/"))),
+        Look::Texture => Test::Texture(Word::new(&v)),
         Look::Tag => Test::Tag(v),
         Look::Kind => match KIND_IDS.iter().enumerate().filter(|(_, k)| v.split(',').any(|x| x == **k)).fold(0, |m, (i, _)| m | 1 << i) {
             0 => return Err("種類を選んでください"),
@@ -378,6 +383,18 @@ impl Check {
             Test::Time(n) => (now - e.mtime <= *n) != *other,
             Test::Res(n) => number(longest(e).map(u64::from), *n as u64, *other),
             Test::Tris(n) => number(e.meta.triangles, *n, *other),
+            Test::Place(_) | Test::Texture(_) => false,
+        };
+        if self.any { self.tests.iter().any(ok) } else { self.tests.iter().all(ok) }
+    }
+
+    /// The same for a material of Unreal. `texture` is empty for a colour.
+    pub fn takes(&self, name: &str, path: &str, texture: &str) -> bool {
+        let ok = |(t, other): &(Test, bool)| match t {
+            Test::Name(w) => w.matches(&fold(name)) != *other,
+            Test::Place(w) => w.matches(&fold(path)) != *other,
+            Test::Texture(w) => w.matches(&fold(texture)) != *other,
+            _ => false,
         };
         if self.any { self.tests.iter().any(ok) } else { self.tests.iter().all(ok) }
     }

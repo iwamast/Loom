@@ -62,6 +62,19 @@ pub struct Meta {
     pub vertices: Option<u64>,
     pub parts: Option<u32>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dress: Option<Box<Dress>>,
+}
+
+/// What a model has on in its picture.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dress {
+    pub materials: Vec<String>,
+    /// Another number would mean another picture.
+    pub sign: u64,
+    /// Names of the pictures that the file asks for, in small letters.
+    pub pictures: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -119,6 +132,47 @@ fn time(t: std::io::Result<std::time::SystemTime>) -> i64 {
     t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| (d.as_nanos() / 100) as i64)
 }
 
+/// Whether nothing would be left.
+pub fn hides_all(pattern: &str) -> bool {
+    pattern.contains('*') && pattern.chars().all(|c| "*?./\\ ".contains(c))
+}
+
+/// `*` stands for anything within a name, `?` for one letter. Neither can be in a name on Windows.
+fn fits(pattern: &str, name: &str) -> bool {
+    if !pattern.contains(['*', '?']) {
+        return pattern == name;
+    }
+    let (p, n): (Vec<char>, Vec<char>) = (pattern.chars().collect(), name.chars().collect());
+    // Where to go on when the last `*` has to stand for one letter more.
+    let (mut i, mut j, mut again) = (0, 0, None);
+    while j < n.len() {
+        if p.get(i) == Some(&'*') {
+            again = Some((i, j));
+            i += 1;
+        } else if p.get(i).is_some_and(|c| *c == '?' || *c == n[j]) {
+            (i, j) = (i + 1, j + 1);
+        } else if let Some((a, b)) = again {
+            again = Some((a, b + 1));
+            (i, j) = (a + 1, b + 1);
+        } else {
+            return false;
+        }
+    }
+    p[i..].iter().all(|c| *c == '*')
+}
+
+/// `**` stands for any number of folders, also none.
+fn fits_path(pattern: &str, rel: &str) -> bool {
+    fn go(p: &[&str], r: &[&str]) -> bool {
+        match (p.first(), r.first()) {
+            (Some(&"**"), _) => go(&p[1..], r) || !r.is_empty() && go(p, &r[1..]),
+            (Some(a), Some(b)) => fits(a, b) && go(&p[1..], &r[1..]),
+            (a, b) => a.is_none() && b.is_none(),
+        }
+    }
+    if pattern.contains(['*', '?']) { go(&pattern.split('/').collect::<Vec<_>>(), &rel.split('/').collect::<Vec<_>>()) } else { pattern == rel }
+}
+
 /// What is left out: hidden files as in the Explorer, and what the user names. All in lower case.
 #[derive(Default)]
 struct Skip {
@@ -127,15 +181,16 @@ struct Skip {
     names: Vec<String>,
     /// From the root, for those that were given with a `/`.
     paths: Vec<String>,
+    list: crate::ignore::List,
 }
 
 impl Skip {
     fn new(p: &Project) -> Self {
-        let mut s = Self { hidden: p.hidden, ..Self::default() };
+        let mut s = Self { hidden: p.hidden, list: crate::ignore::List::new(p.exclude_file.as_ref().map(|f| p.abs(f)).as_deref(), &p.root), ..Self::default() };
         for x in p.shared.ignore.iter().chain(&p.exclude) {
             let x = x.trim().replace('\\', "/").to_lowercase();
             let path = x.trim_matches('/');
-            if path.is_empty() {
+            if path.is_empty() || hides_all(path) {
                 continue;
             }
             if x.contains('/') { s.paths.push(path.into()) } else { s.names.push(x) }
@@ -143,11 +198,11 @@ impl Skip {
         s
     }
 
-    fn hits(&self, rel: &str) -> bool {
+    fn hits(&self, rel: &str, dir: impl Fn() -> bool) -> bool {
         let rel = rel.to_lowercase();
         let n = rel.rsplit('/').next().unwrap();
         // Our own, half written: files being unpacked (crates/files/src/archive.rs) and the shared settings.
-        n.starts_with(".cliotheca-tmp-") || n.starts_with("cliotheca.project.json.") || self.names.iter().any(|x| x == n) || self.paths.contains(&rel)
+        n.starts_with(".cliotheca-tmp-") || n.starts_with("cliotheca.project.json.") || self.names.iter().any(|x| fits(x, n)) || self.paths.iter().any(|x| fits_path(x, &rel)) || self.list.hits(&rel, dir)
     }
 
     fn unseen(&self, attributes: u32) -> bool {
@@ -165,7 +220,7 @@ fn scan(dir: &Path, rel: &str, skip: &Skip) -> std::io::Result<Vec<Found>> {
         let Ok(m) = e.metadata() else { continue };
         // Links and junctions are skipped: they can loop back into the project.
         let rel = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-        if m.is_symlink() || skip.unseen(m.file_attributes()) || skip.hits(&rel) {
+        if m.is_symlink() || skip.unseen(m.file_attributes()) || skip.hits(&rel, || m.is_dir()) {
             continue;
         }
         out.push(if m.is_dir() {
@@ -345,6 +400,11 @@ impl Catalog {
         self.skip = Skip::new(p);
     }
 
+    /// The text file with what is left out was changed.
+    pub fn skip_changed(&self) -> bool {
+        self.skip.list.stale()
+    }
+
     /// Reads everything anew. Files that are the same keep their picture and the day they came.
     pub fn rebuild(&mut self) -> Result<Delta> {
         let old = std::mem::take(&mut self.entries);
@@ -372,8 +432,9 @@ impl Catalog {
     }
 
     /// All pictures are to be made again.
-    pub fn forget_thumbs(&mut self) -> Result<Vec<Entry>> {
-        let all: Vec<_> = self.entries.values().filter(|e| !matches!(e.thumb, ThumbState::None | ThumbState::Pending)).map(|e| Entry { thumb: ThumbState::Pending, ..e.clone() }).collect();
+    /// Those that `f` is true for are to be made again.
+    pub fn forget_thumbs(&mut self, f: impl Fn(&Entry) -> bool) -> Result<Vec<Entry>> {
+        let all: Vec<_> = self.entries.values().filter(|e| f(e) && !matches!(e.thumb, ThumbState::None | ThumbState::Pending)).map(|e| Entry { thumb: ThumbState::Pending, ..e.clone() }).collect();
         self.write_all(&all)?;
         Ok(all)
     }
@@ -447,7 +508,7 @@ impl Catalog {
         for p in paths {
             let Ok(rel) = p.strip_prefix(&self.root) else { continue };
             let rel = rel.to_string_lossy().replace('\\', "/");
-            if rel.match_indices('/').map(|(i, _)| i).chain([rel.len()]).any(|i| self.skip.hits(&rel[..i])) {
+            if rel.match_indices('/').map(|(i, _)| i).chain([rel.len()]).any(|i| self.skip.hits(&rel[..i], || i < rel.len() || p.is_dir())) {
                 continue;
             }
             dirs.insert(parent(&rel).to_string());
@@ -721,11 +782,24 @@ mod tests {
     }
 
     #[test]
+    fn wildcards() {
+        let all = |p: &str, v: &[&str]| v.iter().map(|n| fits(p, n)).collect::<Vec<_>>();
+        assert_eq!(all("*.tmp", &["a.tmp", ".tmp", "a.tmp.png", "tmp"]), [true, true, false, false]);
+        assert_eq!(all("*_old*", &["a_old", "a_old_b_old.x", "old"]), [true, true, false]);
+        assert_eq!(all("v??", &["v01", "v1", "v001"]), [true, false, false]);
+        assert_eq!(all("岩*a*b", &["岩ab", "岩xaxbxb", "岩ba"]), [true, true, false]);
+        let all = |p: &str, v: &[&str]| v.iter().map(|n| fits_path(p, n)).collect::<Vec<_>>();
+        assert_eq!(all("env/*/old", &["env/a/old", "env/old", "env/a/b/old"]), [true, false, false]);
+        assert_eq!(all("env/**/*.bak", &["env/a.bak", "env/a/b/c.bak", "a.bak", "env/a"]), [true, true, false, false]);
+        assert_eq!(["*", "**/*", "*.*", "/", "*.a", ".git"].map(hides_all), [true, true, true, false, false, false]);
+    }
+
+    #[test]
     fn leaving_out_and_rebuilding() {
         let mut t = setup();
         let old = t.c.entries().clone();
         t.c.set_thumb("Tex/a.png", old["Tex/a.png"].key, ThumbState::Ready, None).unwrap();
-        t.p.exclude = vec!["*".into(), "C.hda".into(), "tex/SUB/".into(), " ".into()];
+        t.p.exclude = vec!["*".into(), "?.HDA".into(), "t*/SUB/".into(), " ".into()];
         t.c.set_skip(&t.p);
         assert_eq!(t.c.sync_all().unwrap().removed.len(), 3);
         assert_eq!(names(&t.c), ["Tex", "Tex/a.png"]);
@@ -733,12 +807,27 @@ mod tests {
         let d = [t.p.abs("Tex/Sub/new.png")];
         assert!(t.c.sync_paths(&d).unwrap().is_empty());
         t.p.exclude.clear();
+        // From a text file, which is read again when it is written.
+        fs::write(t.p.abs("no.txt"), "*.fbx\n*.hda\n!c.hda\nno.txt\n").unwrap();
+        t.p.exclude_file = Some("no.txt".into());
+        t.c.set_skip(&t.p);
+        t.c.sync_all().unwrap();
+        assert_eq!(names(&t.c), ["Tex", "Tex/Sub", "Tex/Sub/new.png", "Tex/a.png", "Tex/c.hda"]);
+        assert!(!t.c.skip_changed());
+        fs::write(t.p.abs("no.txt"), "Sub/").unwrap();
+        assert!(t.c.skip_changed());
+        t.c.set_skip(&t.p);
+        t.c.sync_all().unwrap();
+        assert_eq!(names(&t.c), ["Tex", "Tex/a.png", "Tex/c.hda", "no.txt"]);
+        assert!(t.c.sync_paths(&[t.p.abs("Tex/Sub"), t.p.abs("Tex/Sub/new.png")]).unwrap().is_empty());
+        fs::remove_file(t.p.abs("no.txt")).unwrap();
+        t.p.exclude_file = None;
         t.c.set_skip(&t.p);
         let d = t.c.rebuild().unwrap();
-        assert!(d.removed.is_empty() && d.upserted.len() == 6);
+        assert_eq!((d.removed, d.upserted.len()), (vec!["no.txt".to_string()], 6));
         assert_eq!((t.c.entries()["Tex/a.png"].thumb, t.c.entries()["Tex/a.png"].added), (ThumbState::Ready, old["Tex/a.png"].added));
         check(&mut t);
-        let v = t.c.forget_thumbs().unwrap();
+        let v = t.c.forget_thumbs(|_| true).unwrap();
         assert!(v.len() == 1 && v[0].thumb == ThumbState::Pending);
         check(&mut t);
     }

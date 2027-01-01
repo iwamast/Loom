@@ -327,7 +327,7 @@ fn context_menus(cx: &mut TestAppContext) {
     let at = u.row(0, "a.txt");
     let v = u.right_click(at);
     assert_eq!(u.main.read_with(u.cx, |m, _| m.selection()), ["a.txt"]);
-    assert!(has(&v, "rename") && !has(&v, "tool:bru") && has(&v, "tag") && !has(&v, "to-copy") && !has(&v, "unpack") && !has(&v, "open-tab") && v.last().unwrap() == "edit", "{v:?}");
+    assert!(has(&v, "rename") && !has(&v, "tool:bru") && has(&v, "tag") && !has(&v, "to-copy") && !has(&v, "unpack") && !has(&v, "open-tab") && !has(&v, "edit"), "{v:?}");
     u.keys("escape");
     let at = u.row(0, "b.zip");
     assert!(has(&u.right_click(at), "unpack-here"));
@@ -562,7 +562,7 @@ fn renaming_tags(cx: &mut TestAppContext) {
     assert_eq!(u.tags("a.txt"), ["stone"]);
     // Merged from the menu.
     let at = u.side(SideRow::Tag("stone".into()));
-    assert_eq!(u.right_click(at), ["tag-filter", "tag-name", "-", "edit"]);
+    assert_eq!(u.right_click(at), ["tag-filter", "tag-name"]);
     u.pick("tag-name");
     u.cx.simulate_input("岩");
     u.keys("enter");
@@ -1018,7 +1018,7 @@ fn the_middle_button(cx: &mut TestAppContext) {
     click(&mut u, at, 0.0);
     assert_eq!(tabs(&mut u), (vec!["".into(), "C".into(), "A/B".into(), "C".into(), "A".into()], 0));
     // On a tab it closes that one.
-    let at = u.main.read_with(u.cx, |m, _| m.tab_scroll.bounds_for_item(1).unwrap().center());
+    let at = u.main.read_with(u.cx, |m, _| m.tab_place(1));
     click(&mut u, at, 0.0);
     assert_eq!(tabs(&mut u), (vec!["".into(), "A/B".into(), "C".into(), "A".into()], 0));
 }
@@ -1099,10 +1099,10 @@ fn tabs_become_panes(cx: &mut TestAppContext) {
     u.settle();
     assert_eq!(state(&mut u), is(&["A", "B", "A|"], 1, 0, false));
     assert_eq!(u.main.read_with(u.cx, |m, _| (m.tabs.cur().selected.len(), m.tabs.cur().items.len())), (1, 1));
-    // By a right click, on a tab behind; a tab of one pane has no such menu.
+    // By a right click, on a tab behind; a tab of one pane has no such entry.
     let at = tab(&mut u, 2);
     let ids = u.right_click(at);
-    assert_eq!(ids, ["apart"]);
+    assert_eq!(ids, ["tab-pin", "tab-save", "apart", "-", "tab-close"]);
     u.pick("apart");
     u.settle();
     assert_eq!(state(&mut u), is(&["A", "B", "A", ""], 1, 0, false));
@@ -1161,6 +1161,72 @@ fn the_shelf_makes_way_for_rows(cx: &mut TestAppContext) {
     // Folded by hand it stays so.
     turn(&mut u);
     assert_eq!([high(&mut u, 800.0), high(&mut u, 300.0), high(&mut u, 800.0)], [(false, false); 3]);
+}
+
+#[gpui::test]
+fn what_is_in_front_glides(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt"]);
+    crate::win::EFFECTS.set(true);
+    let at = |u: &mut Ui, key: &str| u.main.read_with(u.cx, |m, _| m.slides.drawn(key));
+    let place = |u: &mut Ui, key: &str| u.main.read_with(u.cx, |m, _| m.slides.place(key)).map(|b| b.origin);
+    let rest = |u: &mut Ui| {
+        std::thread::sleep(Duration::from_millis(160));
+        u.main.update(u.cx, |_, cx| cx.notify());
+        u.settle();
+    };
+    rest(&mut u);
+    let first = place(&mut u, tabs::FRONT).unwrap();
+    // To the tab of the settings, and back when that is closed: it shrinks away.
+    u.keys("ctrl-,");
+    let own = place(&mut u, tabs::SETUP).unwrap();
+    assert_eq!(place(&mut u, tabs::FRONT), Some(own));
+    assert!(own.x > first.x);
+    rest(&mut u);
+    assert_eq!(at(&mut u, tabs::FRONT), Some(own));
+    u.main.update(u.cx, |m, cx| m.close_setup(cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.tab_gone.is_some()));
+    u.settle();
+    assert_eq!(place(&mut u, tabs::FRONT), Some(first));
+    rest(&mut u);
+    assert_eq!((at(&mut u, tabs::FRONT), u.main.read_with(u.cx, |m, _| m.tab_gone.is_some())), (Some(first), false));
+    // Where the tabs get another width, none is over another on the way.
+    let wide = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.tab_bounds(0).unwrap().size.width);
+    let (full, mut opened) = (wide(&mut u), 0);
+    while wide(&mut u) > full * 0.95 {
+        opened += 1;
+        assert!(opened < 30);
+        u.main.update(u.cx, |m, cx| m.open_tab("B".into(), cx));
+        u.settle();
+    }
+    rest(&mut u);
+    let squeezed = wide(&mut u);
+    u.main.update(u.cx, |m, cx| m.close_one(m.tabs.list[1].id, cx));
+    u.settle();
+    assert!(wide(&mut u) > squeezed);
+    let keys: Vec<_> = u.main.read_with(u.cx, |m, _| m.tabs.list.iter().map(|t| tabs::tab_key(t.id)).chain(["add-tab".to_string()]).collect());
+    for k in &keys {
+        assert_eq!(at(&mut u, k), place(&mut u, k), "{k}");
+    }
+    // Another shelf comes from the side of its tab.
+    let ids = u.main.update(u.cx, |m, cx| {
+        let v: Vec<u64> = m.shelves.edit(|s| Some(vec![s.add_tab(), s.add_tab()])).unwrap().unwrap();
+        v.iter().for_each(|t| m.open_in(0, *t));
+        cx.notify();
+        v
+    });
+    rest(&mut u);
+    let came = |u: &mut Ui, t: u64| {
+        u.main.update(u.cx, |m, cx| {
+            m.open_in(0, t);
+            cx.notify();
+            m.shelf.came[0].map(|c| c.1)
+        })
+    };
+    assert_eq!((came(&mut u, ids[0]), came(&mut u, ids[1])), (Some(-1.0), Some(1.0)));
+    rest(&mut u);
+    assert_eq!(came(&mut u, ids[1]), None);
+    let key = format!("shelf 0 {}", ids[1]);
+    assert_eq!(place(&mut u, "shelf-front 0"), place(&mut u, &key));
 }
 
 #[gpui::test]
@@ -1542,7 +1608,7 @@ fn links_out_of_the_project(cx: &mut TestAppContext) {
     u.until("loose", |m| m.trouble(&rel("Rocks")) == Some(Loose) && m.trouble(&rel("top.png")).is_none());
     u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Shelf(tab), vec![rel("Rocks")], point(px(100.0), px(100.0)), w, cx));
     let ids = u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).filter(|r| r != "-").collect::<Vec<_>>().join(" "));
-    assert_eq!(ids, "label bar-here gap-here unshelve open copy copy-path reveal windows edit");
+    assert_eq!(ids, "label bar-here gap-here unshelve open copy copy-path reveal windows");
     u.keys("escape");
     open(&mut u, Link::Shelf(tab), &rel("top.png"));
     assert!(u.main.read_with(u.cx, |m, _| m.quick.is_open()));
@@ -1595,7 +1661,7 @@ fn sections_of_the_side_bar(cx: &mut TestAppContext) {
 #[gpui::test]
 fn own_filters_and_what_folders_offer(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["A/B/rock.png", "A/rock.fbx", "tree.png", "rock.png"]);
-    u.main.update_in(u.cx, |m, w, cx| m.open_form(0, w, cx));
+    u.main.update_in(u.cx, |m, w, cx| m.open_form(0, false, w, cx));
     u.settle();
     // Nothing is saved without a name.
     u.keys("enter");
@@ -1631,9 +1697,9 @@ fn own_filters_and_what_folders_offer(cx: &mut TestAppContext) {
     u.main.update(u.cx, |m, cx| m.set_offers("A/B", None, cx));
     assert_eq!(sees(&mut u, "A/B"), (false, true));
     // Copied, and deleted with a way back.
-    u.main.update(u.cx, |m, cx| m.copy_filter(id, cx));
+    u.main.update(u.cx, |m, cx| m.copy_filter(id, false, cx));
     assert!(u.main.read_with(u.cx, |m, _| m.mine.list.iter().any(|f| f.name == "岩の絵 のコピー")));
-    u.main.update(u.cx, |m, cx| m.delete_filter(id, cx));
+    u.main.update(u.cx, |m, cx| m.delete_filter(id, false, cx));
     assert!(u.main.read_with(u.cx, |m, _| !m.mine.list.iter().any(|f| f.id == id)));
     u.main.update(u.cx, |m, cx| m.undo(false, cx));
     assert!(u.main.read_with(u.cx, |m, _| m.mine.list.iter().any(|f| f.id == id)));
@@ -2313,6 +2379,17 @@ fn leaving_out_folders(cx: &mut TestAppContext) {
     u.main.update(u.cx, |m, cx| m.include("/old", cx));
     u.until("back", |m| m.indexed && m.entries.contains_key("old/b.png"));
     assert_eq!(u.tags("old/b.png"), ["x"]);
+    // A text file does it as well, as soon as it is saved, and stays when it is not used any more.
+    let list = u.main.update(u.cx, |m, cx| m.new_list(cx)).unwrap();
+    assert_eq!(list, u.root.join("loomignore.txt"));
+    u.until("told of", |m| m.indexed && m.entries.contains_key("loomignore.txt") && m.open.as_ref().unwrap().project.exclude_file.as_deref() == Some("loomignore.txt"));
+    assert!(u.main.read_with(u.cx, |m, _| m.entries.contains_key("old/b.png")));
+    fs::write(&list, "old/\n!/old/\n").unwrap();
+    u.until("left out by it", |m| m.indexed && !m.entries.contains_key("C/old/c.png"));
+    assert!(u.main.read_with(u.cx, |m, _| m.entries.contains_key("old/b.png")));
+    u.main.update(u.cx, |m, cx| m.exclude_by(None, cx));
+    u.until("back again", |m| m.indexed && m.entries.contains_key("C/old/c.png"));
+    assert!(list.is_file());
     u.main.read_with(u.cx, |m, _| m.open.as_ref().unwrap().engine.rebuild());
     u.main.update(u.cx, |m, _| m.note = Some(stores::READING.into()));
     u.until("said so", |m| m.indexed && m.note.as_deref() == Some("再読み込みが終わりました"));
@@ -2572,8 +2649,8 @@ fn root_and_programs_on_the_shelf(cx: &mut TestAppContext) {
         u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Shelf(tab), vec![p.into()], point(px(100.0), px(100.0)), w, cx));
         u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).filter(|r| r != "-").collect::<Vec<_>>().join(" "))
     };
-    assert_eq!(ids(&mut u, &exe), "label bar-here gap-here unshelve open copy-path reveal windows edit");
-    assert_eq!(ids(&mut u, clio_catalog::ROOT), "label bar-here gap-here unshelve open open-tab paste copy-path copy-var reveal windows edit");
+    assert_eq!(ids(&mut u, &exe), "label bar-here gap-here unshelve open copy-path reveal windows");
+    assert_eq!(ids(&mut u, clio_catalog::ROOT), "label bar-here gap-here unshelve open open-tab paste copy-path copy-var reveal windows");
     u.keys("escape");
     // Gone, and shown as such.
     fs::remove_file(far.join("Tool X.exe")).unwrap();
@@ -2822,7 +2899,7 @@ impl Ui<'_> {
     /// The names in the menu, without lines and what is always there.
     fn shown(&mut self, on: context::On, rels: &[&str]) -> String {
         self.menu_on(on, rels);
-        let v = self.menu().into_iter().map(|r| r.0).filter(|r| r != "-" && r != "edit").collect::<Vec<_>>().join(" ");
+        let v = self.menu().into_iter().map(|r| r.0).filter(|r| r != "-").collect::<Vec<_>>().join(" ");
         self.keys("escape");
         v
     }
@@ -2981,8 +3058,7 @@ fn settings_of_two_windows(cx: &mut TestAppContext) {
 fn menus_in_the_settings(cx: &mut TestAppContext) {
     use crate::menu::{Item, Part, Scene};
     let mut u = ui(cx, &["D/x.txt", "a.txt"]);
-    u.menu_on(context::On::Items, &["D"]);
-    u.pick("edit");
+    u.main.update_in(u.cx, |m, w, cx| m.edit_menus(Scene::Folder, w, cx));
     let set = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.menu_set.set(Scene::Folder).clone());
     assert!(u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().menus.scene == Scene::Folder));
     let first = set(&mut u);
@@ -3221,6 +3297,88 @@ fn pictures_of_materials(cx: &mut TestAppContext) {
     assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Slots));
     click_model(&mut u, "lit");
     assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Clay) && u.main.read_with(u.cx, |m, _| m.layout.paint.is_none()));
+}
+
+#[gpui::test]
+fn materials_of_a_model(cx: &mut TestAppContext) {
+    use clio_catalog::Holds;
+    use clio_viewer::{Event as E, Info, Slot, Texture};
+    let mut u = ui(cx, &["a.fbx", "b.fbx", "T/w_BaseColor.png", "T/w_Normal.png", "T/w_Normal_GL.png", "T/w_ORM.png", "T/w_AO.png", "T/w_Gloss.png", "T/x_BaseColor.png", "T/other.png"]);
+    u.until("listed", |m| m.entries.contains_key("T/other.png"));
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    let slot = |name: &str, n| Slot { name: name.into(), base: n, ..Default::default() };
+    let info = || Info { textures: ["T\\w_basecolor.png", "T\\x_BaseColor.png"].map(|r| Texture { rel: r.into(), abs: String::new() }).to_vec(), slots: vec![slot("Plain", Some(1)), slot("Wall", Some(0)), slot("", None)], ..Default::default() };
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Loaded { seq, info: info() }, cx));
+    wait_model(&mut u, "found", |w, _| w.sought.kits.len() == 3);
+    assert_eq!(in_model(&mut u, |w, _, _| w.unsaid()), [1]);
+    click_model(&mut u, "tab-mats");
+    assert!(has_model(&mut u, "said-0-0") && !has_model(&mut u, "strays"));
+    click_model(&mut u, "material");
+    click_model(&mut u, "material-1");
+    assert!(has_model(&mut u, "strays") && !has_model(&mut u, "material-1") && !has_model(&mut u, "keep-5"));
+    click_model(&mut u, "materials");
+    wait_model(&mut u, "read", |w, _| w.files().len() == 2 && w.sought.all().count() == 5);
+    let names = |u: &mut Ui| in_model(u, |w, _, _| w.sought.all().skip(2).map(|s| s.name.clone()).collect::<Vec<_>>());
+    // Of the same normals once, and the occlusion that is there alone.
+    assert_eq!(names(&mut u), ["w_ORM.png", "w_AO.png", "w_Normal.png"]);
+    // The unknown one is the last of the set. Pressing its button twice opens and closes the list.
+    let n = in_model(&mut u, |w, _, _| w.sought.kits[1].as_ref().unwrap().sheets.iter().position(|s| s.name == "w_Gloss.png").unwrap());
+    assert_eq!(n, 5);
+    click_model(&mut u, "said-5-0");
+    assert!(has_model(&mut u, "say-4"));
+    click_model(&mut u, "said-5-0");
+    assert!(!has_model(&mut u, "say-4"));
+    click_model(&mut u, "said-5-0");
+    click_model(&mut u, "say-4");
+    assert!(!has_model(&mut u, "strays") && !has_model(&mut u, "say-4") && in_model(&mut u, |w, _, _| w.unsaid().is_empty()));
+    assert_eq!(names(&mut u), ["w_Gloss.png", "w_ORM.png", "w_AO.png", "w_Normal.png"]);
+    // Only for this model.
+    in_model(&mut u, |w, window, cx| w.step(1, window, cx));
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Loaded { seq, info: info() }, cx));
+    wait_model(&mut u, "the other", |w, _| w.sought.kits.len() == 3);
+    assert_eq!(in_model(&mut u, |w, _, _| w.unsaid()), [1]);
+    in_model(&mut u, |w, window, cx| w.step(-1, window, cx));
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Loaded { seq, info: info() }, cx));
+    wait_model(&mut u, "the first again", |w, _| w.sought.kits.len() == 3);
+    in_model(&mut u, |w, _, _| assert!(w.unsaid().is_empty()));
+    click_model(&mut u, "material");
+    click_model(&mut u, "material-1");
+    // An end that is not that of the file is not taken.
+    let input = in_model(&mut u, |w, _, _| w.mats.edits.values().next().unwrap().input.clone());
+    assert_eq!(input.read_with(u.cx, |i, _| i.text().to_string()), "_Gloss");
+    input.update(u.cx, |i, cx| i.set_text("_Shine", cx));
+    u.settle();
+    click_model(&mut u, "keep-5");
+    assert!(has_model(&mut u, "keep-5") && u.main.read_with(u.cx, |m, _| m.ends.row_of("w_Gloss.png").is_none()));
+    input.update(u.cx, |i, cx| i.set_text("_Gloss", cx));
+    u.settle();
+    click_model(&mut u, "keep-5");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.ends.row_of("w_Gloss.png").map(|r| r.channels[0])), Some(Holds::Roughness));
+    wait_model(&mut u, "known", |w, _| w.sought.kits[1].as_ref().unwrap().sheets.iter().all(|s| s.row.is_some()));
+    assert!(!has_model(&mut u, "keep-5") && in_model(&mut u, |w, _, _| w.mats.edits.is_empty()));
+    // Back to what it was: nothing is left to be saved.
+    let gl = in_model(&mut u, |w, _, _| w.sought.kits[1].as_ref().unwrap().sheets.iter().position(|s| s.name == "w_Normal.png").unwrap());
+    assert_eq!(gl, 1);
+    click_model(&mut u, "green-1-OpenGL");
+    assert!(has_model(&mut u, "keep-1"));
+    click_model(&mut u, "green-1-DirectX");
+    assert!(!has_model(&mut u, "keep-1"));
+    click_model(&mut u, "green-1-OpenGL");
+    click_model(&mut u, "unsay-1");
+    assert!(!has_model(&mut u, "keep-1"));
+    // Keys that are typed into the box do nothing to the model.
+    click_model(&mut u, "green-1-OpenGL");
+    let wire = in_model(&mut u, |w, window, cx| {
+        let f = w.mats.edits.values().next().unwrap().input.read(cx).focus.clone();
+        window.focus(&f, cx);
+        w.stage.wire
+    });
+    press_there(&mut u, "2");
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.wire), wire);
+    press_there(&mut u, "escape");
+    press_there(&mut u, "2");
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.wire), !wire);
 }
 
 /// Whether something is there in the window of a model.
@@ -3536,7 +3694,7 @@ fn no_gap_behind_the_tabs(cx: &mut TestAppContext) {
     u.main.update(u.cx, |m, cx| m.open_tab(long.into(), cx));
     u.settle();
     u.main.read_with(u.cx, |m, _| {
-        let (row, last) = (m.tab_scroll.bounds(), m.tab_scroll.bounds_for_item(1).unwrap());
+        let (row, last) = (m.tab_scroll.bounds(), m.tab_bounds(1).unwrap());
         assert!((row.right() - last.right()).abs() < px(1.0), "{row:?} {last:?}");
         assert_eq!(last.size.width, px(200.0));
     });
@@ -3693,4 +3851,401 @@ fn materials_of_unreal(cx: &mut TestAppContext) {
     u.main.update(u.cx, |m, cx| m.use_uproject(&q, cx));
     u.until("empty", |m| m.ue.uproject.as_ref() == Some(&q) && m.ue.list.is_none());
     assert!(fs::read_to_string(u.root.join(clio_catalog::SHARED)).unwrap().contains("Other/Q.uproject"));
+}
+
+fn folders_of_tabs(u: &mut Ui) -> (Vec<String>, usize) {
+    u.main.read_with(u.cx, |m, _| (m.tabs.list.iter().map(|t| t.panes[t.at].p.folder.clone()).collect(), m.tabs.at))
+}
+
+#[gpui::test]
+fn pinned_tabs_and_workspaces(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.txt", "B/b.txt", "C/c.txt"]);
+    for d in ["A", "B"] {
+        u.main.update(u.cx, |m, cx| m.open_tab(d.into(), cx));
+        u.settle();
+    }
+    assert_eq!(folders_of_tabs(&mut u), (vec!["".into(), "A".into(), "B".into()], 2));
+    // Pinned from the menu of the tab: it goes to the left, and does not close.
+    let at = u.main.read_with(u.cx, |m, _| m.tab_place(2));
+    let v = u.right_click(at);
+    assert!(v.iter().any(|i| i == "tab-pin") && v.iter().any(|i| i == "tab-save"), "{v:?}");
+    u.pick("tab-pin");
+    assert_eq!(folders_of_tabs(&mut u), (vec!["B".into(), "".into(), "A".into()], 0));
+    u.keys("ctrl-w");
+    assert_eq!(folders_of_tabs(&mut u).0.len(), 3);
+    // All of them under a name.
+    u.menu_on(context::On::Spaces, &[]);
+    u.pick("space-save");
+    u.cx.simulate_input("制作");
+    u.keys("enter");
+    let id = u.main.read_with(u.cx, |m, _| (m.spaces.list.len() == 1 && m.spaces.list[0].name == "制作" && !m.spaces.list[0].one).then(|| m.spaces.list[0].id)).unwrap();
+    // Something else, and back to it, with its pin.
+    u.main.update(u.cx, |m, cx| {
+        m.tabs.at = 1;
+        m.close_tab(cx);
+        m.go("C".into(), cx);
+    });
+    u.settle();
+    let other = folders_of_tabs(&mut u);
+    assert_eq!(other.0.len(), 2);
+    u.main.update(u.cx, |m, cx| m.open_space(id, cx));
+    u.settle();
+    assert_eq!(folders_of_tabs(&mut u), (vec!["B".into(), "".into(), "A".into()], 0));
+    assert!(u.main.read_with(u.cx, |m, _| m.tabs.list[0].pinned && !m.tabs.list[1].pinned));
+    u.main.update(u.cx, |m, cx| m.tabs_back(cx));
+    u.settle();
+    assert_eq!(folders_of_tabs(&mut u), other);
+    // A single one comes beside the one in front.
+    let tab = u.main.read_with(u.cx, |m, _| m.tabs.list[1].id);
+    u.main.update_in(u.cx, |m, w, cx| m.ask_name(super::spaces::Naming::Tab(tab), w, cx));
+    u.keys("enter");
+    let one = u.main.read_with(u.cx, |m, _| m.spaces.list.iter().find(|s| s.one).unwrap().id);
+    u.main.update(u.cx, |m, cx| m.open_space(one, cx));
+    u.settle();
+    assert_eq!(folders_of_tabs(&mut u).0.len(), 3);
+    // Deleted with a way back.
+    u.main.update(u.cx, |m, cx| m.drop_space(id, cx));
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.spaces.list.len()), 1);
+    u.main.update(u.cx, |m, cx| m.undo(false, cx));
+    assert!(u.main.read_with(u.cx, |m, _| m.spaces.get(id).is_some()));
+}
+
+#[gpui::test]
+fn collections_of_what_was_opened(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/a.png", "A/b.txt", "B/c.png"]);
+    let rule = |from: Option<&str>, days, kinds| clio_catalog::Rule { dir: None, deep: true, from: from.map(Into::into), days, filter: serde_json::to_value(crate::filter::Filter { kinds, ..Default::default() }).unwrap() };
+    let found = |u: &mut Ui, r: &clio_catalog::Rule| u.main.read_with(u.cx, |m, _| m.rule_files(r).iter().map(|e| e.rel.clone()).collect::<Vec<_>>());
+    for f in ["A/a.png", "B/c.png", "A/b.txt", "A/a.png"] {
+        u.main.update(u.cx, |m, cx| {
+            m.launch(f, crate::launch::How::Default, cx);
+            m.keep_opened();
+        });
+    }
+    // The last one first, each once.
+    assert_eq!(found(&mut u, &rule(Some("opened"), 30, 0)), ["A/a.png", "A/b.txt", "B/c.png"]);
+    assert_eq!(found(&mut u, &rule(Some("changed"), 1, 0)).len(), 3);
+    assert_eq!(found(&mut u, &rule(None, 0, 0)).len(), 3);
+    assert!(found(&mut u, &rule(Some("newer version"), 0, 0)).is_empty());
+    u.go("B");
+    u.main.update(u.cx, |m, _| m.keep_opened());
+    assert!(found(&mut u, &rule(Some("opened-dirs"), 0, 1)).contains(&"B".to_string()));
+    // Made in the window, with one kind only.
+    u.main.update_in(u.cx, |m, w, cx| m.open_rule(None, w, cx));
+    u.settle();
+    let image = crate::filter::KINDS.iter().position(|k| *k == "テクスチャ").unwrap();
+    let chip: &'static str = format!("rule-kind-{image}").leak();
+    click(&mut u, chip);
+    click(&mut u, "rule-save");
+    u.listed(&["A/a.png", "B/c.png"]);
+    let id = u.main.read_with(u.cx, |m, _| m.colls.list[0].id);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.colls.list[0].name.clone()), "最近開いたテクスチャ");
+    // Changed to folders; the name that was given stays.
+    u.main.update_in(u.cx, |m, w, cx| m.open_rule(Some(id), w, cx));
+    u.settle();
+    click(&mut u, "rule-from-4");
+    click(&mut u, "rule-save");
+    assert!(u.main.read_with(u.cx, |m, _| m.colls.list[0].rule.as_ref().unwrap().from.is_none() && m.colls.list[0].name == "最近開いたテクスチャ"));
+}
+
+#[gpui::test]
+fn own_filters_for_materials(cx: &mut TestAppContext) {
+    use clio_catalog::{Cond, Look, MyFilter};
+    let mut u = ui(cx, &["Tex/a.png", "UE/P.uproject"]);
+    unreal(&u.root.clone());
+    click(&mut u, "open-ue");
+    u.until("read", |m| m.ue_front() && m.ue.shown.len() == 4);
+    let shown = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.ue.shown.len());
+    let cond = |look, value: &str| Cond { look, other: false, value: value.into() };
+    let mut ids = vec![];
+    for c in [cond(Look::Place, "/M/Prop"), cond(Look::Name, "MI_W*")] {
+        ids.push(u.main.update(u.cx, |m, cx| {
+            let id = m.edit_mine(true, |f| Some(f.put(MyFilter { name: "x".into(), conds: vec![c], ..Default::default() }))).unwrap().unwrap();
+            m.look_for_materials(cx);
+            cx.notify();
+            id
+        }));
+    }
+    u.settle();
+    let chip = |id: u64| -> &'static str { format!("ue-mine-{id}").leak() };
+    click(&mut u, chip(ids[0]));
+    assert_eq!(shown(&mut u), 2);
+    // Both have to agree, also with the choice of what is there already.
+    click(&mut u, chip(ids[1]));
+    assert_eq!(shown(&mut u), 1);
+    click(&mut u, "ue-only-2");
+    assert_eq!(shown(&mut u), 0);
+    // The filters of files know nothing of them.
+    assert!(u.main.read_with(u.cx, |m, _| m.mine.list.iter().all(|f| f.name != "x")));
+}
+
+#[gpui::test]
+fn icons_of_the_user_and_a_tree_that_stays(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/B/C/a.txt"]);
+    let d = picker::my_folder().unwrap();
+    assert!(d.starts_with(u.dir.path()));
+    fs::create_dir_all(&d).unwrap();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 10, 20, 255])).save(d.join("b.png")).unwrap();
+    fs::write(d.join("note.txt"), "").unwrap();
+    u.menu_on(context::On::Items, &["A"]);
+    u.pick("color");
+    u.main.update(u.cx, |m, cx| m.turn_picker(picker::Page::Mine, cx));
+    u.settle();
+    u.main.update(u.cx, |m, cx| m.choose_icon(Some(format!("mine:{}", d.join("b.png").display())), cx));
+    u.main.update_in(u.cx, |m, w, cx| m.save_picker(w, cx));
+    u.settle();
+    // A copy is kept, so that the folder can be tidied up.
+    assert!(u.main.read_with(u.cx, |m, _| m.folders.icon("A").unwrap().starts_with("image:")));
+    u.main.update(u.cx, |m, _| m.set.tree_still = true);
+    u.go("A/B/C");
+    let open = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.side.contains(&SideRow::Folder("A/B/C".into())));
+    assert!(!open(&mut u));
+    u.go("");
+    u.main.update(u.cx, |m, _| m.set.tree_still = false);
+    u.go("A/B/C");
+    assert!(open(&mut u));
+}
+
+const ROCK: [&str; 5] = ["T_Rock_D.png", "T_Rock_N.png", "T_Rock_ORM.png", "a.png", "z.txt"];
+const SET: &str = "T_Rock\u{1}";
+
+impl Ui<'_> {
+    fn chosen(&mut self) -> Vec<String> {
+        self.main.read_with(self.cx, |m, _| m.selection())
+    }
+    fn picked(&mut self) -> Vec<String> {
+        self.main.read_with(self.cx, |m, _| m.tabs.cur().selected.iter().cloned().collect())
+    }
+}
+
+#[gpui::test]
+fn textures_are_one_item(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &ROCK);
+    u.listed(&["a.png", SET, "z.txt"]);
+    // What is done to it is done to all of it.
+    u.select(&[SET]);
+    assert_eq!(u.chosen(), ROCK[..3]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().selection_text()), "1 セット・3 枚を選択");
+    u.keys("ctrl-shift-c");
+    let copied = u.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert_eq!(copied.lines().count(), 3);
+    let p = u.row(0, SET);
+    assert!(u.right_click(p).iter().any(|i| i == "fold-set"));
+    let ids = u.menu();
+    assert!(["rename", "quick", "delete"].iter().all(|i| ids.iter().any(|x| x.0 == *i && x.1)), "{ids:?}");
+    u.keys("escape");
+    // Unfolded, in the order of what they are.
+    u.keys("ctrl-e");
+    u.listed(&["a.png", SET, ROCK[0], ROCK[1], ROCK[2], "z.txt"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| (m.tabs.cur().count(), m.role_in(m.tabs.cur(), ROCK[2]))), (3, Some("ORM".into())));
+    u.keys("ctrl-a");
+    assert_eq!(u.chosen().len(), 5);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().selection_text()), "1 セット・3 枚、ほか 2 個を選択");
+    // One picture is only that one; folded, the set is what is left of it.
+    u.select(&[ROCK[1]]);
+    assert_eq!(u.chosen(), [ROCK[1]]);
+    u.keys("ctrl-e");
+    assert_eq!((u.main.read_with(u.cx, |m, _| m.items().len()), u.picked()), (3, vec![SET.to_string()]));
+    // Tags of all of them.
+    u.main.update(u.cx, |m, _| {
+        let v = m.selection().iter().map(|r| m.entries[r].clone()).collect::<Vec<_>>();
+        m.marks.add_tag(&v, "x").unwrap();
+    });
+    assert_eq!(u.tags(ROCK[2]), ["x"]);
+    // One by one: the same files are selected.
+    click(&mut u, "gather");
+    u.listed(&["a.png", ROCK[0], ROCK[1], ROCK[2], "z.txt"]);
+    assert_eq!(u.picked(), ROCK[..3]);
+    click(&mut u, "gather");
+    assert_eq!((u.main.read_with(u.cx, |m, _| m.items().len()), u.picked()), (3, vec![SET.to_string()]));
+    // Another folder: all are folded again.
+    u.keys("ctrl-e");
+    u.main.update(u.cx, |m, cx| m.go("nowhere".into(), cx));
+    u.go("");
+    u.listed(&["a.png", SET, "z.txt"]);
+}
+
+#[gpui::test]
+fn a_search_finds_whole_textures(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["A/T_Rock_D.png", "A/T_Rock_N.png", "B/T_Rock_D.png", "B/other.png"]);
+    u.keys("ctrl-shift-f");
+    u.cx.simulate_input("rock_n");
+    u.listed(&["A/T_Rock\u{1}"]);
+    u.select(&["A/T_Rock\u{1}"]);
+    assert_eq!(u.chosen(), ["A/T_Rock_D.png", "A/T_Rock_N.png"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.set("A/T_Rock\u{1}").map(|x| (x.hits, x.parts.len()))), Some((1, 2)));
+    // Where it is.
+    u.main.update_in(u.cx, |m, w, cx| m.show_in_folder("A/T_Rock_N.png".into(), w, cx));
+    u.settle();
+    assert_eq!((u.folder(), u.picked()), ("A".into(), vec!["A/T_Rock_N.png".to_string()]));
+}
+
+#[gpui::test]
+fn the_pictures_of_a_texture_glide(cx: &mut TestAppContext) {
+    for tiles in [false, true] {
+        let mut u = ui(cx, &ROCK);
+        crate::win::EFFECTS.set(true);
+        if tiles {
+            u.main.update(u.cx, |m, cx| { m.tabs.cur_mut().p.view = ViewMode::Tile; cx.notify() });
+        }
+        u.select(&[SET]);
+        u.settle();
+        let key = |u: &mut Ui, r: &str| u.main.read_with(u.cx, |m, _| sets::item_key(m.tabs.cur().id, r));
+        let keys = [SET, ROCK[1], "z.txt"].map(|r| key(&mut u, r));
+        let at = |u: &mut Ui, n: usize| u.main.read_with(u.cx, |m, _| m.slides.drawn(&keys[n])).unwrap();
+        let place = |u: &mut Ui, n: usize| u.main.read_with(u.cx, |m, _| m.slides.place(&keys[n])).map(|b| b.origin);
+        let back = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.going_back(0).len());
+        let (own, last) = (place(&mut u, 0).unwrap(), place(&mut u, 2).unwrap());
+        // Out of the set, and what is behind it makes room. The places are the final ones at once.
+        u.keys("ctrl-e");
+        let goal = place(&mut u, 1).unwrap();
+        assert!(goal != own && at(&mut u, 1) != goal && place(&mut u, 2) != Some(last) && at(&mut u, 2) != place(&mut u, 2).unwrap());
+        // Folded on the way, and unfolded again: nothing is left over.
+        u.keys("ctrl-e");
+        assert_eq!((back(&mut u), place(&mut u, 2)), (3, Some(last)));
+        u.keys("ctrl-e ctrl-e ctrl-e");
+        assert_eq!((back(&mut u), place(&mut u, 1)), (0, Some(goal)));
+        std::thread::sleep(Duration::from_millis(160));
+        u.main.update(u.cx, |_, cx| cx.notify());
+        u.settle();
+        assert_eq!(at(&mut u, 1), goal);
+        assert!(!u.main.update(u.cx, |m, _| m.sets_moving(0)));
+        // Switched off in Windows.
+        crate::win::EFFECTS.set(false);
+        u.main.update(u.cx, |_, cx| cx.notify());
+        u.settle();
+        u.keys("ctrl-e");
+        assert_eq!((back(&mut u), at(&mut u, 2)), (0, last));
+    }
+}
+
+#[gpui::test]
+fn a_texture_gets_another_name(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["T_Rock_D.png", "T_Rock_N_2k.png", "T_Rock_ORM.png", "T_Wall_N_2k.png"]);
+    u.tag("T_Rock_ORM.png", "x");
+    u.select(&[SET]);
+    u.keys("f2");
+    // One of the names is taken: Enter does nothing.
+    u.cx.simulate_input("T_Wall");
+    let plan = u.main.read_with(u.cx, |m, _| m.planned(SET, "T_Wall"));
+    assert_eq!(plan.iter().map(|p| (p.new.as_str(), p.bad.is_some())).collect::<Vec<_>>(), [("T_Wall_D.png", false), ("T_Wall_N_2k.png", true), ("T_Wall_ORM.png", false)]);
+    u.keys("enter");
+    assert!(u.main.read_with(u.cx, |m, _| m.files.renaming.is_some() && !m.busy()));
+    u.keys("ctrl-a");
+    u.cx.simulate_input("岩");
+    u.keys("enter");
+    u.listed(&["T_Wall_N_2k.png", "岩\u{1}"]);
+    u.until("selected", |m| m.tabs.cur().selected.contains("岩\u{1}"));
+    assert_eq!((u.chosen(), u.tags("岩_ORM.png")), (vec!["岩_D.png".to_string(), "岩_N_2k.png".into(), "岩_ORM.png".into()], vec!["x".to_string()]));
+    // All of it comes back at once. Unfolded, it stays so.
+    u.keys("ctrl-e");
+    u.keys("ctrl-z");
+    u.listed(&[SET, "T_Rock_D.png", "T_Rock_N_2k.png", "T_Rock_ORM.png", "T_Wall_N_2k.png"]);
+    assert_eq!(u.tags("T_Rock_ORM.png"), ["x"]);
+}
+
+#[gpui::test]
+fn deleting_a_texture_asks(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &ROCK);
+    u.select(&[SET]);
+    u.keys("delete");
+    assert!(u.dialog_is(|d| matches!(d, Dialog::Delete { rels, sets: 1 } if rels.len() == 3)));
+    u.keys("escape");
+    u.listed(&["a.png", SET, "z.txt"]);
+    u.keys("delete");
+    u.keys("enter");
+    u.listed(&["a.png", "z.txt"]);
+    u.keys("ctrl-z");
+    u.listed(&["a.png", SET, "z.txt"]);
+    // One alone goes without a question, and one that is left is an ordinary picture.
+    u.select(&[SET]);
+    u.keys("ctrl-e");
+    u.select(&[ROCK[2]]);
+    u.keys("delete");
+    u.until("gone", |m| !m.busy() && !m.entries.contains_key(ROCK[2]));
+    u.select(&[ROCK[1]]);
+    u.keys("delete");
+    u.listed(&["a.png", ROCK[0], "z.txt"]);
+}
+
+#[gpui::test]
+fn a_texture_is_moved_whole(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["D/b.txt", "T_Rock_D.png", "T_Rock_N.png", "T_Rock_ORM.png"]);
+    u.select(&[SET]);
+    u.keys("ctrl-x");
+    assert!(u.main.read_with(u.cx, |m, _| m.is_going(SET)));
+    u.go("D");
+    u.keys("ctrl-v");
+    u.listed(&["D/b.txt", "D/T_Rock\u{1}"]);
+    // What came is selected, as one.
+    u.until("selected", |m| m.tabs.cur().selected.contains("D/T_Rock\u{1}"));
+    u.keys("ctrl-z");
+    u.listed(&["D/b.txt"]);
+    // Dragged, too, by the row of the set.
+    u.go("");
+    u.listed(&["D", SET]);
+    let (from, to) = (u.row(0, SET), u.row(0, "D"));
+    u.drag(from, to, plain());
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.carry.as_ref().map(|c| c.paths.len())), Some(3));
+    u.drop(to);
+    u.listed(&["D"]);
+}
+
+#[gpui::test]
+fn quick_look_at_a_texture(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &ROCK);
+    let seen = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.quick.shown().map(|(f, r)| (f.to_string(), r.to_string())));
+    let is = |f: &str, r: &str| Some((f.to_string(), r.to_string()));
+    u.select(&[SET]);
+    u.keys("space");
+    assert_eq!(seen(&mut u), is(SET, ROCK[0]));
+    u.keys("down down down");
+    assert_eq!(seen(&mut u), is(SET, ROCK[2]));
+    u.keys("left");
+    assert_eq!(seen(&mut u), is("a.png", "a.png"));
+    u.keys("right up right");
+    assert_eq!(seen(&mut u), is("z.txt", "z.txt"));
+    u.keys("escape");
+    // From one of them; the next one is beyond the others.
+    u.select(&[SET]);
+    u.keys("ctrl-e");
+    u.select(&[ROCK[1]]);
+    u.keys("space");
+    assert_eq!(seen(&mut u), is(ROCK[1], ROCK[1]));
+    u.keys("down");
+    assert_eq!((seen(&mut u), u.picked()), (is(ROCK[2], ROCK[2]), vec![ROCK[2].to_string()]));
+    u.keys("right");
+    assert_eq!(seen(&mut u), is("z.txt", "z.txt"));
+    u.keys("left");
+    assert_eq!(seen(&mut u), is(SET, ROCK[0]));
+}
+
+#[gpui::test]
+fn the_table_of_ends(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["r_D.png", "r_MRA.png", "s_X.png", "s_Y.png"]);
+    put(&u.root.join("cliotheca.project.json"), r#"{"mine":1}"#);
+    let file = |u: &Ui| fs::read_to_string(u.root.join("cliotheca.project.json")).unwrap();
+    u.listed(&["r_D.png", "r_MRA.png", "s_X.png", "s_Y.png"]);
+    u.keys("ctrl-,");
+    let set = |u: &mut Ui, n: usize, text: &str| {
+        u.main.update(u.cx, |m, cx| m.setup.as_ref().unwrap().ends[n].input.clone().update(cx, |i, cx| i.set_text(text, cx)));
+        u.settle();
+    };
+    // In two lines: it cannot be saved.
+    set(&mut u, 3, "_ORM, _mra, _Height");
+    u.main.update(u.cx, |m, cx| m.save_ends(cx));
+    assert!(!file(&u).contains("texture_ends"));
+    set(&mut u, 3, "_ORM, mra");
+    u.main.update(u.cx, |m, cx| m.save_ends(cx));
+    u.settle();
+    assert!(file(&u).contains("_mra") && file(&u).contains("mine"));
+    u.main.update(u.cx, |m, cx| { m.leave_setup(); cx.notify() });
+    u.settle();
+    u.listed(&["r\u{1}", "s_X.png", "s_Y.png"]);
+    // Another project has a table of its own, also in the settings that were open before.
+    let other = u.dir.path().join("Other");
+    put(&other.join("a.txt"), "");
+    u.main.update_in(u.cx, |m, w, cx| m.open_project(other, w, cx));
+    u.until("other", |m| m.indexed && m.entries.contains_key("a.txt"));
+    let first = u.main.read_with(u.cx, |m, cx| m.setup.as_ref().unwrap().ends[3].input.read(cx).text().to_string());
+    assert!(!first.contains("mra"), "{first}");
 }

@@ -16,7 +16,7 @@ pub struct Thumb {
     pub float: bool,
 }
 
-fn reader(path: &Path) -> Result<ImageReader<BufReader<std::fs::File>>> {
+pub(crate) fn reader(path: &Path) -> Result<ImageReader<BufReader<std::fs::File>>> {
     let mut r = ImageReader::open(path)?.with_guessed_format()?;
     // The default 512 MiB limit rejects 8K float images; the worker's budget guards memory instead.
     r.no_limits();
@@ -119,29 +119,46 @@ fn tonemap(v: f32) -> u8 {
     (s * 255.0 + 0.5) as u8
 }
 
+/// Light as it is written for screens. What is brighter than white is white.
+pub fn screen(v: f32) -> f32 {
+    let v = if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) };
+    if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
+}
+
 /// Eight bits for each channel, with the longer side no longer than `max`. Light in floats is written as on screen.
 pub fn rgba(path: &Path, max: u32) -> Result<image::RgbaImage> {
+    Ok(surface(path, max, true, false)?.0.unwrap())
+}
+
+/// The same picture as a colour, and as plain numbers with sides that can be divided by four, whichever is wanted.
+pub fn surface(path: &Path, max: u32, color: bool, data: bool) -> Result<(Option<image::RgbaImage>, Option<image::RgbaImage>)> {
     let img = decode(path, true)?.img;
-    let img = match img {
+    let (color, data) = match img {
         DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
             let i = img.into_rgba32f();
-            let screen = |v: f32| {
-                let v = if v.is_finite() { v.clamp(0.0, 1.0) } else { 0.0 };
-                raw(if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 })
-            };
-            ImageBuffer::from_fn(i.width(), i.height(), |x, y| { let p = i.get_pixel(x, y).0; image::Rgba([screen(p[0]), screen(p[1]), screen(p[2]), raw(p[3])]) })
+            let of = |f: &dyn Fn(f32) -> u8| ImageBuffer::from_fn(i.width(), i.height(), |x, y| { let p = i.get_pixel(x, y).0; image::Rgba([f(p[0]), f(p[1]), f(p[2]), raw(p[3])]) });
+            (color.then(|| of(&|v| raw(screen(v)))), data.then(|| of(&raw)))
         }
-        i => i.into_rgba8(),
+        i => {
+            let i = i.into_rgba8();
+            let other = (color && data).then(|| i.clone());
+            if color { (Some(i), other) } else { (None, Some(i)) }
+        }
     };
+    Ok((color.map(|i| fit(i, max, 1)).transpose()?, data.map(|i| fit(i, max, 4)).transpose()?))
+}
+
+fn fit(img: image::RgbaImage, max: u32, step: u32) -> Result<image::RgbaImage> {
     let (w, h) = img.dimensions();
     if w == 0 || h == 0 {
         return Err(anyhow!("empty image"));
     }
-    if w.max(h) <= max {
+    let s = (max as f64 / w.max(h) as f64).min(1.0);
+    let side = |v: u32| ((v as f64 * s).round() as u32).max(1).next_multiple_of(step);
+    let to = (side(w), side(h));
+    if to == (w, h) {
         return Ok(img);
     }
-    let s = max as f64 / w.max(h) as f64;
-    let to = (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1));
     let v = resize(&img, (w, h), PixelType::U8x4, to)?;
     ImageBuffer::from_raw(to.0, to.1, v).ok_or_else(|| anyhow!("bad size"))
 }

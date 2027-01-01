@@ -327,13 +327,14 @@ impl Main {
 
     /// Favourite button, tags of the selection, and a box to add more.
     pub(super) fn tag_panel(&mut self, cx: &mut Context<Self>) -> Div {
-        if self.tabs.cur().selected.iter().any(|r| outside(r)) {
-            let star = self.star(&self.tabs.cur().selected.iter().filter(|r| self.can_link(r)).cloned().collect::<Vec<_>>(), cx);
+        let chosen = self.selection();
+        if chosen.iter().any(|r| outside(r)) {
+            let star = self.star(&chosen.iter().filter(|r| self.can_link(r)).cloned().collect::<Vec<_>>(), cx);
             return div().flex_none().child(band("タグ").mx(s(6.0)).pl(s(12.0)).pr(s(4.0)).child(star)).child(
                 div().px(s(12.0)).pt(s(8.0)).quiet(th().dim).text_size(s(th().size_small)).child("外部フォルダのファイルには付けられません"),
             );
         }
-        let sel: Vec<String> = self.tabs.cur().selected.iter().filter(|r| self.entries.contains_key(*r)).cloned().collect();
+        let sel: Vec<String> = chosen.into_iter().filter(|r| self.entries.contains_key(r)).collect();
         let mut have: std::collections::BTreeMap<String, usize> = Default::default();
         for t in sel.iter().flat_map(|r| self.marks.tags(r)) {
             *have.entry(t.to_string()).or_default() += 1;
@@ -380,7 +381,7 @@ impl Main {
 
     /// Small signs in the corner of a tile.
     pub(super) fn badges(&self, e: &Entry) -> Option<Div> {
-        let (star, tag) = (self.marks.is_favorite(&e.rel), self.marks.tags(&e.rel).next().is_some());
+        let (star, tag) = (self.starred(&e.rel), !self.tags_of(e).is_empty());
         (star || tag || e.online).then(|| {
             div().absolute().top(s(4.0)).right(s(4.0)).flex().items_center().gap(s(3.0)).px(s(3.0)).h(s(16.0)).rounded(s(3.0)).bg(rgba(0x000000a0))
                 .when(e.online, |d| d.child(icon("cloud", 11.0, th().item)))
@@ -401,7 +402,7 @@ impl Main {
     pub(super) fn follow(&mut self, moved: &[(String, String)], fresh: &[Entry]) {
         let t = std::time::Instant::now();
         let trail = Trail::new(moved, fresh, &self.entries);
-        for r in [self.marks.follow(&trail), self.shelves.follow(&trail), self.colls.follow(&trail), self.folders.follow(&trail)] {
+        for r in [self.marks.follow(&trail), self.shelves.follow(&trail), self.colls.follow(&trail), self.spaces.follow(&trail), self.opened.follow(&trail), self.folders.follow(&trail)] {
             match r {
                 Ok(true) => log(|| format!("marks followed in {:.0} ms", t.elapsed().as_secs_f64() * 1e3)),
                 Ok(false) => {}

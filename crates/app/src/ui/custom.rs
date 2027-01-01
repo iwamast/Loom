@@ -3,7 +3,7 @@ use super::context::On;
 use super::frame::{button, choice, icon_button, text, tip};
 use super::*;
 use crate::filter::{Check, KIND_IDS, KINDS};
-use clio_catalog::{Cond, Look, MyFilter};
+use clio_catalog::{Cond, Look, MyFilter, MyFilters};
 
 const LOOKS: [(Look, &str); 7] = [
     (Look::Name, "名前"),
@@ -14,12 +14,14 @@ const LOOKS: [(Look, &str); 7] = [
     (Look::Res, "解像度"),
     (Look::Tris, "ポリゴン数"),
 ];
+const UE_LOOKS: [(Look, &str); 3] = [(Look::Name, "名前"), (Look::Place, "UE の場所"), (Look::Texture, "テクスチャ名")];
 const COLORS: [u32; 8] = [0x5f97a8, 0xa86c66, 0xb08a5c, 0x8b7ca8, 0x6f9a63, 0xb5a04c, 0x5f7ea3, 0x8a8a8a];
 const OFFERED: usize = 8;
 
 /// The two ways to compare, what the box asks for, and what stands behind it.
-fn words(l: Look) -> ([&'static str; 2], &'static str, &'static str) {
+fn words(l: Look, ue: bool) -> ([&'static str; 2], &'static str, &'static str) {
     match l {
+        Look::Name if ue => (["を含む", "を含まない"], "文字（MI_* のような書き方も）", ""),
         Look::Name => (["を含む", "を含まない"], "文字（*.fbx のような書き方も）", ""),
         Look::Kind => (["のどれか", "以外"], "", ""),
         Look::Tag => (["が付いている", "が付いていない"], "タグ（空ならどれでも）", ""),
@@ -27,6 +29,8 @@ fn words(l: Look) -> ([&'static str; 2], &'static str, &'static str) {
         Look::Time => (["以内", "より前"], "数字", "日"),
         Look::Res => (["以上", "以下"], "数字（長い辺）", "px"),
         Look::Tris => (["以上", "以下"], "数字", "三角形"),
+        Look::Place => (["を含む", "を含まない"], "文字（例: /Game/Env）", ""),
+        Look::Texture => (["を含む", "を含まない"], "文字（例: T_Wood*）", ""),
     }
 }
 
@@ -53,6 +57,7 @@ pub(super) struct Form {
     error: Option<&'static str>,
     /// How many files it would show here, or why it cannot be used yet.
     hits: Result<usize, &'static str>,
+    /// The pane it is for, or 0: the materials of Unreal.
     pane: usize,
 }
 
@@ -72,6 +77,15 @@ enum Spot {
 }
 
 impl Form {
+    fn ue(&self) -> bool {
+        self.pane == 0
+    }
+
+    /// What there can be conditions on.
+    fn looks(&self) -> &'static [(Look, &'static str)] {
+        if self.ue() { &UE_LOOKS } else { &LOOKS }
+    }
+
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
         self.focus.is_focused(window) || self.typing(window, cx).is_some()
     }
@@ -109,19 +123,29 @@ fn my_id(id: u64) -> String {
 impl Main {
     // ---- making and changing ----
 
-    pub(super) fn open_form(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn edit_mine<R>(&mut self, ue: bool, f: impl FnOnce(&mut MyFilters) -> Option<R>) -> anyhow::Result<Option<R>> {
+        if ue { self.ue.mine.edit(|m| f(&mut m.0)) } else { self.mine.edit(f) }
+    }
+
+    fn list_mine(&self, ue: bool) -> &[MyFilter] {
+        if ue { &self.ue.mine.0.list } else { &self.mine.list }
+    }
+
+    pub(super) fn open_form(&mut self, id: u64, ue: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.close_quick(cx);
         self.close_finder(cx);
         (self.menu, self.context) = (Menu::None, None);
-        let old = self.mine.list.iter().find(|f| f.id == id).cloned();
-        let color = COLORS[self.mine.list.len() % COLORS.len()];
+        let old = self.list_mine(ue).iter().find(|f| f.id == id).cloned();
+        let color = COLORS[self.list_mine(ue).len() % COLORS.len()];
         let f = old.unwrap_or(MyFilter { color, conds: vec![Cond { look: Look::Name, other: false, value: String::new() }], ..Default::default() });
-        let name = self.form_input("名前（例: 石のメッシュ）", &f.name, cx);
-        let lines = f.conds.iter().map(|c| self.line(c, cx)).collect();
+        let name = self.form_input(if ue { "名前（例: 屋根のマテリアル）" } else { "名前（例: 石のメッシュ）" }, &f.name, cx);
+        let lines = f.conds.iter().map(|c| self.line(c, ue, cx)).collect();
         window.focus(&name.read(cx).focus.clone(), cx);
-        self.form = Some(Form { id: f.id, name, color: f.color, any: f.any, lines, list: None, at: 0, focus: cx.focus_handle(), error: None, hits: Ok(0), pane: self.tabs.cur().id });
-        self.tabs.cur_mut().filters_open = true;
-        self.count_kinds(self.tabs.tab().at);
+        self.form = Some(Form { id: f.id, name, color: f.color, any: f.any, lines, list: None, at: 0, focus: cx.focus_handle(), error: None, hits: Ok(0), pane: if ue { 0 } else { self.tabs.cur().id } });
+        if !ue {
+            self.tabs.cur_mut().filters_open = true;
+            self.count_kinds(self.tabs.tab().at);
+        }
         self.form_changed(cx);
     }
 
@@ -135,9 +159,9 @@ impl Main {
         i
     }
 
-    fn line(&mut self, c: &Cond, cx: &mut Context<Self>) -> Line {
+    fn line(&mut self, c: &Cond, ue: bool, cx: &mut Context<Self>) -> Line {
         let kinds = if c.look == Look::Kind { KIND_IDS.iter().enumerate().filter(|(_, k)| c.value.split(',').any(|x| x == **k)).fold(0, |m, (i, _)| m | 1 << i) } else { 0 };
-        Line { look: c.look, other: c.other, kinds, value: self.form_input(words(c.look).1, if c.look == Look::Kind { "" } else { &c.value }, cx) }
+        Line { look: c.look, other: c.other, kinds, value: self.form_input(words(c.look, ue).1, if c.look == Look::Kind { "" } else { &c.value }, cx) }
     }
 
     #[cfg(test)]
@@ -149,7 +173,8 @@ impl Main {
     fn form_changed(&mut self, cx: &mut Context<Self>) {
         let Some(f) = &self.form else { return };
         let my = f.filter(cx);
-        let hits = Check::new(&my).map(|_| filter::count_my(&self.seen_by(&self.tabs.cur().p.folder, self.tabs.cur().row_scope()).0, &self.marks, &my));
+        let ue = f.ue();
+        let hits = Check::new(&my).map(|c| if ue { self.ue.count_my(&c) } else { filter::count_my(&self.seen_by(&self.tabs.cur().p.folder, self.tabs.cur().row_scope()).0, &self.marks, &my) });
         if let Some(f) = &mut self.form {
             (f.hits, f.error) = (hits, None);
         }
@@ -164,7 +189,7 @@ impl Main {
 
     fn save_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &mut self.form else { return };
-        let my = f.filter(cx);
+        let (my, ue) = (f.filter(cx), f.ue());
         let error = if my.name.is_empty() { Some("名前を入れてください") } else { Check::new(&my).err() };
         if error.is_some() {
             f.error = error;
@@ -172,8 +197,15 @@ impl Main {
         }
         let new = my.id == 0;
         let saved = my.clone();
-        let r = self.mine.edit(|m| Some(m.put(saved)));
+        let r = self.edit_mine(ue, |m| Some(m.put(saved)));
         let Some(id) = self.kept(r, cx) else { return };
+        if ue {
+            if new {
+                self.ue.my.push(id);
+            }
+            self.close_form(window, cx);
+            return self.sift_materials(cx);
+        }
         let my = MyFilter { id, ..my };
         if new {
             // It would not be seen where the folder says which ones to show.
@@ -189,8 +221,8 @@ impl Main {
         self.relist();
     }
 
-    pub(super) fn copy_filter(&mut self, id: u64, cx: &mut Context<Self>) {
-        let r = self.mine.edit(|m| {
+    pub(super) fn copy_filter(&mut self, id: u64, ue: bool, cx: &mut Context<Self>) {
+        let r = self.edit_mine(ue, |m| {
             let i = m.list.iter().position(|f| f.id == id)?;
             let new = m.put(MyFilter { id: 0, name: format!("{} のコピー", m.list[i].name), ..m.list[i].clone() });
             let last = m.list.len() - 1;
@@ -198,6 +230,9 @@ impl Main {
             Some(new)
         });
         let Some(new) = self.kept(r, cx) else { return };
+        if ue {
+            return self.sift_materials(cx);
+        }
         if let Some((at, mut shown)) = self.shown_in(&self.tabs.cur().p.folder).map(|(d, v)| (d.to_string(), v.to_vec())) {
             shown.push(my_id(new));
             self.set_offers(&at, Some(shown), cx);
@@ -205,19 +240,22 @@ impl Main {
         self.relist();
     }
 
-    pub(super) fn delete_filter(&mut self, id: u64, cx: &mut Context<Self>) {
-        let r = self.mine.edit(|m| {
+    pub(super) fn delete_filter(&mut self, id: u64, ue: bool, cx: &mut Context<Self>) {
+        let r = self.edit_mine(ue, |m| {
             let at = m.list.iter().position(|f| f.id == id)?;
             Some((at, m.list.remove(at)))
         });
         let Some((at, f)) = self.kept(r, cx) else { return };
-        self.tabs.views().for_each(|v| v.filter.my.retain(|f| f.id != id));
-        self.took(format!("マイフィルタ「{}」の削除", f.name), files::Back::Filter { at, filter: f });
+        if ue { self.ue.my.retain(|f| *f != id) } else { self.tabs.views().for_each(|v| v.filter.my.retain(|f| f.id != id)) }
+        self.took(format!("マイフィルタ「{}」の削除", f.name), files::Back::Filter { at, filter: f, ue });
+        if ue {
+            return self.sift_materials(cx);
+        }
         self.relist();
     }
 
-    pub(super) fn move_filter(&mut self, id: u64, by: isize, cx: &mut Context<Self>) {
-        let r = self.mine.edit(|m| {
+    pub(super) fn move_filter(&mut self, id: u64, by: isize, ue: bool, cx: &mut Context<Self>) {
+        let r = self.edit_mine(ue, |m| {
             let i = m.list.iter().position(|f| f.id == id)?;
             let to = i.checked_add_signed(by).filter(|t| *t < m.list.len())?;
             m.list.swap(i, to);
@@ -304,8 +342,9 @@ impl Main {
             }
             ("left" | "right", Spot::Any) => self.press_form(Spot::Any, window, cx),
             ("left" | "right" | "up" | "down", Spot::Look(i)) => {
-                let now = LOOKS.iter().position(|l| l.0 == f.lines[i].look).unwrap();
-                self.set_look(i, LOOKS[(now as isize + by).rem_euclid(LOOKS.len() as isize) as usize].0, cx);
+                let looks = f.looks();
+                let now = looks.iter().position(|l| l.0 == f.lines[i].look).unwrap_or(0);
+                self.set_look(i, looks[(now as isize + by).rem_euclid(looks.len() as isize) as usize].0, cx);
             }
             _ => {}
         }
@@ -328,11 +367,12 @@ impl Main {
     }
 
     fn set_look(&mut self, i: usize, look: Look, cx: &mut Context<Self>) {
+        let ue = self.form.as_ref().is_some_and(|f| f.pane == 0);
         let Some(l) = self.form.as_mut().and_then(|f| f.lines.get_mut(i)) else { return };
         if std::mem::replace(&mut l.look, look) != look {
             l.other = false;
             l.value.update(cx, |v, cx| {
-                v.placeholder = words(look).1.into();
+                v.placeholder = words(look, ue).1.into();
                 v.set_text("", cx);
             });
         }
@@ -353,7 +393,8 @@ impl Main {
                 self.form_focus(Spot::Add, window, cx);
             }
             Spot::Add => {
-                let l = self.line(&Cond { look: Look::Name, other: false, value: String::new() }, cx);
+                let ue = self.form.as_ref().is_some_and(|f| f.pane == 0);
+                let l = self.line(&Cond { look: Look::Name, other: false, value: String::new() }, ue, cx);
                 let Some(f) = &mut self.form else { return };
                 f.lines.push(l);
                 let i = f.lines.len() - 1;
@@ -369,8 +410,8 @@ impl Main {
     // ---- drawing ----
 
     /// Below the row of filters of the pane that it was opened in, over the files.
-    pub(super) fn form_panel(&self, p: usize, width: f32, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let f = self.form.as_ref().filter(|f| f.pane == self.tabs.pane(p).id)?;
+    pub(super) fn form_panel(&self, pane: usize, width: f32, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let f = self.form.as_ref().filter(|f| f.pane == pane)?;
         let t = th();
         let hot = f.focus.is_focused(window).then(|| f.spots().get(f.at).copied()).flatten();
         let ring = |s: Spot, rest: u32| rgb(if hot == Some(s) { t.focus } else { rest });
@@ -406,10 +447,10 @@ impl Main {
         });
         let mut rows = vec![];
         for (i, l) in f.lines.iter().enumerate() {
-            let (ops, _, unit) = words(l.look);
-            let name = LOOKS.iter().find(|x| x.0 == l.look).unwrap().1;
+            let (ops, _, unit) = words(l.look, f.pane == 0);
+            let name = f.looks().iter().find(|x| x.0 == l.look).map_or("", |x| x.1);
             let list = (f.list == Some(i)).then(|| {
-                let items: Vec<_> = LOOKS.iter().enumerate().map(|(n, &(look, name))| choice(("look", n), name, look == l.look).on_click(cx.listener(move |m, _, w, cx| {
+                let items: Vec<_> = f.looks().iter().enumerate().map(|(n, &(look, name))| choice(("look", n), name, look == l.look).on_click(cx.listener(move |m, _, w, cx| {
                     if let Some(f) = &mut m.form {
                         f.list = None;
                     }
@@ -452,6 +493,7 @@ impl Main {
         }
         let say = match (f.error, &f.hits) {
             (Some(e), _) => (e.to_string(), t.warn),
+            (None, Ok(n)) if f.ue() => (format!("マテリアル {} 個が一致", listing::thousands(*n as u64)), t.dim),
             (None, Ok(n)) => (format!("{}で {} 件が一致", if self.tabs.cur().p.below { "サブフォルダも含めて" } else { "この場所" }, listing::thousands(*n as u64)), t.dim),
             (None, Err(e)) => (e.to_string(), t.dim),
         };

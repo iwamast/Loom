@@ -275,9 +275,11 @@ impl Element for Field {
             None => vec![run(shown.len(), false)],
         };
         let line = window.text_system().shape_line(shown, style.font_size.to_pixels(window.rem_size()), &runs, None);
-        let caret = if i.text.is_empty() { px(0.0) } else { line.x_for_index(i.caret()) };
+        // All of it is selected when a name is about to be changed: that is seen from its first letter on.
+        let caret = if i.text.is_empty() || i.selected == (0..i.text.len()) { px(0.0) } else { line.x_for_index(i.caret()) };
         let room = b.size.width - px(2.0);
-        let scroll = i.scroll.min(caret).max(caret - room).max(px(0.0));
+        // Never further than to the end, or a name that would fit lacks its first letters after a longer one.
+        let scroll = i.scroll.min(line.width - room).min(caret).max(caret - room).max(px(0.0));
         self.0.update(cx, |i, _| i.scroll = scroll);
         line
     }

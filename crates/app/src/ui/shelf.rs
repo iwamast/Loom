@@ -49,12 +49,11 @@ pub(super) struct Shelf {
     pub at: Option<SideRow>,
     pub focus: FocusHandle,
     pub press: Option<(Point<Pixels>, u64, String)>,
-    /// For each part of the shelf: how far it is scrolled, where it was drawn, and whether not all of it fits.
+    /// For each part of the shelf: how far it is scrolled, and where it was drawn.
     scroll: [ScrollHandle; PARTS],
     pub tab_scroll: [ScrollHandle; PARTS],
     body: [Rc<Cell<Bounds<Pixels>>>; PARTS],
     part_at: [Rc<Cell<Bounds<Pixels>>>; PARTS],
-    long: [Rc<Cell<bool>>; PARTS],
     /// The window is so low that the shelf takes less.
     pub low: bool,
     fold: Fold,
@@ -66,6 +65,10 @@ pub(super) struct Shelf {
     tab_from: Point<Pixels>,
     /// The edge that is dragged, where that began, and how wide the part left of it was.
     pub held: Option<(usize, Pixels, f32)>,
+    /// The part and the side of the button that was pressed last.
+    pushed: Option<(usize, bool, std::time::Instant)>,
+    /// For each part: when another shelf came, and from which side.
+    pub came: [Option<(std::time::Instant, f32)>; PARTS],
 }
 
 pub(super) const ONLY: &str = "プロジェクトの外から置けるのは、登録した外部フォルダの中のものと、アプリ（.exe）・ショートカット（.lnk）だけです";
@@ -77,7 +80,7 @@ pub(super) fn real(path: &str) -> &str {
 
 impl Shelf {
     pub fn new(cx: &mut Context<Main>) -> Self {
-        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), long: Default::default(), low: false, fold: Fold::default(), moved: false, tab_to: None, tab_from: Point::default(), held: None }
+        Self { at: None, focus: cx.focus_handle(), press: None, scroll: Default::default(), tab_scroll: Default::default(), body: Default::default(), part_at: Default::default(), low: false, fold: Fold::default(), moved: false, tab_to: None, tab_from: Point::default(), held: None, pushed: None, came: Default::default() }
     }
 
     pub fn see_window(&mut self, height: f32) {
@@ -91,16 +94,30 @@ impl Shelf {
 
     /// The parts are others now.
     pub fn reset_scroll(&mut self) {
-        (self.scroll, self.tab_scroll, self.long) = Default::default();
+        (self.scroll, self.tab_scroll) = Default::default();
     }
 }
 
-fn tab_key(part: usize, tab: u64) -> String {
+pub(super) fn tab_key(part: usize, tab: u64) -> String {
     format!("shelf {part} {tab}")
+}
+
+/// The light layer below the tab of the shelf that is shown.
+pub(super) fn front_key(part: usize) -> String {
+    format!("shelf-front {part}")
 }
 
 fn item_key(part: usize, tab: u64, path: &str) -> String {
     format!("item {part} {tab} {path}")
+}
+
+/// How long the place of a button that has just gone takes clicks.
+const LATE: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// Whether there is more on the left and on the right.
+fn hidden_sides(h: &ScrollHandle) -> (bool, bool) {
+    let (off, most) = (-h.offset().x, h.max_offset().x);
+    (off > px(0.5), off < most - px(0.5))
 }
 
 /// Of something on the shelf.
@@ -639,10 +656,12 @@ impl Main {
                 m.turn_shelf_panel();
                 cx.notify();
             })));
+        let front: slides::Target = Rc::default();
+        let held = now.is_some_and(|n| self.grabbed(&tab_key(p, n)));
         let tabs: Vec<_> = self.open_shelves(p).into_iter().filter_map(|i| self.shelves.tab(i)).map(|tab| {
             let (id, on, row) = (tab.id, now == Some(tab.id), SideRow::ShelfTab(tab.id));
             let d = div().id(("shelf-tab", id as usize)).when(self.grabbed(&tab_key(p, id)), |d| d.opacity(0.0)).relative().flex_none().h(s(24.0)).max_w(s(180.0)).flex().items_center().pl(s(11.0)).pr(s(if on { 0.0 } else { 11.0 })).rounded_t(s(3.0)).border_1().border_color(ring(&row)).text_size(s(t.size_small)).text_color(rgb(if on { t.strong } else { t.dim }))
-                .when(on, |d| d.bg(rgb(t.shelf))).when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.side)).text_color(rgb(t.dim_on))));
+                .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.side)).text_color(rgb(t.dim_on))));
             if own && self.naming.as_ref() == Some(&row) {
                 return (id, d.px(s(2.0)).child(self.name_box().h(s(20.0)).w(s(110.0))));
             }
@@ -675,7 +694,10 @@ impl Main {
                     m.open_in(p, id);
                     m.open_context(On::ShelfTab, vec![id.to_string()], e.position, w, cx)
                 })))
-        }).map(|(id, d)| self.slides.wrap(tab_key(p, id), Point::default(), d)).collect();
+        }).map(|(id, d)| {
+            let (d, front) = (self.slides.wrap(tab_key(p, id), Point::default(), d), front.clone());
+            if now == Some(id) { d.see(move |b| front.set(Some(b))) } else { d }
+        }).collect();
         let small = |id: (&'static str, usize), pic: &'static str, help: &'static str, on: On, cx: &mut Context<Self>| {
             icon_button(id, pic, help, false).on_click(cx.listener(move |m, e: &ClickEvent, w, cx| {
                 m.use_part(p);
@@ -683,6 +705,7 @@ impl Main {
             }))
         };
         let strip = div().h(s(STRIP)).flex_none().pt(s(3.0)).pl(s(8.0)).pr(s(3.0)).flex().items_center().gap(s(2.0)).bg(rgb(t.shelf_tabs)).rounded_t(s(t.r_panel)).when(!open, |d| d.rounded_b(s(t.r_panel)))
+            .child(self.slides.under(front_key(p), front, Some(self.shelf.tab_scroll[p].clone()), (!held).then_some(t.shelf), s(3.0)))
             .children(head)
             .child(div().id(("shelf-tabs", p)).min_w_0().flex().gap(s(2.0)).overflow_x_scroll().track_scroll(&self.shelf.tab_scroll[p]).children(tabs))
             .child(small(("shelf-saved", p), "plus", "保存したシェルフを開く・新しく作る", On::Saved, cx).border_1().border_color(ring(&SideRow::ShelfTab(0))))
@@ -800,34 +823,62 @@ impl Main {
             return body.flex().items_center().px(s(12.0)).text_size(s(t.size_small)).quiet(t.dim).child(div().min_w_0().line_clamp(2).child("上の ＋ から、保存したシェルフを開けます。"))
                 .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| m.open_context(On::Saved, vec![], e.position, w, cx)));
         }
-        let (scroll, long) = (self.shelf.scroll[p].clone(), self.shelf.long[p].clone());
-        let was = long.get();
+        let scroll = self.shelf.scroll[p].clone();
+        let was = hidden_sides(&scroll);
         // Known only once it is laid out: then it is drawn again, with or without the buttons.
         let see = canvas(|_, _, _| {}, move |_, _, w, _| {
-            let now = scroll.max_offset().x > px(0.5);
-            if now != long.get() {
-                long.set(now);
+            if hidden_sides(&scroll) != was {
                 w.on_next_frame(|w, _| w.refresh());
             }
         }).absolute().size_0();
-        let (off, most) = (-self.shelf.scroll[p].offset().x, self.shelf.scroll[p].max_offset().x);
-        let push = |by: f32, can: bool, cx: &mut Context<Self>| {
-            div().id((if by < 0.0 { "shelf-back" } else { "shelf-on" }, p)).flex_none().w(s(18.0)).h(s(self.item_h())).flex().items_center().justify_center().rounded(s(t.r_button)).text_color(rgb(if can { t.item } else { t.mute }))
-                .when(can, |d| d.cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover)))).child(if by < 0.0 { "‹" } else { "›" })
+        // They lie over the things, which so have the same place with and without them.
+        let push = |by: f32, cx: &mut Context<Self>| {
+            let (id, sign, angle) = if by < 0.0 { ("shelf-back", "‹", 90.0) } else { ("shelf-on", "›", 270.0) };
+            div().id((id, p)).debug_selector(|| id.into()).absolute().top_0().bottom_0().map(|d| if by < 0.0 { d.left_0().rounded_bl(s(t.r_panel)) } else { d.right_0().rounded_br(s(t.r_panel)) }).w(s(30.0)).flex().items_center()
+                .bg(linear_gradient(angle, linear_color_stop(rgb(t.shelf), 0.65), linear_color_stop(rgba(t.shelf << 8), 1.0))).when(by > 0.0, |d| d.justify_end())
+                .occlude().cursor_pointer().text_color(rgb(t.item)).child(div().w(s(18.0)).h(s(self.item_h())).flex().items_center().justify_center().rounded(s(t.r_button)).group(LIT).hover(|x| x.bg(rgb(t.hover))).child(sign))
                 .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
                     cx.stop_propagation();
+                    m.pushed_shelf(p, by > 0.0, cx);
                     let h = &m.shelf.scroll[p];
                     let step = (h.bounds().size.width - s(70.0)).max(s(70.0));
                     h.set_offset(point((h.offset().x - step * by).clamp(-h.max_offset().x, px(0.0)), h.offset().y));
                     cx.notify();
                 }))
         };
-        let (back, on) = if was { (Some(push(-1.0, off > px(0.5), cx)), Some(push(1.0, off < most - px(0.5), cx))) } else { (None, None) };
-        body.child(div().size_full().flex().items_center().children(back)
-                .child(div().id(("shelf-items", p)).flex_1().min_w_0().h_full().px(s(8.0)).flex().items_center().gap(s(4.0)).overflow_x_scroll().track_scroll(&self.shelf.scroll[p]).children(items).child(add))
-                .children(on))
+        // Whoever clicks on until the end has one click too many: it must not reach what the button was lying on.
+        let spare = |on: bool, cx: &mut Context<Self>| {
+            div().id(("shelf-spare", p)).absolute().top_0().bottom_0().map(|d| if on { d.right_0() } else { d.left_0() }).w(s(30.0)).occlude()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |m, _, _, cx| {
+                    cx.stop_propagation();
+                    m.pushed_shelf(p, on, cx);
+                }))
+        };
+        let late = |on: bool| self.shelf.pushed.is_some_and(|x| (x.0, x.1) == (p, on) && x.2.elapsed() < LATE);
+        let back = if was.0 { Some(push(-1.0, cx)) } else { late(false).then(|| spare(false, cx)) };
+        let on = if was.1 { Some(push(1.0, cx)) } else { late(true).then(|| spare(true, cx)) };
+        let items = div().id(("shelf-items", p)).flex_1().min_w_0().h_full().px(s(8.0)).flex().items_center().gap(s(4.0)).overflow_x_scroll().track_scroll(&self.shelf.scroll[p]).children(items).child(add);
+        self.shelf.came[p].take_if(|c| c.0.elapsed() > slides::TIME);
+        let items = match self.shelf.came[p].filter(|_| self.slides.on()) {
+            Some((when, side)) => items.with_animation(ElementId::Name(format!("shelf-came {p} {when:?}").into()), Animation::new(slides::TIME), move |d, k| {
+                let left = slides::left(slides::TIME.mul_f32(k));
+                d.relative().left(s(28.0 * side * left)).opacity(1.0 - left)
+            }).into_any_element(),
+            None => items.into_any_element(),
+        };
+        body.child(div().size_full().flex().items_center().overflow_hidden().child(items))
+            .children(back).children(on)
             .child(see)
             .on_mouse_down(MouseButton::Right, cx.listener(|m, e: &MouseDownEvent, w, cx| m.open_context(On::ShelfAdd, vec![], e.position, w, cx)))
+    }
+
+    fn pushed_shelf(&mut self, part: usize, on: bool, cx: &mut Context<Self>) {
+        self.shelf.pushed = Some((part, on, std::time::Instant::now()));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LATE).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     /// Pictures of files on the shelf.

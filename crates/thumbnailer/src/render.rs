@@ -1,4 +1,5 @@
 //! Offscreen mesh rendering for thumbnails.
+use crate::dress::{Picture, Worn};
 use clio_media::mesh::{MeshData, Vertex};
 use anyhow::{Result, anyhow, bail};
 use glam::{Mat4, Vec3};
@@ -12,6 +13,39 @@ pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
+    /// With materials: another group of bindings, and UVs.
+    worn: wgpu::RenderPipeline,
+    smooth: wgpu::Sampler,
+    white: wgpu::TextureView,
+}
+
+/// Without a colour of its own; the same as in the shader for models without materials.
+const GREY: [f32; 3] = [0.62, 0.60, 0.57];
+
+fn linear(v: u8) -> f32 {
+    let v = v as f32 / 255.0;
+    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+}
+
+/// One picture and its smaller versions.
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, levels: &[image::RgbaImage]) -> wgpu::TextureView {
+    let size = |i: &image::RgbaImage| wgpu::Extent3d { width: i.width(), height: i.height(), depth_or_array_layers: 1 };
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: size(&levels[0]),
+        mip_level_count: levels.len() as u32,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: COLOR,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    for (l, i) in levels.iter().enumerate() {
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(i.width() * 4), rows_per_image: None };
+        queue.write_texture(wgpu::TexelCopyTextureInfo { mip_level: l as u32, ..t.as_image_copy() }, i, layout, size(i));
+    }
+    t.create_view(&Default::default())
 }
 
 fn camera(m: &MeshData) -> (Mat4, Vec3) {
@@ -41,18 +75,14 @@ impl Gpu {
             label: None,
             source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = |vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>]| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: None,
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vs"),
+                entry_point: Some(vs),
                 compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Vertex>() as u64,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
-                })],
+                buffers,
             },
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -65,18 +95,66 @@ impl Gpu {
             multisample: wgpu::MultisampleState { count: SAMPLES, ..Default::default() },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs"),
+                entry_point: Some(fs),
                 compilation_options: Default::default(),
                 targets: &[Some(COLOR.into())],
             }),
             multiview_mask: None,
             cache: None,
         });
-        Ok(Self { device, queue, pipeline })
+        let corner = Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<Vertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
+        });
+        let uv = Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![2 => Float32x2] });
+        let (plain, worn) = (pipeline("vs", "fs", &[corner.clone()]), pipeline("worn_vs", "worn_fs", &[corner, uv]));
+        let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 4,
+            ..Default::default()
+        });
+        let white = upload(&device, &queue, &[image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))]);
+        Ok(Self { device, queue, pipeline: plain, worn, smooth, white })
     }
 
-    /// Square RGB8 image, `size` pixels a side.
-    pub fn render(&self, m: &MeshData, size: u32) -> Result<Vec<u8>> {
+    fn coat(&self, w: &Worn, seen: &mut Vec<(*const Picture, wgpu::TextureView)>) -> wgpu::BindGroup {
+        // Several materials often have the same picture, and most cut themselves.
+        let mut view = |p: &Option<std::sync::Arc<Picture>>| match p {
+            None => self.white.clone(),
+            Some(p) => {
+                let at = std::sync::Arc::as_ptr(p);
+                if let Some(v) = seen.iter().find(|s| s.0 == at) {
+                    return v.1.clone();
+                }
+                let v = upload(&self.device, &self.queue, &p.levels);
+                seen.push((at, v.clone()));
+                v
+            }
+        };
+        let (base, cut) = (view(&w.base), view(&w.cut));
+        let c = w.color.map_or(GREY, |c| c.map(linear));
+        let by = w.cut.as_ref().map_or(0.0, |c| if c.holes { 1.0 } else { 2.0 });
+        let u = [c[0], c[1], c[2], 1.0, w.base.is_some() as u32 as f32, by, 0.0, 0.0];
+        let u = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&u), usage: wgpu::BufferUsages::UNIFORM });
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.worn.get_bind_group_layout(1),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.smooth) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&base) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&cut) },
+            ],
+        })
+    }
+
+    /// Square RGB8 image, `size` pixels a side. `worn`: one for each material of the model, or nothing.
+    pub fn render(&self, m: &MeshData, worn: &[Worn], size: u32) -> Result<Vec<u8>> {
         let bytes: &[u8] = bytemuck::cast_slice(&m.verts);
         if bytes.len() as u64 > self.device.limits().max_buffer_size {
             bail!("mesh too large ({} triangles)", m.verts.len() / 3);
@@ -92,10 +170,20 @@ impl Gpu {
             contents: bytemuck::cast_slice(&u),
             usage: wgpu::BufferUsages::UNIFORM,
         });
+        let bare = worn.iter().all(|w| w.color.is_none() && w.base.is_none() && w.cut.is_none());
+        let pipeline = if bare { &self.pipeline } else { &self.worn };
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &self.pipeline.get_bind_group_layout(0),
+            layout: &pipeline.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
+        });
+        let coats = (!bare).then(|| {
+            let mut uv: Vec<[f32; 2]> = m.uvs.iter().map(|v| if v[0].is_finite() && v[1].is_finite() { *v } else { [0.0; 2] }).collect();
+            uv.resize(m.verts.len(), [0.0; 2]);
+            let uv = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&uv), usage });
+            let mut seen = vec![];
+            let groups: Vec<_> = m.dress.groups.iter().map(|(i, r)| (self.coat(i.and_then(|i| worn.get(i as usize)).unwrap_or(&Worn::default()), &mut seen), r.clone())).collect();
+            (uv, groups)
         });
         let extent = wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 };
         let texture = |format, sample_count, usage| {
@@ -140,10 +228,19 @@ impl Gpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bind, &[]);
             pass.set_vertex_buffer(0, vbuf.slice(..));
-            pass.draw(0..m.verts.len() as u32, 0..1);
+            match &coats {
+                None => pass.draw(0..m.verts.len() as u32, 0..1),
+                Some((uv, groups)) => {
+                    pass.set_vertex_buffer(1, uv.slice(..));
+                    for (b, r) in groups {
+                        pass.set_bind_group(1, b, &[]);
+                        pass.draw(r.clone(), 0..1);
+                    }
+                }
+            }
         }
         let row = (size * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {

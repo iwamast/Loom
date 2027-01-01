@@ -144,7 +144,9 @@ pub(super) enum Back {
     Shelf { tab: u64, at: usize, item: ShelfItem },
     /// And where it was open: part of the shelf and place there.
     ShelfTab { at: usize, tab: ShelfTab, open: Vec<(usize, usize)> },
-    Filter { at: usize, filter: MyFilter },
+    /// `ue`: one for materials.
+    Filter { at: usize, filter: MyFilter, ue: bool },
+    Space { at: usize, space: clio_catalog::Space },
 }
 
 struct Undo {
@@ -161,6 +163,16 @@ struct Pick {
     name_it: bool,
 }
 
+/// A picture of a set that is to get a new name.
+#[derive(Clone)]
+pub(super) struct Planned {
+    from: PathBuf,
+    pub new: String,
+    /// Length of what is new in it.
+    pub head: usize,
+    pub bad: Option<String>,
+}
+
 #[derive(Default)]
 pub(super) struct Files {
     pub jobs: Vec<Job>,
@@ -174,6 +186,8 @@ pub(super) struct Files {
     scroll: Option<usize>,
     /// View (or the tree) and path of what is being renamed.
     pub renaming: Option<(usize, String)>,
+    /// What the pictures of a set would be called with the name in the box.
+    plan: RefCell<Option<(String, Vec<Planned>)>>,
     /// Files waiting to be moved by a paste, drawn faded.
     cut: Option<(u32, HashSet<String>)>,
     /// Close the window once nothing runs any more.
@@ -320,15 +334,20 @@ impl Main {
     /// Selects new files as soon as they are listed.
     pub(super) fn settle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = &self.files.pick else { return };
-        let Some(v) = self.tabs.tab_mut().panes.iter_mut().find(|v| v.id == p.view) else {
+        let Some(i) = self.tabs.tab().panes.iter().position(|v| v.id == p.view) else {
             self.files.pick = None;
             return;
         };
-        let found: Vec<&String> = v.items.iter().filter(|i| p.rels.contains(*i)).collect();
-        let all = found.len() == p.rels.len();
-        if let Some(first) = found.first() {
-            let first = first.to_string();
-            v.selected = found.into_iter().cloned().collect();
+        // Some of a set: they are shown in it, once no more of it can come.
+        let whole = p.until < Instant::now() || p.rels.iter().all(|r| self.entry(r).is_some());
+        if self.tabs.tab_mut().panes[i].unfold_for(&p.rels, whole) {
+            self.list_pane(i);
+        }
+        let Some(p) = &self.files.pick else { return };
+        let v = &mut self.tabs.tab_mut().panes[i];
+        let (found, all) = v.find(&p.rels);
+        if let Some(first) = v.items.iter().find(|i| found.contains(*i)).cloned() {
+            v.selected = found;
             v.anchor = Some(first.clone());
             self.files.scroll = Some(p.view);
             if all && p.name_it {
@@ -429,12 +448,24 @@ impl Main {
                 x.tabs.insert((*at).min(x.tabs.len()), tab.clone());
                 Some(())
             }),
-            Back::Filter { filter, .. } if redo => self.mine.edit(|m| {
+            Back::Space { space, .. } if redo => self.spaces.edit(|x| {
+                let i = x.list.iter().position(|t| t.id == space.id)?;
+                x.list.remove(i);
+                Some(())
+            }),
+            Back::Space { at, space } => self.spaces.edit(|x| {
+                if x.get(space.id).is_some() {
+                    space.id = x.list.iter().map(|t| t.id).max()? + 1;
+                }
+                x.list.insert((*at).min(x.list.len()), space.clone());
+                Some(())
+            }),
+            Back::Filter { filter, ue, .. } if redo => self.edit_mine(*ue, |m| {
                 let i = m.list.iter().position(|f| f.id == filter.id)?;
                 m.list.remove(i);
                 Some(())
             }),
-            Back::Filter { at, filter } => self.mine.edit(|m| {
+            Back::Filter { at, filter, ue } => self.edit_mine(*ue, |m| {
                 m.list.insert((*at).min(m.list.len()), filter.clone());
                 Some(())
             }),
@@ -449,6 +480,7 @@ impl Main {
             match &b {
                 Back::ShelfTab { tab, open, .. } if !redo => self.reopen(tab.id, open),
                 Back::ShelfTab { .. } => self.tidy_splits(),
+                Back::Filter { ue: true, .. } => self.sift_materials(cx),
                 _ => {}
             }
             self.note = Some(format!("{}: {title}が終わりました", if redo { "やり直し" } else { "元に戻す" }));
@@ -537,7 +569,7 @@ impl Main {
     }
 
     pub(super) fn selection(&self) -> Vec<String> {
-        self.tabs.cur().selected.iter().cloned().collect()
+        self.tabs.cur().chosen()
     }
 
     pub(super) fn transfer(&mut self, paths: Vec<PathBuf>, to: &str, copy: bool, cx: &mut Context<Self>) {
@@ -639,8 +671,15 @@ impl Main {
 
     pub(super) fn start_rename(&mut self, view: usize, rel: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.entry(&rel) else { return };
-        let name = e.name().to_string();
-        let stem = if e.kind == Kind::Dir { name.len() } else { name.rfind('.').filter(|i| *i > 0).unwrap_or(name.len()) };
+        let name = self.shown_name(e).to_string();
+        self.files.plan.take();
+        let stem = if e.kind == Kind::Dir || sets::is_set(&rel) { name.len() } else { name.rfind('.').filter(|i| *i > 0).unwrap_or(name.len()) };
+        // The box may be below the edge.
+        let v = self.tabs.cur();
+        if let Some(i) = v.items.iter().position(|r| *r == rel).filter(|_| v.id == view) {
+            let row = if v.p.view == ViewMode::Tile { i / self.columns(window) } else { i };
+            v.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
         self.files.renaming = Some((view, rel));
         self.rename_input.update(cx, |s, cx| {
             s.set_text(&name, cx);
@@ -652,7 +691,10 @@ impl Main {
 
     /// F2.
     pub(super) fn rename_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let v = self.selection();
+        let v = match self.tabs.cur().lone_set() {
+            Some(x) => vec![x.entry.rel.clone()],
+            None => self.selection(),
+        };
         match &v[..] {
             [] => {
                 self.note = Some("名前を変えるファイルやフォルダを選んでください".into());
@@ -671,6 +713,9 @@ impl Main {
         let Some((_, rel)) = self.files.renaming.clone() else { return true };
         let new = self.rename_input.read(cx).text().to_string();
         cx.notify();
+        if sets::is_set(&rel) {
+            return self.finish_set_name(&rel, &new, stay, cx);
+        }
         let same = rel.rsplit('/').next() == Some(&new);
         if let Err(e) = clio_files::check_name(&new).map_err(|e| format!("名前を変更できません: {e}")) {
             if !same {
@@ -688,11 +733,62 @@ impl Main {
         true
     }
 
+    fn finish_set_name(&mut self, id: &str, new: &str, stay: bool, cx: &mut Context<Self>) -> bool {
+        let v = self.planned(id, new);
+        if self.set(id).is_some_and(|x| x.name != new) && !v.is_empty() {
+            if v.iter().any(|p| p.bad.is_some()) {
+                if stay {
+                    return false; // the list below the box says why
+                }
+                self.error = Some(words::CANNOT_RENAME.into());
+            } else {
+                let v: Vec<_> = v.into_iter().map(|p| (p.from, p.new)).collect();
+                self.start(&listing::fill(words::RENAMING_SET, &[&v.len()]), What::New, cx, move |h, root| clio_files::rename_all(&v, Some(root), h));
+            }
+        }
+        self.files.renaming = None;
+        true
+    }
+
+    /// What the pictures of a set would be called, and what is against it. Looked up again only for another name.
+    pub(super) fn planned(&self, id: &str, new: &str) -> Vec<Planned> {
+        if let Some((_, v)) = self.files.plan.borrow().as_ref().filter(|p| p.0 == new) {
+            return v.clone();
+        }
+        let (Some(x), Some(o)) = (self.set(id), &self.open) else { return vec![] };
+        let v: Vec<Planned> = x.parts.iter().map(|p| {
+            let (from, old) = (o.project.abs(&p.rel), p.rel.rsplit('/').next().unwrap_or(&p.rel));
+            let name = format!("{new}{}", &old[p.cut..]);
+            let taken = || (name.to_lowercase() != old.to_lowercase() && clio_files::win::exists(&from.with_file_name(&name))).then(|| words::NAME_TAKEN.to_string());
+            let bad = clio_files::check_name(new).err().or_else(|| clio_files::check_name(&name).err()).or_else(taken);
+            Planned { from, new: name, head: new.len(), bad }
+        }).collect();
+        self.files.plan.replace(Some((new.into(), v.clone())));
+        v
+    }
+
+    /// Below the box: all the names as they would be.
+    fn name_list(&self, id: &str, cx: &App) -> Div {
+        let t = th();
+        let rows = self.planned(id, self.rename_input.read(cx).text()).into_iter().map(|p| {
+            let bad = p.bad.is_some();
+            let (head, end) = p.new.split_at(p.head.min(p.new.len()));
+            div().flex().flex_col().child(div().flex().min_w_0()
+                .child(div().min_w_0().truncate().text_color(rgb(if bad { t.bad } else { t.strong })).child(head.to_string()))
+                .child(div().flex_none().text_color(rgb(if bad { t.bad } else { t.dim })).child(end.to_string())))
+                .children(p.bad.map(|b| div().text_size(s(t.size_small)).text_color(rgb(t.bad)).child(b)))
+        });
+        let list = div().occlude().w(s(360.0)).px(s(10.0)).py(s(8.0)).flex().flex_col().gap(s(4.0)).bg(rgb(t.popup)).border_1().border_color(rgb(t.popup_edge)).rounded(s(t.r_band)).shadow_lg()
+            .text_size(s(t.size_list)).font_weight(FontWeight::NORMAL).child(div().text_size(s(t.size_small)).text_color(rgb(t.heading)).child(words::NEW_NAMES)).children(rows);
+        // Below the box or, where there is no room, above it: never on it.
+        div().absolute().left(px(-4.0)).top_0().child(deferred(anchored().child(div().pt(s(22.0)).pb(s(6.0)).child(list))).with_priority(1))
+    }
+
     /// In place of the name of what is being renamed.
-    pub(super) fn rename_box(&self, view: usize, rel: &str) -> Option<Div> {
+    pub(super) fn rename_box(&self, view: usize, rel: &str, cx: &App) -> Option<Div> {
         let t = th();
         self.files.renaming.as_ref().filter(|r| r.0 == view && r.1 == rel).map(|_| {
-            div().h(s(18.0)).w_full().min_w_0().px(s(3.0)).rounded(px(2.0)).bg(rgb(t.window)).border_1().border_color(rgb(t.accent)).text_size(s(t.size_list)).text_color(rgb(t.item))
+            div().relative().children(sets::is_set(rel).then(|| self.name_list(rel, cx))).h(s(18.0)).w_full().min_w_0().px(s(3.0)).rounded(px(2.0)).bg(rgb(t.window)).border_1().border_color(rgb(t.accent)).text_size(s(t.size_list)).text_color(rgb(t.item))
                 .child(self.rename_input.clone())
         })
     }

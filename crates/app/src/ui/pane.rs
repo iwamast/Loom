@@ -8,6 +8,7 @@ use super::frame::Drag;
 use super::memory::{NAME, column_name};
 use super::widths::LEAST_NAME;
 use super::*;
+use crate::theme::mix;
 use clio_catalog::SortKey;
 
 const PAD: f32 = 8.0;
@@ -25,6 +26,48 @@ pub(super) const PLACE_W: f32 = 132.0;
 const BETWEEN: f32 = 16.0;
 /// A head changes places with a wide neighbour once the mouse is this far over it, not only at its middle.
 const REACH: f32 = 40.0;
+/// The sign that unfolds a set in the list, and how far its pictures are moved in.
+pub(super) const TURN_W: f32 = 14.0;
+pub(super) const INDENT: f32 = 18.0;
+/// The pictures of an unfolded set beside the set itself, and how much smaller their icons are in the list.
+const PART: f32 = 0.8;
+const PART_ICON: f32 = 4.0;
+/// How far the ground of an unfolded set goes beyond its tiles: a little less than half of what is between two of them, so
+/// that two sets side by side do not become one.
+const GROUND: f32 = 2.0;
+/// Height of the heads of the columns, with what is above and below them.
+const LIST_HEAD: f32 = 32.0;
+
+/// What all tiles of a pane have in common.
+struct Tiles {
+    w: f32,
+    flat: bool,
+    what: &'static str,
+    /// For the names, and below the picture without any further line of them.
+    lines: usize,
+    part_lines: usize,
+    least: f32,
+    scale: f32,
+}
+
+impl Tiles {
+    fn label(&self, part: bool) -> f32 {
+        self.least + (if part { self.part_lines } else { self.lines } - 1) as f32 * NAME_H
+    }
+}
+
+/// Dark and round, behind an unfolded set. Only its ends are closed: in tiles they are left and right, in the list above
+/// and below.
+fn ground(first: bool, last: bool, across: bool) -> Div {
+    let t = th();
+    let r = s(t.r_pane.max(7.0));
+    let d = div().absolute().bg(rgb(mix(t.pane, 0, 0.55))).border_color(rgb(t.pill_edge));
+    if across {
+        d.border_y_1().when(first, |d| d.rounded_l(r).border_l_1()).when(last, |d| d.rounded_r(r).border_r_1())
+    } else {
+        d.border_x_1().when(first, |d| d.rounded_t(r).border_t_1()).when(last, |d| d.rounded_b(r).border_b_1())
+    }
+}
 /// Pictures up to this size (in device pixels) use the small version of a thumbnail.
 pub(super) const SMALL: f32 = 128.0;
 
@@ -128,7 +171,8 @@ impl Main {
     }
 
     pub(super) fn picture(&mut self, e: &Entry, size: f32, scale: f32) -> AnyElement {
-        if e.thumb == ThumbState::Ready {
+        // What is being made anew is still better than nothing.
+        if matches!(e.thumb, ThumbState::Ready | ThumbState::Pending) {
             if let Some(i) = self.images.get((e.key, size * scale > SMALL)) {
                 return img(i).size_full().object_fit(ObjectFit::Contain).into_any_element();
             }
@@ -181,7 +225,7 @@ impl Main {
         }))
         .when(e.kind == Kind::Dir, |d| d.on_mouse_down(MouseButton::Middle, self.middle(Middle::Folder(rel.clone()), cx)))
         .relative()
-        .when(self.is_cut(rel), |d| d.opacity(0.5))
+        .when(self.is_going(rel), |d| d.opacity(0.5))
         .children(mark)
         .children(zone)
     }
@@ -195,9 +239,22 @@ impl Main {
         let mut away: Vec<&Entry> = vec![];
         let want = |e: &Entry, big| Want { id: (e.key, big), path: o.project.thumb_of(e), rel: e.rel.clone() };
         // The details panel shows its own, larger picture.
-        if let Some(e) = self.tabs.cur().anchor.as_ref().filter(|_| self.layout.details_open).and_then(|a| self.entry(a)) {
+        if let Some(e) = self.part_seen().or_else(|| self.front_of(self.tabs.cur().anchor.as_ref()?)).filter(|_| self.layout.details_open) {
             if e.thumb == ThumbState::Ready {
                 near.push(want(e, true));
+            }
+        }
+        // And small ones of all pictures of a set.
+        for e in self.tabs.cur().lone_set().filter(|_| self.layout.details_open).iter().flat_map(|x| x.rels()).filter_map(|r| self.entry(r)) {
+            match e.thumb {
+                ThumbState::Ready => near.push(want(e, false)),
+                ThumbState::Pending => {
+                    seen.push(e.rel.clone());
+                    if outside(&e.rel) {
+                        away.push(e);
+                    }
+                }
+                _ => {}
             }
         }
         for (v, (vis, size)) in self.tabs.tab().panes.iter().zip(asks).filter_map(|(v, a)| Some((v, a?))) {
@@ -206,8 +263,11 @@ impl Main {
             let list = v.p.view == ViewMode::List;
             let (n, len) = (v.items.len(), vis.len());
             let vis = vis.start.min(n)..vis.end.min(n);
-            seen.extend_from_slice(&v.items[vis.clone()]);
-            for e in v.items[vis.clone()].iter().filter_map(|r| self.entry(r)) {
+            // Of a set those that can be seen.
+            let shown = |r: Range<usize>| v.items[r].iter().flat_map(|r| v.sets.all.get(r).map_or_else(|| vec![r], |x| x.pile.iter().map(|n| &x.parts[*n].rel).collect())).collect::<Vec<_>>();
+            let now = shown(vis.clone());
+            seen.extend(now.iter().map(|r| r.to_string()));
+            for e in now.into_iter().filter_map(|r| self.entry(r)) {
                 if e.thumb == ThumbState::Pending {
                     missing += usize::from(!list);
                     if outside(&e.rel) {
@@ -218,8 +278,8 @@ impl Main {
                     near.push(want(e, big));
                 }
             }
-            for i in (vis.end..(vis.end + len).min(n)).chain(vis.start.saturating_sub(len)..vis.start) {
-                if let Some(e) = self.entry(&v.items[i]).filter(|e| !list && e.thumb == ThumbState::Ready) {
+            for r in shown(vis.end..(vis.end + len).min(n)).into_iter().chain(shown(vis.start.saturating_sub(len)..vis.start)) {
+                if let Some(e) = self.entry(r).filter(|e| !list && e.thumb == ThumbState::Ready) {
                     far.push(want(e, big));
                 }
             }
@@ -263,8 +323,10 @@ impl Main {
     }
 
     /// Lines that the longest name needs in tiles of this width. All rows are equally high, so it counts for all of them.
+    /// The pictures of unfolded sets have to do with what there is, or everything would move up and down with them.
     pub(super) fn name_lines(&self, p: usize, w: f32, window: &Window) -> usize {
-        Self::lines_of(self.tabs.pane(p).items.iter().map(|rel| rel.rsplit('/').next().unwrap_or(rel)), w, window)
+        let v = self.tabs.pane(p);
+        Self::lines_of(v.items.iter().filter(|r| !v.sets.inner.contains_key(*r)).map(|rel| rel.rsplit('/').next().unwrap_or(rel).trim_end_matches(sets::MARK)), w, window)
     }
 
     pub(super) fn lines_of<'a>(names: impl Iterator<Item = &'a str>, w: f32, window: &Window) -> usize {
@@ -282,60 +344,149 @@ impl Main {
         lines.map_or(1, |l| l.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>()).clamp(1, NAME_LINES)
     }
 
-    fn tile_rows(&mut self, p: usize, rows: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
-        let t = th();
-        let ((cols, w), n, scale) = (self.grid(p, window), self.tabs.pane(p).items.len(), window.scale_factor());
-        let side = w - 4.0;
-        let px_side = f32::from(s(side));
-        let flat = self.tabs.pane(p).flat();
-        let ground = if p == self.tabs.tab().at { t.pane } else { t.pane_off };
-        let what = self.tile_line();
+    fn tiles_of(&self, p: usize, window: &Window) -> Tiles {
+        let (w, flat, what) = (self.grid(p, window).1, self.tabs.pane(p).flat(), self.tile_line());
         let lines = self.name_lines(p, w, window);
-        let label_h = LABEL_H + (lines - 1) as f32 * NAME_H - if what == "none" { PLACE_H } else { 0.0 } + if flat { PLACE_H } else { 0.0 };
+        let least = LABEL_H - if what == "none" { PLACE_H } else { 0.0 } + if flat { PLACE_H } else { 0.0 };
+        // The pictures of unfolded sets are smaller, but not their letters. Above them is room for more lines.
+        let inner = &self.tabs.pane(p).sets.inner;
+        let part_lines = if inner.is_empty() { lines } else {
+            let need = Self::lines_of(inner.keys().map(|r| r.rsplit('/').next().unwrap_or(r)), w * PART, window);
+            need.min(lines + (w * (1.0 - PART) / NAME_H) as usize)
+        };
+        Tiles { w, flat, what, lines, least, part_lines, scale: window.scale_factor() }
+    }
+
+    fn tile_rows(&mut self, p: usize, rows: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let (cols, n) = (self.grid(p, window).0, self.tabs.pane(p).items.len());
+        let g = self.tiles_of(p, window);
+        let h = g.w + g.label(false);
+        let place = |i: usize| point(s((i % cols) as f32 * (g.w + GAP)), s((i / cols) as f32 * (h + GAP)));
         // The list asks for one row to measure it before it asks for what is on screen: the last call counts.
-        self.asks[p] = Some((rows.start * cols..rows.end * cols, px_side));
+        self.asks[p] = Some((rows.start * cols..rows.end * cols, f32::from(s(g.w - 4.0))));
         rows.map(|r| {
-            let mut row = div().flex().h(s(w + label_h + GAP)).pl(s(PAD)).pt(s(GAP)).gap(s(GAP));
+            let mut row = div().relative().flex().h(s(h + GAP)).pl(s(PAD)).pt(s(GAP)).gap(s(GAP)).children(self.set_grounds(p, r * cols..((r + 1) * cols).min(n), g.w, h + GAP));
             for i in r * cols..((r + 1) * cols).min(n) {
-                let Some(e) = self.entry(&self.tabs.pane(p).items[i]).cloned() else { continue };
-                let (dir, on) = (e.kind == Kind::Dir, self.tabs.pane(p).selected.contains(&e.rel));
-                // Right above its name, which stays in line with the names of files.
-                let pic = if dir { div().size_full().flex().items_end().justify_center().child(self.folder_picture(&e, px_side, scale)).into_any_element() } else { self.picture(&e, px_side, scale) };
-                let more = match what {
-                    _ if dir => String::new(),
-                    "time" => local_time(e.mtime),
-                    "size" => listing::file_size(e.size),
-                    // Only pictures have one; the others say what they are.
-                    "dims" if !resolution(&e).is_empty() => resolution(&e),
-                    _ => e.ext().to_uppercase(),
+                let v = self.tabs.pane(p);
+                let Some(e) = self.entry(&v.items[i]).cloned() else { continue };
+                let (key, glide) = (sets::item_key(v.id, &e.rel), !v.sets.all.is_empty());
+                let part = v.sets.inner.get(&e.rel).map(|x| v.sets.part_light(&x.0));
+                let going = self.is_going(&e.rel);
+                let item = self.item(p, &e, i, cx);
+                let tile = self.tile(p, &e, item, None, &g, cx);
+                let tile = match part {
+                    Some(light) => div().flex_none().w(s(g.w)).h(s(h)).flex().items_end().justify_center().child(tile.when(light < 1.0, |d| d.opacity(if going { light * 0.5 } else { light }))).into_any_element(),
+                    None => tile.into_any_element(),
                 };
-                let ring = if on { t.accent } else if dir { ground } else { t.raised };
-                let faint = if on { t.faint_on } else { t.faint };
-                let name = self.rename_box(self.tabs.pane(p).id, &e.rel)
-                    .unwrap_or_else(|| div().whitespace_normal().text_ellipsis().line_clamp(lines).child(e.name().to_string()).text_size(s(t.size_list)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.item)).when(dir, |d| d.text_center()));
-                let label = div().px(s(6.0)).pt(s(4.0)).child(name)
-                    .when(what != "none", |d| d.child(text(more).text_size(s(t.size_tiny)).quiet(faint)))
-                    .when(flat, |d| d.child(place(&e.rel).text_size(s(t.size_tiny)).quiet(faint)));
-                row = row.child(
-                    self.item(p, &e, i, cx)
-                        .w(s(w))
-                        .h(s(w + label_h))
-                        .relative()
-                        .overflow_hidden()
-                        .rounded(s(t.r_button))
-                        .border(s(2.0))
-                        .border_color(rgb(ring))
-                        .bg(rgb(if dir && !on { ground } else if on { t.selected } else { t.raised }))
-                        .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.hover)).border_color(rgb(t.hover))))
-                        .child(div().size(s(side)).when(!dir, |d| d.bg(rgb(t.thumb))).child(pic))
-                        .when(!dir, |d| d.child(div().h(s(3.0)).w_full().bg(rgb(kind_color(&e)))))
-                        .child(label)
-                        .children(self.badges(&e)),
-                );
+                let from = self.tabs.pane(p).sets.before(i).filter(|_| part.is_none()).map(|(t, old)| (t, place(old) - place(i)));
+                row = row.child(if glide { self.slides.wrap(key, Point::default(), tile).enter(from).into_any_element() } else { tile });
             }
             row
         })
         .collect()
+    }
+
+    /// `back`: what it is in its set, while it goes back there. Nothing can be done with it then.
+    fn tile(&mut self, p: usize, e: &Entry, item: Stateful<Div>, back: Option<String>, g: &Tiles, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (t, what, flat, scale) = (th(), g.what, g.flat, g.scale);
+        let v = self.tabs.pane(p);
+        let part = back.is_some() || v.sets.inner.contains_key(&e.rel);
+        let (w, lines) = if part { ((g.w * PART).round(), g.part_lines) } else { (g.w, g.lines) };
+        let side = w - 4.0;
+        // That of a whole tile also for small ones, or another picture would be needed for them.
+        let px_side = f32::from(s(g.w - 4.0));
+        let ground = if p == self.tabs.tab().at { t.pane } else { t.pane_off };
+        let (dir, on) = (e.kind == Kind::Dir, back.is_none() && v.selected.contains(&e.rel));
+        // Its set is selected, and so it is, too.
+        let with = !on && v.sets.inner.get(&e.rel).is_some_and(|x| v.selected.contains(&x.0));
+        let set = v.sets.all.get(&e.rel).map(|x| (self.set_button(p, &e.rel, x, cx), self.top_of(x)));
+        let role = back.clone().or_else(|| self.role_in(v, &e.rel));
+        // Right above its name, which stays in line with the names of files.
+        let pic = if dir { div().size_full().flex().items_end().justify_center().child(self.folder_picture(e, px_side, scale))
+            .into_any_element() } else if let Some((_, top)) = set.as_ref().filter(|x| !x.1.is_empty()) { self.pile(top, side, scale).into_any_element() } else { self.picture(e, px_side, scale) };
+        let more = match what {
+            _ if dir => String::new(),
+            "time" => local_time(e.mtime),
+            "size" => listing::file_size(e.size),
+            // Only pictures have one; the others say what they are.
+            "dims" if !resolution(self.front_of(&e.rel).unwrap_or(e)).is_empty() => resolution(self.front_of(&e.rel).unwrap_or(e)),
+            _ if set.is_some() => words::TEXTURE_SET.into(),
+            _ => e.ext().to_uppercase(),
+        };
+        let more = match role {
+            Some(r) if !more.is_empty() => format!("{r}　{more}"),
+            Some(r) => r,
+            None => more,
+        };
+        let ring = if on { t.accent } else if dir { ground } else { t.raised };
+        let faint = if on { t.faint_on } else { t.faint };
+        let name = self.rename_box(self.tabs.pane(p).id, &e.rel, cx).filter(|_| back.is_none())
+            .unwrap_or_else(|| div().whitespace_normal().text_ellipsis().line_clamp(lines).child(self.shown_name(e).to_string()).text_size(s(t.size_list)).font_weight(FontWeight::MEDIUM).text_color(rgb(t.item)).when(dir, |d| d.text_center()));
+        let label = div().px(s(6.0)).pt(s(4.0)).child(name)
+            .when(what != "none", |d| d.child(text(more).text_size(s(t.size_tiny)).quiet(faint)))
+            .when(flat, |d| d.child(place(&e.rel).text_size(s(t.size_tiny)).quiet(faint)));
+        item.w(s(w))
+            .h(s(w + g.label(part)))
+            .relative()
+            .overflow_hidden()
+            .rounded(s(t.r_button))
+            .border(s(2.0))
+            .border_color(rgb(ring))
+            .bg(rgb(if dir && !on { ground } else if on { t.selected } else if with { mix(t.raised, t.selected, 0.55) } else { t.raised }))
+            .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.hover)).border_color(rgb(t.hover))))
+            .child(div().relative().size(s(side)).when(!dir && set.is_none(), |d| d.bg(rgb(t.thumb))).child(pic).children(set.map(|x| x.0)))
+            .when(!dir, |d| d.child(div().h(s(3.0)).w_full().bg(rgb(kind_color(e)))))
+            .child(label)
+            .children(self.badges(e))
+    }
+
+    /// Pictures on their way back into their sets. They are in no list any more, and lie over it.
+    fn sets_closing(&mut self, p: usize, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let gone = self.going_back(p);
+        if gone.is_empty() {
+            return None;
+        }
+        let (t, list) = (th(), self.tabs.pane(p).p.view == ViewMode::List);
+        // Not over the heads of the columns.
+        let top = if list { s(LIST_HEAD) } else { px(0.0) };
+        let origin = self.pane_at[p].get().origin + point(px(0.0), top);
+        let g = self.tiles_of(p, window);
+        let all: Vec<_> = gone.into_iter().enumerate().map(|(i, (e, role, at, light))| {
+            let place = div().absolute().left(at.origin.x - origin.x).top(at.origin.y - origin.y).w(at.size.width).h(at.size.height).flex().opacity(light);
+            if list {
+                let icon_size = t.list_row - 6.0 - PART_ICON;
+                let pic = match &self.open {
+                    Some(o) => self.file_icon(&o.project.abs(&e.rel), e.key, !e.online, f32::from(s(icon_size)), g.scale),
+                    None => div().into_any_element(),
+                };
+                return place.items_center().gap(s(8.0)).pl(s(12.0 + TURN_W + INDENT + 4.0 + PART_ICON / 2.0)).text_size(s(t.size_list)).text_color(rgb(t.item))
+                    .child(div().flex_none().size(s(icon_size)).mr(s(PART_ICON / 2.0)).child(pic)).child(text(self.shown_name(&e).to_string()));
+            }
+            let tile = self.tile(p, &e, div().id(("back", i)).flex_none(), Some(role), &g, cx);
+            place.items_end().justify_center().child(tile)
+        }).collect();
+        Some(div().absolute().left_0().right_0().bottom_0().top(top).overflow_hidden().children(all))
+    }
+
+    /// One dark ground behind an unfolded set and its pictures, also from one row to the next.
+    fn set_grounds(&self, p: usize, row: Range<usize>, w: f32, h: f32) -> Vec<Div> {
+        let (v, mut out, mut i) = (self.tabs.pane(p), vec![], row.start);
+        while i < row.end {
+            let from = i;
+            let id = v.open_at(i);
+            i += 1;
+            let Some(id) = id else { continue };
+            while i < row.end && v.open_at(i) == Some(id) {
+                i += 1;
+            }
+            let (first, last) = (v.items[from] == id, v.open_at(i) != Some(id));
+            let (at, n) = ((from - row.start) as f32, (i - from) as f32);
+            // Over the edge where it goes on.
+            let left = if first { PAD - GROUND + at * (w + GAP) } else { -2.0 };
+            let right = if last { PAD - GAP + GROUND + (at + n) * (w + GAP) } else { PAD * 2.0 + 2.0 + (at + n) * (w + GAP) };
+            out.push(ground(first, last, true).top(s(GAP - GROUND)).left(s(left)).w(s(right - left)).h(s(h - GAP + 2.0 * GROUND)).opacity(v.sets.ground_light(id, from)));
+        }
+        out
     }
 
     fn columns_that_fit(&self, p: usize, window: &Window) -> Fit {
@@ -486,15 +637,32 @@ impl Main {
             }).flatten().collect::<Vec<_>>())
     }
 
-    fn list_rows(&mut self, p: usize, rows: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+    fn list_rows(&mut self, p: usize, rows: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = th();
-        let icon_size = t.list_row - 6.0;
-        self.asks[p] = Some((rows.clone(), f32::from(s(icon_size))));
+        let full = t.list_row - 6.0;
+        self.asks[p] = Some((rows.clone(), f32::from(s(full))));
         let (scale, fit, flat) = (window.scale_factor(), self.columns_that_fit(p, window), self.tabs.pane(p).flat());
         rows.filter_map(|i| {
             let e = self.entry(&self.tabs.pane(p).items[i]).cloned()?;
-            let (dir, on) = (e.kind == Kind::Dir, self.tabs.pane(p).selected.contains(&e.rel));
+            let v = self.tabs.pane(p);
+            let (dir, on) = (e.kind == Kind::Dir, v.selected.contains(&e.rel));
+            let with = !on && v.sets.inner.get(&e.rel).is_some_and(|x| v.selected.contains(&x.0));
+            let (open, role, part) = (v.open_at(i).is_some(), self.role_in(v, &e.rel), v.sets.inner.contains_key(&e.rel));
+            let (key, glide) = (sets::item_key(v.id, &e.rel), !v.sets.all.is_empty());
+            let under = v.open_at(i).map(|id| ground(!part, v.open_at(i + 1) != Some(id), false).opacity(v.sets.ground_light(id, i)));
+            let light = v.sets.inner.get(&e.rel).map_or(1.0, |x| v.sets.part_light(&x.0));
+            let icon_size = if part { full - PART_ICON } else { full };
+            let set = v.sets.all.get(&e.rel).map(|x| (x.parts.len(), (x.hits < x.parts.len()).then(|| listing::fill(words::PARTLY, &[&x.hits, &x.parts.len()]))));
+            let some = !v.sets.all.is_empty();
+            let faint = if on { t.faint_on } else { t.faint };
+            let turn = set.is_some().then(|| {
+                let id = e.rel.clone();
+                div().id("turn").debug_selector(|| "set".into()).size_full().flex().items_center().justify_center().rounded(s(3.0)).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover)))
+                    .tooltip(tip(self.set.keys.hint(if open { words::FOLD } else { words::UNFOLD }, "fold-set"))).child(icon(if open { "down" } else { "right" }, 11.0, t.dim))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |m, _, _, cx| m.turn_set(p, &id, cx)))
+            });
             let pic = match &self.open {
+                _ if set.is_some() => div().size_full().flex().items_center().justify_center().child(icon("layers", 15.0, t.texture)).into_any_element(),
                 Some(o) if !dir => self.file_icon(&o.project.abs(&e.rel), e.key, !e.online, f32::from(s(icon_size)), scale),
                 _ => self.picture(&e, f32::from(s(icon_size)), scale),
             };
@@ -502,10 +670,13 @@ impl Main {
             let mono = |x: String, w: f32| dim(x, w).font(t.mono.clone()).text_size(s(t.size_small));
             let own = fit.cells.iter().find(|c| c.0 == NAME).map_or(LEAST_NAME, |c| c.1);
             let mut name = Some(
-                div().when(fit.grow, |d| d.flex_1().min_w(s(own))).when(!fit.grow, |d| d.w(s(own)).flex_none().overflow_hidden()).flex().items_center().gap(s(8.0)).child(div().flex_none().size(s(icon_size)).child(pic))
-                    .child(self.rename_box(self.tabs.pane(p).id, &e.rel).unwrap_or_else(|| text(e.name().to_string()).min_w_0()))
+                div().when(fit.grow, |d| d.flex_1().min_w(s(own))).when(!fit.grow, |d| d.w(s(own)).flex_none().overflow_hidden()).flex().items_center().gap(s(8.0))
+                    .when(some, |d| d.child(div().flex_none().w(s(TURN_W)).h(s(18.0)).mr(s(-4.0)).when(part, |d| d.w(s(TURN_W + INDENT))).children(turn)))
+                    .child(div().flex_none().size(s(icon_size)).when(part, |d| d.mx(s(PART_ICON / 2.0))).child(pic))
+                    .child(self.rename_box(self.tabs.pane(p).id, &e.rel, cx).unwrap_or_else(|| text(self.shown_name(&e).to_string()).min_w_0()))
+                    .children(role.or(set.as_ref().map(|x| listing::fill(words::PICTURES, &[&x.0]))).map(|r| div().id("role").flex_none().text_size(s(t.size_small)).quiet(faint).child(r).when_some(set.and_then(|x| x.1), |d, x| d.tooltip(tip(x)))))
                     .when(flat && fit.place.is_none(), |d| d.child(place(&e.rel).flex_1().text_size(s(t.size_small)).quiet(if on { t.faint_on } else { t.faint })))
-                    .when(self.marks.is_favorite(&e.rel), |d| d.child(icon("star-on", 11.0, t.warn)))
+                    .when(self.starred(&e.rel), |d| d.child(icon("star-on", 11.0, t.warn)))
                     .when(e.online, |d| d.child(icon("cloud", 12.0, if on { t.dim_on } else { t.dim }))),
             );
             let mut folder = fit.place.map(|w| place(&e.rel).w(s(w)).flex_none().quiet(if on { t.dim_on } else { t.dim }));
@@ -515,20 +686,30 @@ impl Main {
                 "path" => place(&e.rel).w(s(w)).flex_none().quiet(if on { t.dim_on } else { t.dim }),
                 _ => mono(self.cell_text(id, &e), w).text_right(),
             }), None] }).flatten().collect();
-            Some(
-                self.item(p, &e, i, cx)
-                    .w_full()
-                    .h(s(t.list_row))
-                    .px(s(12.0))
-                    .flex()
-                    .items_center()
-                    .gap(s(BETWEEN))
-                    .text_size(s(t.size_list))
-                    .text_color(rgb(t.item))
-                    .when(on, |d| d.bg(rgb(t.selected)))
-                    .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.band))))
-                    .children(cells),
-            )
+            let color = if on { Some(t.selected) } else if with { Some(mix(t.pane, t.selected, 0.55)) } else { None };
+            let row = self.item(p, &e, i, cx)
+                .w_full()
+                .h(s(t.list_row))
+                .px(s(12.0))
+                .flex()
+                .items_center()
+                .gap(s(BETWEEN))
+                .text_size(s(t.size_list))
+                .text_color(rgb(t.item))
+                .when(!on, |d| d.group(LIT));
+            let row = match under {
+                // What the row says for itself lies on the ground, with its edge around it.
+                Some(u) => {
+                    let (first, last) = (!part, self.tabs.pane(p).open_at(i + 1) != self.tabs.pane(p).open_at(i));
+                    let face = div().absolute().left(s(5.0)).right(s(5.0)).top(px(if first { 2.0 } else { 0.0 })).bottom(px(if last { 2.0 } else { 0.0 })).rounded(s(t.r_button))
+                        .when_some(color, |d, c| d.bg(rgb(c))).when(!on, |d| d.group_hover(LIT, |x| x.bg(rgb(t.band))));
+                    row.child(u.left(s(4.0)).right(s(4.0)).top(px(if first { 1.0 } else { 0.0 })).bottom(px(if last { 1.0 } else { 0.0 }))).child(face)
+                        .child(div().relative().flex_1().min_w_0().h_full().flex().items_center().gap(s(BETWEEN)).when(light < 1.0, |d| d.opacity(light)).children(cells))
+                }
+                None => row.when_some(color, |d, c| d.bg(rgb(c))).when(!on, |d| d.hover(|x| x.bg(rgb(t.band)))).children(cells),
+            };
+            let from = self.tabs.pane(p).sets.before(i).filter(|_| !part).map(|(t, old)| (t, point(px(0.0), s((old as f32 - i as f32) * th().list_row))));
+            Some(if glide { self.slides.wrap(key, Point::default(), row).enter(from).into_any_element() } else { row.into_any_element() })
         })
         .collect()
     }
@@ -597,7 +778,10 @@ impl Main {
                 }
             }
         };
-        let files = files.on_mouse_down(MouseButton::Left, cx.listener(|m, _, _, cx| {
+        if self.sets_moving(i) {
+            window.request_animation_frame();
+        }
+        let files = files.children(self.sets_closing(i, window, cx)).on_mouse_down(MouseButton::Left, cx.listener(|m, _, _, cx| {
             m.tabs.cur_mut().selected.clear();
             cx.notify();
         }))
@@ -605,7 +789,7 @@ impl Main {
             m.tabs.cur_mut().selected.clear();
             m.open_context(On::Blank, vec![], e.position, w, cx);
         }));
-        pane.child(self.toolbar(i, w, cx)).children(self.place_bar(i, cx)).children(self.tabs.pane(i).filters_open.then(|| self.filter_bar(i, cx))).child(files.children(self.form_panel(i, w - 2.0, window, cx))).child(self.bottom_bar(i, w, cx))
+        pane.child(self.toolbar(i, w, cx)).children(self.place_bar(i, cx)).children(self.tabs.pane(i).filters_open.then(|| self.filter_bar(i, cx))).child(files.children(self.form_panel(self.tabs.pane(i).id, w - 2.0, window, cx))).child(self.bottom_bar(i, w, cx))
     }
 
     fn toolbar(&self, p: usize, width: f32, cx: &mut Context<Self>) -> Div {
@@ -655,10 +839,10 @@ impl Main {
 
     fn bottom_bar(&self, p: usize, width: f32, cx: &mut Context<Self>) -> Div {
         let t = th();
-        let n = listing::thousands(self.tabs.pane(p).items.len() as u64);
+        let n = listing::thousands(self.tabs.pane(p).count() as u64);
         let mut left = if self.tabs.pane(p).narrowed() { format!("{n} 件が一致") } else { format!("{n} 個の項目") };
         if !self.tabs.pane(p).selected.is_empty() {
-            left += &format!("（{} 個を選択）", listing::thousands(self.tabs.pane(p).selected.len() as u64));
+            left += &format!("（{}）", self.tabs.pane(p).selection_text());
         }
         div()
             .flex_none()

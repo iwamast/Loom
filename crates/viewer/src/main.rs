@@ -2,6 +2,7 @@
 //! Viewer process: `clio-viewer <parent window>`. Reads `Cmd` lines, writes `Event` lines,
 //! exits when stdin closes. The window thread only handles messages: loading and drawing
 //! have their own threads, because a stuck child window would also block the main window's input.
+mod blocks;
 mod camera;
 mod checks;
 mod controls;
@@ -14,13 +15,13 @@ mod skin;
 mod stage;
 
 use camera::{Camera, Flat};
-use clio_viewer::{Cmd, Count, Event, Info, Look, Opts, Paint, STRIP, Solid, Stage, Take, Texture};
+use clio_viewer::{Cmd, Count, Cover, Event, Fabric, Info, Look, Opts, Paint, STRIP, Slot, Solid, Stage, Take, Texture};
 use controls::{Button, Drag, With};
 use glam::{Vec2, Vec3};
 use gpu::{Content, Gpu};
 use motion::{Play, Reel};
 use orbit::Orbit;
-use skin::{Panorama, Skin};
+use skin::{Panorama, Skin, Want};
 use raw_window_handle::{RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
@@ -79,15 +80,24 @@ struct State {
 /// Pictures on the surface of the model that is shown.
 #[derive(Default)]
 struct Skins {
-    /// As in `Info::textures`.
+    /// As in `Info::textures`, and then for `covers`.
     all: Vec<Option<Arc<Skin>>>,
-    /// Counts up with every change of `all`.
+    covers: Vec<Option<Cover>>,
+    fabrics: Vec<Fabric>,
+    /// Counts up with every change of these.
     count: u64,
     /// Also while the next model comes: it may have the same ones.
     kept: HashMap<PathBuf, (Stamp, Arc<Skin>)>,
     /// Files, and the places that each is for.
-    wanted: VecDeque<(PathBuf, Stamp, Vec<usize>)>,
+    wanted: VecDeque<Job>,
     workers: usize,
+}
+
+struct Job {
+    path: PathBuf,
+    stamp: Stamp,
+    places: Vec<usize>,
+    want: Want,
 }
 
 type Stamp = Option<(std::time::SystemTime, u64)>;
@@ -189,7 +199,14 @@ fn command(c: Cmd) {
             s.job = Some((seq, path, keep));
             S.load.notify_one();
         }
-        Cmd::Textures { seq, files } => textures(seq, files),
+        Cmd::Textures { seq, files, covers, fabrics } => textures(seq, files, covers, fabrics),
+        Cmd::Tones { path } => drop(std::thread::spawn(move || {
+            // One after the other, as each may be large.
+            static ONE: Mutex<()> = Mutex::new(());
+            let _one = ONE.lock();
+            let r = std::panic::catch_unwind(|| clio_media::tones::read(&path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+            send(&Event::Tones { tones: r.map_err(|e| said(&e)), path });
+        })),
         Cmd::Opts(o) => change(|s| {
             if o.tiles != s.opts.tiles {
                 s.flat = Flat::default();
@@ -239,34 +256,69 @@ fn want_colors(s: &State) {
     });
 }
 
+/// The same for where pictures run to the right: only normal maps need that.
+fn want_rights(s: &State) {
+    let Some(x) = s.shown.clone().filter(|_| s.skins.fabrics.iter().any(|f| f.normal.is_some())) else { return };
+    std::thread::spawn(move || {
+        let Content::Model(m) = &x.content else { return };
+        let mut tried = m.turning.lock().unwrap();
+        if !m.has_uvs() || m.rights.get().is_some() || std::mem::replace(&mut *tried, true) {
+            return;
+        }
+        let path = x.path.clone();
+        let r = std::panic::catch_unwind(|| clio_media::tangent::read(&path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+        if let (Ok(v), Ok(g)) = (r, gpu()) && v.len() as u64 * 16 == m.corners.size() {
+            m.lean(g, &v);
+            change(|_| {});
+        }
+    });
+}
+
 /// At most so many pictures are read at once: one of 8K takes hundreds of megabytes on its way.
 const READERS: usize = 3;
 
-fn textures(seq: u64, files: Vec<Option<PathBuf>>) {
-    let mut jobs: Vec<(PathBuf, Stamp, Vec<usize>)> = vec![];
-    for (n, p) in files.into_iter().enumerate() {
-        let Some(p) = p else { continue };
-        match jobs.iter_mut().find(|j| j.0 == p) {
-            Some(j) => j.2.push(n),
-            None => jobs.push((p.clone(), stamp(&p), vec![n])),
+fn said(e: &anyhow::Error) -> String {
+    if clio_media::is_busy(e) { "ほかのアプリが書き込み中です".into() } else { format!("{e:#}") }
+}
+
+fn textures(seq: u64, files: Vec<Option<PathBuf>>, covers: Vec<Option<Cover>>, fabrics: Vec<Fabric>) {
+    let count = files.len();
+    let own = S.state.lock().unwrap().shown.as_ref().map_or(0, |x| x.info.textures.len());
+    let mut jobs: Vec<Job> = vec![];
+    for ((n, path), want) in files.into_iter().enumerate().zip(skin::wants(count, own, &covers, &fabrics)) {
+        let Some(path) = path.filter(|_| want != Want::default()) else { continue };
+        match jobs.iter_mut().find(|j| j.path == path) {
+            Some(j) => {
+                j.places.push(n);
+                j.want = j.want.with(want);
+            }
+            None => jobs.push(Job { stamp: stamp(&path), path, places: vec![n], want }),
         }
     }
+    // Colours come first: with them a model is recognized.
+    jobs.sort_by_key(|j| !j.want.color);
     let mut ready = vec![];
     let mut s = S.state.lock().unwrap();
     if s.latest != seq || s.shown.as_ref().is_none_or(|x| x.seq != seq) {
         return;
     }
     let k = &mut s.skins;
-    (0..k.all.len()).filter(|n| !jobs.iter().any(|j| j.2.contains(n))).collect::<Vec<_>>().into_iter().for_each(|n| k.all[n] = None);
-    k.kept.retain(|p, x| jobs.iter().any(|j| j.0 == *p && j.1 == x.0));
+    k.all.resize(count, None);
+    (k.covers, k.fabrics) = (covers, fabrics);
+    (0..k.all.len()).filter(|n| !jobs.iter().any(|j| j.places.contains(n))).collect::<Vec<_>>().into_iter().for_each(|n| k.all[n] = None);
+    k.kept.retain(|p, x| jobs.iter().any(|j| j.path == *p && j.stamp == x.0));
     k.wanted.clear();
     for j in jobs {
-        match k.kept.get(&j.0) {
-            Some(x) => {
-                j.2.iter().filter_map(|&n| k.all.get_mut(n).map(|a| *a = Some(x.1.clone()))).for_each(drop);
-                ready.extend(j.2);
+        // What was read for something else stays in sight until all of it is there.
+        let has = k.kept.get(&j.path).map(|x| x.1.clone());
+        for &n in &j.places {
+            if let Some(a) = k.all.get_mut(n) {
+                a.clone_from(&has);
             }
-            None => k.wanted.push_back(j),
+        }
+        match has {
+            Some(x) if x.has.with(j.want) == x.has => ready.extend(j.places),
+            x => k.wanted.push_back(Job { want: x.map_or(j.want, |x| x.has.with(j.want)), ..j }),
         }
     }
     k.count += 1;
@@ -275,6 +327,7 @@ fn textures(seq: u64, files: Vec<Option<PathBuf>>) {
         std::thread::spawn(read_skins);
     }
     s.dirty = true;
+    want_rights(&s);
     S.draw.notify_one();
     drop(s);
     ready.into_iter().for_each(|n| send(&Event::Texture { seq, n, error: None }));
@@ -283,18 +336,18 @@ fn textures(seq: u64, files: Vec<Option<PathBuf>>) {
 /// Until there is nothing left to read.
 fn read_skins() {
     loop {
-        let (seq, (path, stamp, places)) = {
+        let (seq, Job { path, stamp, places, want }) = {
             let mut s = S.state.lock().unwrap();
             match s.skins.wanted.pop_front() {
                 Some(j) => (s.latest, j),
                 None => return s.skins.workers -= 1,
             }
         };
-        let r = std::panic::catch_unwind(|| skin::load(gpu().map_err(anyhow::Error::msg)?, &path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+        let r = std::panic::catch_unwind(|| skin::load(gpu().map_err(anyhow::Error::msg)?, &path, want)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
         if S.state.lock().unwrap().latest != seq {
             continue; // the model is gone
         }
-        let error = r.as_ref().err().map(|e| if clio_media::is_busy(e) { "ほかのアプリが書き込み中です".into() } else { format!("{e:#}") });
+        let error = r.as_ref().err().map(said);
         if let Ok(x) = r.map(Arc::new) {
             change(|s| if s.latest == seq {
                 for &n in &places {
@@ -345,7 +398,7 @@ type Solids = Vec<Option<Vec<Vec3>>>;
 fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Solids)> {
     // Asked for after decoding: the drawing thread starts the GPU at the same time.
     let ready = || gpu().map_err(anyhow::Error::msg);
-    if let Some(colors) = stage {
+    if let Some(colors) = stage.filter(|_| clio_media::is_mesh(path)) {
         let mut m = clio_media::model::load_with(path, colors)?;
         let rig = m.rig.take();
         let takes: Vec<Take> = rig.iter().flat_map(|r| &r.takes).map(|t| Take { name: t.name.clone(), start: t.start, end: t.end, moves: t.moves }).collect();
@@ -362,6 +415,11 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
             Count { level, triangles: c.triangles, vertices: c.vertices, parts: c.parts, materials: c.materials, uv_sets: c.uv_sets, size: (c.max - c.min).into(), blunt: c.blunt }
         };
         let first = m.count(0);
+        let screen = |v: f32| (clio_media::tex::screen(v) * 255.0 + 0.5) as u8;
+        let mut slots: Vec<Slot> = m.materials.iter().map(|x| Slot { name: x.name.clone(), base: x.base, cut: x.cut, color: x.color.map(|c| c.map(screen)) }).collect();
+        if slots.is_empty() && m.triangles > 0 {
+            slots.push(Slot::default());
+        }
         let info = Info {
             lods: m.levels.iter().map(|&l| count(l)).collect(),
             colors: m.parts.iter().any(|p| !p.job.solid && m.meshes[p.mesh as usize].colors),
@@ -374,6 +432,7 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
             size: Some((m.max - m.min).into()),
             meters: m.meters,
             textures: m.textures.iter().map(|t| Texture { rel: t.rel.clone(), abs: t.abs.clone() }).collect(),
+            slots,
             bones: rig.as_ref().map_or(0, |r| r.bones.len() as u32),
             fps: rig.as_ref().map_or(0.0, |r| r.fps),
             takes,
@@ -402,8 +461,10 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
     }
     let d = clio_media::tex::decode(path, true)?;
     let (width, height) = (d.img.width(), d.img.height());
-    let info = Info { width, height, channels: d.channels, bits: d.bits, float: d.float, ..Default::default() };
-    Ok((info, Content::Tex(ready()?.upload_texture(d, clio_media::tex::is_data(path))?), vec![]))
+    let data = clio_media::tex::is_data(path);
+    let tones = clio_media::tones::count(&d, data, clio_media::tones::space(path));
+    let info = Info { width, height, channels: d.channels, bits: d.bits, float: d.float, tones: Some(tones), ..Default::default() };
+    Ok((info, Content::Tex(ready()?.upload_texture(d, data)?), vec![]))
 }
 
 fn load_loop() {
@@ -427,13 +488,17 @@ fn load_loop() {
                 if s.latest == seq {
                     // The same file again, with the same pictures: they stay on it until somebody says otherwise.
                     if !(keep && s.shown.as_ref().is_some_and(|x| x.info.textures == info.textures)) {
-                        s.skins.all = vec![None; info.textures.len()];
+                        (s.skins.all, s.skins.covers, s.skins.fabrics) = (vec![None; info.textures.len()], vec![], vec![]);
                     }
                     if s.stage.as_ref().is_some_and(|t| t.paint != Paint::Materials) {
                         s.skins.kept.clear();
                     }
                     s.skins.count += 1;
                     let old = s.shown.take();
+                    // Another picture of the same thing: the same part of it stays in sight, however many pixels it has.
+                    if let (true, Some(Content::Tex(a)), Content::Tex(b)) = (keep, old.as_ref().map(|o| &o.content), &content) {
+                        s.flat.resize(a.size, b.size);
+                    }
                     match old.filter(|_| keep) {
                         Some(o) => s.play.keep(&o.info.takes, &info.takes),
                         None => s.play = Play { turn: s.play.turn, frame: info.takes.first().map_or(0.0, |t| t.start as f64), ..Default::default() },
@@ -524,7 +589,7 @@ fn draw_loop(hwnd: isize) {
     let (mut told, mut told_zoom, mut empty) = (0, 0.0, false);
     let (mut pipes, mut letters) = (None, None::<stage::Letters>);
     // For which model, state of its pictures, and paint it was made.
-    let mut dress = None::<((u64, u64, Paint), skin::Dress)>;
+    let mut dress = None::<((u64, u64, Paint, bool), skin::Dress)>;
     let (mut reel, mut level) = (Reel::default(), 0);
     // What was said last about the frame, and when.
     let mut told_frame = ((0u64, 0u64, 0usize, 0i32, false), std::time::Instant::now());
@@ -574,7 +639,7 @@ fn draw_loop(hwnd: isize) {
                 s.play.go(past, &shown.info.takes, shown.info.fps, speed, loops);
             }
             let zoom = s.image().map(|(i, v)| s.flat.scale(i, v));
-            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom, s.stage.clone().map(|t| (t, s.orbit, s.zoom.take(), s.sky.as_ref().map(|k| k.1.clone()))), (s.skins.count, s.skins.all.clone()), std::mem::take(&mut s.turned), s.play)
+            (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom, s.stage.clone().map(|t| (t, s.orbit, s.zoom.take(), s.sky.as_ref().map(|k| k.1.clone()))), (s.skins.count, s.skins.all.clone(), s.skins.covers.clone(), s.skins.fabrics.clone()), std::mem::take(&mut s.turned), s.play)
         };
         if size.0 == 0 || size.1 == 0 {
             continue;
@@ -619,11 +684,11 @@ fn draw_loop(hwnd: isize) {
                 match (&staged, shown.as_ref().map(|s| &s.content)) {
                     (Some((st, cam, wheel, sky)), Some(Content::Model(m))) => {
                         let p = pipes.as_ref().unwrap();
-                        let key = (shown.as_ref().unwrap().seq, skins.0, st.paint);
+                        let key = (shown.as_ref().unwrap().seq, skins.0, st.paint, m.rights.get().is_some());
                         if st.paint == Paint::Colors || st.paint == Paint::Clay && sky.is_none() {
                             dress = None;
                         } else if dress.as_ref().is_none_or(|d| d.0 != key) {
-                            dress = Some((key, p.extra(g).dress(g, &m.materials, m.has_uvs(), &skins.1, st.paint)));
+                            dress = Some((key, p.extra(g).dress(g, &m.materials, m.has_uvs(), &skins.1, &skins.2, &skins.3, key.3, st.paint)));
                         }
                         let mut scene = stage::Scene { model: m, letters: letters.as_ref().unwrap(), cam: *cam, uv, stage: st, dress: dress.as_ref().map(|d| &d.1), sky: sky.as_deref(), pose: m.motion.is_some().then_some(&reel.pose) };
                         if let Some((f, at)) = wheel {
@@ -704,7 +769,7 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
     unsafe {
         match msg {
             // The other button is only for flying and zooming.
-            WM_RBUTTONDOWN | WM_RBUTTONUP if S.state.lock().unwrap().stage.is_none() => {}
+            WM_RBUTTONDOWN | WM_RBUTTONUP if S.state.lock().unwrap().stage.as_ref().is_none_or(|s| s.quick) => {}
             WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
                 let (x, y) = xy(lp);
                 let button = match msg {

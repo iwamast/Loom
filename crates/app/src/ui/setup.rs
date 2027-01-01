@@ -5,7 +5,7 @@ use super::sidebar::Section;
 use super::*;
 use crate::keys::{FIXED, GROUPS, Refused, command, written};
 use crate::settings::{Look, Settings};
-use crate::theme::{self, ACCENTS, CORNERS, DENSITIES, FONTS, SCALES, TINTS};
+use crate::theme::{self, ACCENTS, CORNERS, DENSITIES, FONTS, SCALES, SCENES, TINTS};
 use clio_catalog::{Cache, Excluded, Seen};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -54,6 +54,10 @@ pub(super) struct Setup {
     pub ext_for: Option<usize>,
     pub menus: super::editor::Menus,
     pub excluded: Store<Excluded>,
+    /// The ends of the names of textures.
+    pub ends: Vec<super::ends::Line>,
+    /// Its text file is not there.
+    pub list_lost: bool,
     pub caches: Option<Vec<Cache>>,
     /// The cache that is about to be deleted.
     pub doomed: Option<String>,
@@ -66,8 +70,8 @@ pub(super) struct Setup {
 }
 
 impl Setup {
-    pub fn inputs(&self) -> [&Entity<input::TextInput>; 5] {
-        [&self.name, &self.variable, &self.skip, &self.ext, &self.menus.name]
+    pub fn inputs(&self) -> impl Iterator<Item = &Entity<input::TextInput>> {
+        [&self.name, &self.variable, &self.skip, &self.ext, &self.menus.name].into_iter().chain(self.ends.iter().map(|l| &l.input))
     }
 
     pub fn recording(&self) -> bool {
@@ -75,7 +79,7 @@ impl Setup {
     }
 
     pub fn typing(&self, window: &Window, cx: &App) -> bool {
-        self.inputs().iter().any(|i| i.read(cx).focus.is_focused(window))
+        self.inputs().any(|i| i.read(cx).focus.is_focused(window))
     }
 }
 
@@ -113,6 +117,17 @@ pub(super) fn field(i: &Entity<input::TextInput>, window: &Window, cx: &App) -> 
     div().flex_1().min_w(s(120.0)).max_w(s(420.0)).h(s(28.0)).px(s(8.0)).rounded(s(t.r_button)).bg(rgb(t.field)).border_1().border_color(rgb(if on { t.focus } else { t.raised_edge })).child(i.clone())
 }
 
+/// A box of the settings, reached with the Tab key.
+pub(super) fn new_input(hint: &'static str, cx: &mut Context<Main>) -> Entity<input::TextInput> {
+    let i = cx.new(input::TextInput::new);
+    i.update(cx, |i, _| {
+        i.placeholder = hint.into();
+        i.focus = i.focus.clone().tab_index(0).tab_stop(true);
+    });
+    cx.subscribe(&i, |_, _, _: &input::Changed, cx| cx.notify()).detach();
+    i
+}
+
 /// One of several things to choose from.
 fn card(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     let t = th();
@@ -135,6 +150,16 @@ fn cards() -> Div {
     div().flex().flex_wrap().gap(s(8.0))
 }
 
+/// The background of the window. A scene brings an accent, which goes with it unless the user has chosen another one since.
+fn put_scene(l: &mut Look, gradient: bool, scene: &str) {
+    let own = |l: &Look| theme::scene(l).map(|c| c[0]);
+    if own(l) == Some(l.accent) {
+        l.accent = crate::settings::ACCENT;
+    }
+    (l.gradient, l.scene) = (gradient, scene.into());
+    l.accent = own(l).unwrap_or(l.accent);
+}
+
 impl Main {
     /// A title with its explanation behind the "?" at the right end.
     pub(super) fn head_help(&self, title: &'static str, id: &'static str, lines: &[&str], cx: &mut Context<Self>) -> Div {
@@ -151,26 +176,20 @@ impl Main {
         self.close_finder(cx);
         (self.menu, self.context, self.arranging, self.form) = (Menu::None, None, false, None);
         if self.setup.is_none() {
-            let new = |hint: &'static str, cx: &mut Context<Self>| {
-                let i = cx.new(input::TextInput::new);
-                i.update(cx, |i, _| {
-                    i.placeholder = hint.into();
-                    i.focus = i.focus.clone().tab_index(0).tab_stop(true);
-                });
-                cx.subscribe(&i, |_, _, _: &input::Changed, cx| cx.notify()).detach();
-                i
-            };
+            let new = new_input;
             let ext = new("例: glb", cx);
             let (name, variable, skip) = (new("フォルダの名前", cx), new("例: TEST_PROJ", cx), new("例: backup", cx));
             let group = new("グループの名前", cx);
             let focus = group.read(cx).focus.clone();
             cx.on_blur(&focus, window, |m, _, cx| m.finish_group(true, cx)).detach();
-            self.setup = Some(Setup { menus: super::editor::Menus::new(group), front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default(), steps: HashMap::new() });
+            self.setup = Some(Setup { menus: super::editor::Menus::new(group), front: true, page: PAGES[0].0, record: None, clash: None, name, variable, skip, ext, ext_for: None, excluded: Store::default(), ends: vec![], list_lost: false, caches: None, doomed: None, scroll: ScrollHandle::new(), row: None, places: Rc::default(), steps: HashMap::new() });
             self.fill_setup(cx);
+            self.fill_ends(cx);
         }
         let x = self.setup.as_mut().unwrap();
         x.front = true;
         self.ue.front = false;
+        self.slides.turn();
         window.focus(&self.focus, cx);
         let page = page.unwrap_or(self.setup.as_ref().unwrap().page);
         self.turn_page(page, cx);
@@ -182,6 +201,7 @@ impl Main {
         let Some(o) = &self.open else { return };
         let (e, note) = Store::load(&o.project.pref_dir);
         x.excluded = e;
+        x.list_lost = x.excluded.file.as_ref().is_some_and(|f| !o.project.abs(f).is_file());
         (x.caches, x.doomed) = (None, None);
         let (n, v) = (o.project.shared.name.clone().unwrap_or_default(), o.project.shared.variable.clone().unwrap_or_default());
         x.name.update(cx, |i, cx| i.set_text(&n, cx));
@@ -212,6 +232,9 @@ impl Main {
     }
 
     pub(super) fn close_setup(&mut self, cx: &mut Context<Self>) {
+        if self.setup.is_some() {
+            self.leaves(tabs::SETUP, usize::MAX, "設定".into(), self.setup_front());
+        }
         self.leave_setup();
         (self.setup, self.set_light) = (None, Default::default());
         cx.notify();
@@ -225,6 +248,7 @@ impl Main {
         match e.keystroke.key.as_str() {
             "tab" if e.keystroke.modifiers.shift => window.focus_prev(cx),
             "tab" => window.focus_next(cx),
+            "escape" if self.menu != Menu::None => self.menu = Menu::None,
             "escape" if self.arranging => self.end_arranging(cx),
             k @ ("enter" | "escape") if self.setup.as_ref().is_some_and(|x| x.menus.name.read(cx).focus.is_focused(window)) => {
                 self.finish_group(k == "enter", cx);
@@ -238,6 +262,7 @@ impl Main {
             }
             "enter" if self.setup.as_ref().is_some_and(|x| x.skip.read(cx).focus.is_focused(window)) => self.exclude_typed(cx),
             "enter" if self.setup.as_ref().is_some_and(|x| x.ext.read(cx).focus.is_focused(window)) => self.add_ext(cx),
+            "enter" if self.setup.as_ref().is_some_and(|x| x.ends.iter().any(|l| l.input.read(cx).focus.is_focused(window))) => self.save_ends(cx),
             "enter" if typing => self.save_shared(cx),
             _ => return,
         }
@@ -276,6 +301,9 @@ impl Main {
         }
         if let Some(s) = self.set.news() {
             self.set = s;
+            if let Some(o) = &self.open {
+                o.engine.dress(!self.set.gray_models);
+            }
             filter::use_exts(&self.set.kinds);
             self.look_changed(window, cx);
             self.name_keys(cx);
@@ -387,16 +415,29 @@ impl Main {
             .child(div().flex().justify_end().child(plain("columns-reset", "初期の列と幅に戻す").on_click(cx.listener(|m, _, _, cx| m.reset_list(cx)))))
             .child(self.head_help("タイルの名前の下に出す項目", "tile-help", &["解像度は、テクスチャにだけ出します。ほかのファイルは種類を出します。"], cx))
             .child(cards().children(tile))
+            .child(self.head_help("モデルのサムネイル", "models-help", &[
+                "FBX と OBJ のサムネイルに、マテリアルの色とテクスチャを付けます。法線や ORM は出しません。",
+                "「UE マテリアル」に同じ名前のマテリアルがあれば、そこで選ばれているものを使います。なければ、ファイルに書かれているテクスチャを使います。どちらもない部分は灰色です。",
+                "オフにすると、形だけを灰色で出します。切り替えると、モデルのサムネイルを作り直します。",
+            ], cx))
+            .child(tick("dress-models", "マテリアルを付けて表示", !self.set.gray_models).debug_selector(|| "dress-models".into()).on_click(cx.listener(|m, _, _, cx| m.dress_models(m.set.gray_models, cx))))
             .child(self.head_help("サイドバーに表示する欄", "sections-help", &["ドラッグするか、選んで Alt+↑↓ で並べ替えられます。サイドバーの見出しでも、同じように入れ替えられます。"], cx))
             .child(div().flex().flex_col().children(rows))
             .child(self.head_help("フォルダツリー", "tree-help", &[
-                "オンにすると、お気に入り以外のフォルダを、ドラッグか Alt+↑↓ で並べ替えられます。",
+                "「並べ替え」をオンにすると、お気に入り以外のフォルダを、ドラッグか Alt+↑↓ で並べ替えられます。",
                 "変わるのは、このツリーでの並び順だけです（自分用）。同じ親の中でだけ動かせて、実際のフォルダは移動しません。",
                 "オフにすると名前順に戻ります。並び順は残るので、またオンにすれば元どおりです。",
                 "お気に入りは、この設定に関係なくドラッグで並べ替えられます。",
+                "「自動で展開」をオフにすると、フォルダを移動してもツリーの開き方は変わりません。",
             ], cx))
             .child(tick("tree-order", "フォルダツリーのドラッグ＆ドロップでの並べ替え", self.set.tree_order).on_click(cx.listener(|m, _, _, cx| {
                 m.set.tree_order = !m.set.tree_order;
+                m.build_tree();
+                m.save_set(cx);
+            })))
+            .child(tick("tree-follow", "開いているフォルダまで自動で展開", !self.set.tree_still).on_click(cx.listener(|m, _, _, cx| {
+                m.set.tree_still = !m.set.tree_still;
+                m.reveal();
                 m.build_tree();
                 m.save_set(cx);
             })))
@@ -407,6 +448,15 @@ impl Main {
             ], cx))
             .child(tick("hidden", "隠しファイルとフォルダを表示", self.set.hidden).on_click(cx.listener(|m, _, _, cx| m.show_hidden(!m.set.hidden, cx))))
             .text_color(rgb(t.item))
+    }
+
+    /// With their materials, or only their shape.
+    fn dress_models(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.set.gray_models = !on;
+        if let Some(o) = &self.open {
+            o.engine.dress(on);
+        }
+        self.save_set(cx);
     }
 
     fn page_look(&self, cx: &mut Context<Self>) -> Div {
@@ -441,12 +491,20 @@ impl Main {
                 None => d.cursor_default().border_color(rgba(0)).tab_stop(false),
             }
         }).collect::<Vec<_>>();
+        let scenes = SCENES.iter().map(|&(id, name, c)| {
+            let on = look.gradient && look.scene == id;
+            card(id, on).w(s(150.0)).p(s(6.0))
+                .child(div().relative().overflow_hidden().h(s(48.0)).rounded(s(3.0)).bg(rgb(c[2])).children(super::frame::glow([c[0], c[1]], 0.9)))
+                .child(div().mt(s(4.0)).flex().justify_between().text_size(s(t.size_list)).text_color(rgb(if on { t.strong } else { t.item })).child(name).when(on, |d| d.child("✓")))
+                .on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| put_scene(l, true, id), w, cx)))
+        }).collect::<Vec<_>>();
         div()
             .child(head("背景の色")).child(cards().children(tints))
             .child(band(title).px(s(12.0)).mt(s(6.0))).child(div().flex().flex_wrap().items_center().gap(s(4.0)).children(accents).child(self.accent_button(cx)).child(div().pl(s(8.0)).quiet(t.dim).child(accent)))
-            .child(self.head_help("ウィンドウの背景", "ground-help", &["単色は、ふつうの塗りつぶしです。", "グラデーションにすると、サイドバーが背景になじみます。"], cx)).child(cards()
-                .child(pick("solid", !look.gradient, "単色", |l| l.gradient = false, cx))
-                .child(pick("gradient", look.gradient, "グラデーション", |l| l.gradient = true, cx)))
+            .child(self.head_help("ウィンドウの背景", "ground-help", &["単色は、ふつうの塗りつぶしです。", "グラデーションにすると、サイドバーが背景になじみます。", "名前のついたものは、その場所をイメージした配色です。選ぶと、アクセントの色もその配色に変わります（あとから変えられます）。"], cx)).child(cards()
+                .child(pick("solid", !look.gradient, "単色", |l| put_scene(l, false, ""), cx))
+                .child(pick("gradient", look.gradient && theme::scene(look).is_none(), "グラデーション", |l| put_scene(l, true, ""), cx)))
+            .child(cards().children(scenes))
             .child(self.head_help("操作中のペイン", "mark-help", &["2 つに分けたとき、キーボードで操作している方のペインにつける印です。", "上辺の線は、ペインの上部に色の線を出します。枠は、ペイン全体を色の枠で囲みます。"], cx)).child(cards()
                 .child(pick("mark-top", !look.frame, "上辺の線", |l| l.frame = false, cx))
                 .child(pick("mark-frame", look.frame, "枠", |l| l.frame = true, cx)))
@@ -716,4 +774,26 @@ fn row_key(list: Order, id: &str) -> String {
 /// A number for an id made of text and more.
 pub(super) fn hash(id: &str) -> usize {
     id.bytes().fold(7, |h: usize, b| h.wrapping_mul(131) ^ b as usize)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_scene_brings_its_accent() {
+        let mut l = Look::default();
+        put_scene(&mut l, true, "ocean");
+        assert_eq!((l.gradient, l.accent), (true, 0x78b0be));
+        put_scene(&mut l, true, "roman");
+        assert_eq!(l.accent, 0xd97b54);
+        put_scene(&mut l, false, "");
+        assert_eq!(l, Look::default());
+        // One that was chosen since stays.
+        put_scene(&mut l, true, "roman");
+        l.accent = 0x123456;
+        put_scene(&mut l, true, "");
+        assert_eq!((l.gradient, l.accent), (true, 0x123456));
+    }
 }

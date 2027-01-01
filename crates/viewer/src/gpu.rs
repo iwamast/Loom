@@ -21,7 +21,7 @@ const UV_UNIT: f32 = 2048.0;
 pub const UV_ROOM: f32 = UV_UNIT * 1.08;
 
 pub struct Gpu {
-    bend: std::sync::OnceLock<wgpu::ComputePipeline>,
+    bend: [std::sync::OnceLock<wgpu::ComputePipeline>; 2],
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
@@ -155,6 +155,8 @@ impl Gpu {
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
         let has = adapter.limits();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            // Every GPU that DirectX 12 runs on has it.
+            required_features: wgpu::Features::TEXTURE_COMPRESSION_BC,
             required_limits: wgpu::Limits {
                 max_buffer_size: has.max_buffer_size,
                 max_storage_buffer_binding_size: has.max_storage_buffer_binding_size,
@@ -356,13 +358,22 @@ impl Gpu {
 
     /// Made with the first model that needs it.
     pub fn bend(&self) -> &wgpu::ComputePipeline {
-        self.bend.get_or_init(|| {
+        self.bends(0, "bend")
+    }
+
+    /// The same for where pictures run to the right.
+    pub fn lean(&self) -> &wgpu::ComputePipeline {
+        self.bends(1, "lean")
+    }
+
+    fn bends(&self, n: usize, entry: &str) -> &wgpu::ComputePipeline {
+        self.bend[n].get_or_init(|| {
             let module = &self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("bend.wgsl").into()) });
             #[cfg(test)]
             for m in pollster::block_on(module.get_compilation_info()).messages {
                 panic!("{m:?}");
             }
-            self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module, entry_point: Some("bend"), compilation_options: Default::default(), cache: None })
+            self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
         })
     }
 

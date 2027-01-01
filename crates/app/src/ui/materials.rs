@@ -1,10 +1,13 @@
 //! The tab with the materials of Unreal Engine: a list of what their base colour is, and choosing another one.
+use super::context::On;
 use super::details::head_of_details;
 use super::frame::{button, choice, icon_button, text, tip};
 use super::pane::GAP;
 use super::setup::{plain, strong};
 use super::*;
+use crate::filter::Check;
 use crate::ue::{self, Choice, Job, Listing, Material, State};
+use clio_catalog::UeFilters;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,6 +53,7 @@ pub(super) struct Materials {
     pub front: bool,
     pub uproject: Option<PathBuf>,
     pub list: Option<Listing>,
+    pub known: super::skins::Known,
     /// The list has been looked for, whether or not there is one.
     read: bool,
     /// Counts the readings; only the last one matters.
@@ -74,6 +78,10 @@ pub(super) struct Materials {
     adding: Option<Vec<String>>,
     /// Pictures that were drawn, and whether they are large.
     pub asks: Vec<(String, bool)>,
+    /// Own filters, for all projects; those that are on, which all have to agree; and how many each would show.
+    pub mine: Store<UeFilters>,
+    pub my: Vec<u64>,
+    my_counts: HashMap<u64, usize>,
 }
 
 impl Materials {
@@ -84,14 +92,23 @@ impl Materials {
             m.sift_materials(cx)
         }).detach();
         Self {
-            open: false, front: false, uproject: None, list: None, read: false, asked: 0, chosen: 0, error: None, failed: None, run: None, next: None, only: Only::All, folder: None, search, shown: vec![], counts: [0; 6], at: None,
+            open: false, front: false, uproject: None, list: None, known: Default::default(), read: false, asked: 0, chosen: 0, error: None, failed: None, run: None, next: None, only: Only::All, folder: None, search, shown: vec![], counts: [0; 6], at: None,
             scroll: UniformListScrollHandle::new(), slider: Rc::default(), adding: None, asks: vec![],
+            mine: clio_catalog::config_dir().map_or_else(|_| Store::default(), |d| Store::load(&d).0), my: vec![], my_counts: HashMap::new(),
         }
     }
 
     /// Unreal is at work.
     pub fn taking(&self) -> bool {
         self.run.as_ref().is_some_and(|r| r.job == Job::Take)
+    }
+
+    fn accepts(c: &Check, m: &Material) -> bool {
+        c.takes(&m.name, &m.path, m.now().and_then(|c| c.texture.as_deref()).map_or("", |t| t.rsplit('/').next().unwrap_or(t)))
+    }
+
+    pub fn count_my(&self, c: &Check) -> usize {
+        self.list.iter().flat_map(|l| &l.materials).filter(|m| Self::accepts(c, m)).count()
     }
 
     fn current(&self) -> Option<&Material> {
@@ -156,6 +173,7 @@ impl Main {
         (self.menu, self.context, self.arranging, self.form) = (Menu::None, None, false, None);
         self.leave_setup();
         (self.ue.open, self.ue.front) = (true, true);
+        self.slides.turn();
         window.focus(&self.focus, cx);
         self.look_for_materials(cx);
         cx.notify();
@@ -163,6 +181,7 @@ impl Main {
 
     /// What Unreal is doing goes on.
     pub(super) fn close_materials(&mut self, cx: &mut Context<Self>) {
+        self.leaves(tabs::UE, usize::MAX - 1, "UE マテリアル".into(), self.ue_front());
         (self.ue.open, self.ue.front) = (false, false);
         cx.notify();
     }
@@ -186,6 +205,9 @@ impl Main {
     pub(super) fn look_for_materials(&mut self, cx: &mut Context<Self>) {
         let Some(p) = self.find_uproject() else {
             self.ue.read = self.loaded;
+            if self.loaded {
+                self.give_looks(cx);
+            }
             return;
         };
         if self.ue.uproject.as_ref() != Some(&p) {
@@ -215,10 +237,25 @@ impl Main {
                     // What was there before is still of use.
                     Some(Err(e)) => m.ue.error = Some(format!("{e:#}")),
                 }
+                // While it cannot be read, the pictures stay as they are.
+                if m.ue.error.is_none() {
+                    m.give_looks(cx);
+                }
                 m.sift_materials(cx);
             });
         })
         .detach();
+    }
+
+    /// Models show on their pictures what is chosen here.
+    fn give_looks(&mut self, cx: &mut Context<Self>) {
+        let list = self.ue.list.as_ref();
+        self.ue.known = super::skins::Known { looks: list.map(Listing::looks).unwrap_or_default(), places: list.map(Listing::places).unwrap_or_default() };
+        if let Some(o) = &self.open {
+            o.engine.looks(self.ue.known.looks.clone());
+        }
+        self.sync_models(cx);
+        self.find_quick(cx);
     }
 
     pub(super) fn sift_materials(&mut self, cx: &mut Context<Self>) {
@@ -230,6 +267,11 @@ impl Main {
         }
         // The numbers say what a click on them would show.
         let seen: Vec<usize> = (0..list.len()).filter(|i| ue::matches(&list[*i].name, &any) && x.folder.as_ref().is_none_or(|f| ue::within(&list[*i].path, f))).collect();
+        let checks: Vec<(u64, Check)> = x.mine.0.list.iter().filter_map(|f| Some((f.id, Check::new(f).ok()?))).collect();
+        x.my.retain(|id| checks.iter().any(|c| c.0 == *id));
+        let fits = |i: usize, but: Option<u64>| checks.iter().filter(|c| x.my.contains(&c.0) && Some(c.0) != but).all(|c| Materials::accepts(&c.1, &list[i]));
+        x.my_counts = checks.iter().map(|(id, c)| (*id, seen.iter().filter(|i| x.only.takes(&list[**i]) && fits(**i, Some(*id)) && Materials::accepts(c, &list[**i])).count())).collect();
+        let seen: Vec<usize> = seen.into_iter().filter(|i| fits(*i, None)).collect();
         x.counts = ONLY.map(|(o, _)| seen.iter().filter(|i| o.takes(&list[**i])).count());
         x.shown = seen.into_iter().filter(|i| x.only.takes(&list[*i])).collect();
         cx.notify();
@@ -241,8 +283,16 @@ impl Main {
         self.sift_materials(cx);
     }
 
+    fn toggle_ue_filter(&mut self, id: u64, cx: &mut Context<Self>) {
+        let my = &mut self.ue.my;
+        if my.contains(&id) { my.retain(|x| *x != id) } else { my.push(id) }
+        self.ue.scroll.0.borrow().base_handle.set_offset(Point::default());
+        self.sift_materials(cx);
+    }
+
     fn all_materials(&mut self, cx: &mut Context<Self>) {
         (self.ue.only, self.ue.folder) = (Only::All, None);
+        self.ue.my.clear();
         self.ue.search.update(cx, |i, cx| i.set_text("", cx));
         self.sift_materials(cx);
     }
@@ -261,6 +311,7 @@ impl Main {
         match ue::save_choice(up, path, n.map(|i| m.choices[i].key())) {
             Ok(()) => {
                 (m.picked, m.stale) = (n, false);
+                self.give_looks(cx);
                 self.pass_on(cx);
             }
             Err(e) => self.error = Some(format!("保存できません: {e:#}")),
@@ -450,6 +501,7 @@ impl Main {
                 }
             }
             _ if typing => return,
+            "escape" if self.form.is_some() => return self.close_form(window, cx),
             "escape" => self.ue.at = None,
             "left" => self.step_material(-1, window),
             "right" => self.step_material(1, window),
@@ -691,7 +743,27 @@ impl Main {
                 .on_click(cx.listener(move |m, _, _, cx| m.only_materials(o, cx)));
             bar.into_iter().chain([chip.into_any_element()])
         }).collect::<Vec<_>>();
-        div().flex_none().px(s(6.0)).pb(s(6.0)).flex().flex_wrap().items_center().gap(s(5.0)).text_size(s(t.size_list)).children(chips)
+        div().flex_none().px(s(6.0)).pb(s(6.0)).flex().flex_wrap().items_center().gap(s(5.0)).text_size(s(t.size_list)).children(chips).children(self.own_chips(cx))
+    }
+
+    /// As in the row of filters of a folder.
+    fn own_chips(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = th();
+        let mine = self.ue.mine.0.list.iter().map(|f| {
+            let (id, on, n) = (f.id, self.ue.my.contains(&f.id), self.ue.my_counts.get(&f.id).copied().unwrap_or(0));
+            div().id(("ue-mine", id as usize)).debug_selector(move || format!("ue-mine-{id}")).flex_none().max_w(s(200.0)).h(s(22.0)).px(s(9.0)).flex().items_center().gap(s(6.0)).rounded(s(11.0)).cursor_pointer().bg(rgb(if on { t.selected } else { t.pill })).text_color(rgb(if on { t.strong } else { t.text }))
+                .when(!on, |d| d.group(LIT).hover(|x| x.bg(rgb(t.hover))))
+                .child(div().flex_none().size(s(8.0)).rounded(s(4.0)).bg(rgb(f.color))).child(text(f.name.clone()).min_w_0()).child(div().flex_none().text_size(s(t.size_small)).quiet(if on { t.dim_on } else { t.faint }).child(n.to_string()))
+                .tooltip(tip("右クリックで編集・複製・並べ替え・削除"))
+                .on_click(cx.listener(move |m, _, _, cx| m.toggle_ue_filter(id, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |m, e: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    m.open_context(On::UeChip, vec![id.to_string()], e.position, w, cx)
+                })).into_any_element()
+        });
+        let make = div().id("ue-make").debug_selector(|| "ue-make".into()).flex_none().h(s(22.0)).px(s(9.0)).flex().items_center().rounded(s(11.0)).border_1().border_dashed().border_color(rgb(t.popup_edge)).quiet(t.dim).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.raised)).text_color(rgb(t.dim_on)))
+            .tooltip(tip("条件を組み合わせて、自分のフィルタを作る")).child("＋ 作成").on_click(cx.listener(|m, _, w, cx| m.open_form(0, true, w, cx)));
+        mine.chain([make.into_any_element()]).collect()
     }
 
     pub(super) fn materials_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -708,7 +780,7 @@ impl Main {
                 None => blank(div().child("「UE から取得」を押すと、マテリアルの一覧ができます。UE は裏で動くので、開く必要はありません")),
             }
         } else if x.shown.is_empty() {
-            let narrowed = x.only != Only::All || x.folder.is_some() || !x.search.read(cx).text().is_empty();
+            let narrowed = x.only != Only::All || !x.my.is_empty() || x.folder.is_some() || !x.search.read(cx).text().is_empty();
             blank(div().child(if narrowed { "条件に合うマテリアルがありません" } else { "マテリアルがありません" })).children(narrowed.then(|| button("ue-clear", "条件を解除").on_click(cx.listener(|m, _, _, cx| m.all_materials(cx)))))
         } else {
             let rows = x.shown.len().div_ceil(self.material_grid(window).0);
@@ -733,7 +805,8 @@ impl Main {
                 w.focus(&m.focus, cx);
                 cx.notify();
             }))
-            .child(top).children(self.ue.list.is_some().then(|| self.only_row(window, cx))).child(body).children(self.ue.list.is_some().then_some(low))
+            .child(top).children(self.ue.list.is_some().then(|| self.only_row(window, cx)))
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(body).children(self.form_panel(0, 430.0, window, cx))).children(self.ue.list.is_some().then_some(low))
     }
 
     pub(super) fn material_details(&mut self, width: f32, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {

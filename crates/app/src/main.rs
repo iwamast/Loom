@@ -12,6 +12,7 @@ mod outside;
 mod pictures;
 mod settings;
 mod shellicon;
+mod software;
 mod theme;
 mod ue;
 mod ui;

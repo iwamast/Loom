@@ -1,6 +1,7 @@
 //! Protocol and client for the `clio-thumbnailer` worker process (JSON lines over stdin/stdout).
 //! Decoding happens in a separate process so that huge images and damaged files cannot
 //! take memory from, or crash, the main window.
+pub mod looks;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
@@ -15,6 +16,18 @@ pub struct Request {
     pub id: u64,
     pub path: PathBuf,
     pub out: PathBuf,
+    /// Models have their materials on.
+    #[serde(default)]
+    pub dress: bool,
+}
+
+/// What the worker is told. All of it holds for the requests that come after it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Tell {
+    Make(Request),
+    /// The project, and all pictures in it: models often name them by paths of other computers.
+    Images(PathBuf, Vec<String>),
+    Looks(looks::Looks),
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -32,6 +45,18 @@ pub struct Reply {
     pub triangles: Option<u64>,
     pub vertices: Option<u64>,
     pub parts: Option<u32>,
+    pub dress: Option<Dress>,
+}
+
+/// What a model has on.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dress {
+    pub materials: Vec<String>,
+    /// From `Looks::sign`.
+    pub sign: u64,
+    /// Names of the pictures that the file itself asks for, in small letters.
+    pub pictures: Vec<String>,
 }
 
 pub enum Event {
@@ -75,7 +100,7 @@ impl Client {
         self.child.id()
     }
 
-    pub fn send(&mut self, r: &Request) -> Result<()> {
+    pub fn send(&mut self, r: &Tell) -> Result<()> {
         let s = self.stdin.as_mut().context("closed")?;
         let mut line = serde_json::to_vec(r)?;
         line.push(b'\n');

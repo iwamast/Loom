@@ -1,4 +1,4 @@
-//! 3D ビューアの画面に出る言葉は、すべてこのファイルにあります。
+//! 3D ビューアと、テクスチャセットの画面に出る言葉は、すべてこのファイルにあります。
 //!
 //! 直し方
 //!   1. 右側の " と " の間だけを書き換えて、保存します。左側の英語の名前は変えません。
@@ -42,6 +42,7 @@ pub const NO_SOLIDS: &str = "コリジョンがありません";
 pub const TAB_DETAILS: &str = "詳細";
 pub const TAB_VIEW: &str = "表示";
 pub const TAB_LIGHT: &str = "環境光";
+pub const TAB_MATERIALS: &str = "マテリアル";
 
 // ───── 「詳細」：注意が要るもの ─────
 pub const MISSING: &str = "見つからないテクスチャ";
@@ -68,6 +69,36 @@ pub const UV_SETS: &str = "UV セット";
 pub const PARTS: &str = "パーツ";
 pub const BONE_COUNT: &str = "骨";
 pub const SOLID_COUNT: &str = "コリジョン";
+
+// ───── 「詳細」とクイックルック：マテリアルの一覧と、画像の情報 ─────
+/// 名前のないマテリアル
+pub const NO_NAME: &str = "（名前なし）";
+pub const NO_MATERIALS: &str = "マテリアルがありません";
+pub const SEEN_IN_TEXTURES: &str = "上の「テクスチャ」を選ぶと、この割り当てで表示します";
+pub const STRAYS: &str = "末尾の表にない画像です。中身を選ぶと、表示に使えます";
+pub const SAY_WHAT: &str = "中身を選ぶ";
+/// 中身の名前、使っているほうの画像の末尾
+pub const TAKEN_FROM: &str = "{} は {} を使用";
+/// 中身の名前
+pub const NOT_DRAWN: &str = "{} は、この画面の見た目には使いません";
+pub const END: &str = "末尾";
+pub const SAVE_END: &str = "表に保存";
+pub const UNDO_SAID: &str = "元に戻す";
+pub const END_UNFIT: &str = "このファイルの名前の終わりと合わないので、保存できません";
+pub const NO_PICTURE: &str = "テクスチャの情報なし";
+pub const PIC_MISSING: &str = "見つかりません";
+pub const PIC_ONLINE: &str = "オンラインのみのファイルかもしれないので、読みません";
+pub const RESOLUTION: &str = "解像度";
+pub const BIT_DEPTH: &str = "ビット深度";
+pub const SPACE: &str = "カラースペース";
+/// ファイルにカラースペースの記載がないとき
+pub const SPACE_UNSAID: &str = "記載なし";
+pub const SPACE_GAMMA: &str = "ガンマ {}";
+pub const SPACE_LINEAR: &str = "リニア";
+pub const HISTOGRAM: &str = "ヒストグラム";
+pub const RANGE: &str = "値の範囲";
+/// 1 より明るい画素の割合。float の画像だけに出ます
+pub const OVER: &str = "1 を超える画素";
 
 // ───── 「詳細」：ファイル ─────
 pub const FILE: &str = "ファイル";
@@ -192,3 +223,56 @@ pub const H_AND: &str = "・";
 pub const H_FILES: &str = "ファイル";
 pub const H_CLOSE: &str = "閉じる";
 pub const H_NOTE: &str = "上・前・横では回転できないので、左と右のドラッグもパンになります。数値の単位は m です。人型の高さは 180 cm です。";
+
+// ───── テクスチャセット：一覧 ─────
+pub const TEXTURE_SET: &str = "テクスチャセット";
+/// ペインの下の列のボタン
+pub const GATHER: &str = "テクスチャをセットにまとめる";
+pub const UNFOLD: &str = "セットを展開";
+pub const FOLD: &str = "セットをたたむ";
+/// 画像の枚数
+pub const PICTURES: &str = "{} 枚";
+/// 検索やフィルタに合ったのが一部だけのとき。合った枚数、全部の枚数
+pub const PARTLY: &str = "条件に合うのは {} 枚です。選んで行う操作は {} 枚すべてに及びます";
+/// 左下。いくつ選んでいるか
+pub const CHOSEN: &str = "{} 個を選択";
+/// 左下。セットの数、画像の枚数、ほかに選んでいる数
+pub const CHOSEN_SETS: &str = "{} セット・{} 枚を選択";
+pub const CHOSEN_BOTH: &str = "{} セット・{} 枚、ほか {} 個を選択";
+pub const NO_SET_CHOSEN: &str = "展開するセットを選んでください";
+
+// ───── テクスチャセット：詳細とクイックルック ─────
+pub const PICTURE_LIST: &str = "画像";
+pub const CHANNELS: &str = "チャンネル";
+/// 中身が逆のとき（Smoothness を Roughness として使うなど）
+pub const INVERTED: &str = "{}（反転）";
+/// 選んだものに含まれるセット。何セット、何枚
+pub const SETS_AMONG: &str = "{} セット・{} 枚を含む";
+
+// ───── テクスチャセット：名前の変更と削除 ─────
+pub const NEW_NAMES: &str = "変更後のファイル名";
+pub const NAME_TAKEN: &str = "同じ名前のファイルがあります";
+pub const CANNOT_RENAME: &str = "同じ名前のファイルがあるか、使えない名前なので、セットの名前は変えていません";
+/// 何枚の名前を変えるか
+pub const RENAMING_SET: &str = "セットの名前の変更（{} 枚）";
+pub const DELETE_SET: &str = "テクスチャセットを削除";
+/// セットの数、ファイルの数
+pub const DELETE_ASK: &str = "{} セットを含む、{} 個のファイルをごみ箱に入れます。";
+pub const DELETE_ASK_ONE: &str = "セットの画像 {} 枚を、すべてごみ箱に入れます。";
+pub const DELETE_NOTE: &str = "Ctrl+Z で元に戻せます。";
+pub const DELETE_PICTURES: &str = "{} 枚を削除";
+pub const DELETE_FILES: &str = "{} 個を削除";
+pub const CANCEL: &str = "キャンセル";
+
+// ───── テクスチャセット：設定の、末尾の表 ─────
+pub const ENDS: &str = "テクスチャの末尾";
+pub const ENDS_OF: &str = "末尾（コンマで複数）";
+pub const INVERT: &str = "反転";
+pub const NEW_ROW: &str = "＋ 行を足す";
+pub const DROP_ROW: &str = "この行を消す";
+pub const FIRST_TABLE: &str = "初期の表に戻す";
+/// 2 行以上にある末尾
+pub const DOUBLED: &str = "{} が 2 つ以上の行にあります。1 つの行だけにすると保存できます";
+pub const NO_ENDS: &str = "末尾が空の行は、保存すると消えます";
+pub const DIRECTX: &str = "DirectX";
+pub const OPENGL: &str = "OpenGL";

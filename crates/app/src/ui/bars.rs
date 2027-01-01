@@ -85,6 +85,7 @@ impl Main {
         let mut v: Vec<AnyElement> = vec![];
         for id in &self.set.bars.bottom {
             let part = match id.as_str() {
+                "sets" => div().flex_none().child(icon_button("sets", "layers", self.set.keys.hint(words::GATHER, "sets"), self.tabs.pane(p).p.sets).debug_selector(|| "gather".into()).on_click(cx.listener(|m, _, _, cx| m.turn_sets(cx)))),
                 "view" => {
                     let b = |id: &'static str, key: &str, help: &str, mode: ViewMode, on: bool, cx: &mut Context<Self>| icon_button(id, id, self.set.keys.hint(help, key), on).on_click(cx.listener(move |m, _, _, cx| m.set_view(mode, cx)));
                     div().flex_none().flex().gap(s(2.0)).child(b("grid", "tiles", "タイル表示", ViewMode::Tile, tile, cx)).child(b("list", "list", "リスト表示", ViewMode::List, !tile, cx))

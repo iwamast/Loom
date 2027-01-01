@@ -135,6 +135,7 @@ impl Main {
 
     /// In this part, whether it was open there or not.
     pub(super) fn open_in(&mut self, p: usize, tab: u64) {
+        let before = self.shown_at(p);
         let v = &mut self.prefs.shelves[p];
         if !v.open.contains(&tab) {
             v.open.push(tab);
@@ -146,12 +147,32 @@ impl Main {
         if let Some(i) = self.open_shelves(p).iter().position(|t| *t == tab) {
             self.shelf.tab_scroll[p].scroll_to_item(i);
         }
+        self.shelf_came(p, before);
+    }
+
+    /// Which of its open shelves a part shows, and its place among them.
+    fn shown_at(&self, p: usize) -> Option<(u64, usize)> {
+        let t = self.shown_shelf(p)?;
+        Some((t, self.open_shelves(p).iter().position(|x| *x == t)?))
+    }
+
+    /// Another shelf comes in from the side where its tab is.
+    fn shelf_came(&mut self, p: usize, before: Option<(u64, usize)>) {
+        let now = self.shown_at(p);
+        if now.map(|n| n.0) != before.map(|b| b.0) {
+            let right = now.zip(before).is_none_or(|(n, b)| n.1 >= b.1);
+            self.shelf.came[p] = Some((std::time::Instant::now(), if right { 1.0 } else { -1.0 }));
+            self.slides.turn();
+        }
     }
 
     /// It stays among the saved ones.
     pub(super) fn close_shelf(&mut self, p: usize, tab: u64, cx: &mut Context<Self>) {
         let v = &mut self.prefs.shelves[p];
         let Some(i) = v.open.iter().position(|t| *t == tab) else { return };
+        let before = self.shown_at(p);
+        self.slides.turn();
+        let v = &mut self.prefs.shelves[p];
         v.open.remove(i);
         if v.at == tab {
             v.at = v.open.get(i).or(v.open.last()).copied().unwrap_or(0);
@@ -161,6 +182,7 @@ impl Main {
             self.shelf.at = Some(SideRow::ShelfTab(next));
         }
         self.tidy_splits();
+        self.shelf_came(p, before);
         cx.notify();
     }
 

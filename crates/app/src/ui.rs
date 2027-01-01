@@ -6,6 +6,7 @@ mod details;
 mod dialog;
 mod drop;
 mod editor;
+mod ends;
 mod files;
 mod find;
 mod finder;
@@ -24,10 +25,15 @@ mod places;
 mod play;
 mod model;
 mod quick;
+mod skins;
+mod kits;
+mod sets;
 mod setup;
 mod shelf;
+mod rules;
 mod sidebar;
 mod slides;
+mod spaces;
 mod splits;
 mod stores;
 mod tabs;
@@ -74,6 +80,8 @@ enum Menu {
     /// Folders of Unreal, and where its materials come from.
     UeFolders,
     UeSource,
+    /// What a channel holds, in a line of the table of the ends of names.
+    Ends(u16, u8),
 }
 
 struct Open {
@@ -105,10 +113,22 @@ pub struct Main {
     /// Where the panes of the current tab are, all together.
     panes_at: Rc<Cell<Bounds<Pixels>>>,
     marks: Marks,
+    /// What the ends of the names of textures mean in this project.
+    ends: clio_catalog::Ends,
+    /// The set in the details panel, and which of its pictures is shown there.
+    looked_at: Option<(String, String)>,
     shelves: Store<Shelves>,
     colls: Store<Collections>,
     folders: Store<Folders>,
     external: Store<External>,
+    spaces: Store<clio_catalog::Spaces>,
+    opened: Store<clio_catalog::Opened>,
+    /// What was opened since that was written.
+    visits: Vec<(String, i64)>,
+    /// The tabs before a workspace took their place, and the one in front.
+    tabs_before: Option<(Vec<clio_catalog::TabPref>, usize)>,
+    /// The tab that was closed a moment ago.
+    tab_gone: Option<tabs::Gone>,
     /// Own filters, for all projects.
     mine: Store<MyFilters>,
     shelf: shelf::Shelf,
@@ -278,7 +298,13 @@ impl Main {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                if this.update(cx, |m, _| m.save_prefs()).is_err() {
+                let r = this.update(cx, |m, cx| {
+                    m.save_prefs();
+                    if m.keep_opened() && m.colls.list.iter().any(|c| c.rule.as_ref().is_some_and(|r| r.from.is_some())) {
+                        m.colls_changed(cx);
+                    }
+                });
+                if r.is_err() {
                     break;
                 }
             }
@@ -290,6 +316,7 @@ impl Main {
         window.on_window_should_close(cx, move |w, cx| {
             me.update(cx, |m, cx| {
                 m.save_prefs();
+                m.keep_opened();
                 m.may_close(w, cx)
             })
             .unwrap_or(true)
@@ -341,7 +368,7 @@ impl Main {
         let ue = materials::Materials::new(cx);
         let boot = set_error.or(menu_error).or(mine_error).filter(|_| homeless.is_none());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), ends: Default::default(), looked_at: None, shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), spaces: Store::default(), opened: Store::default(), visits: vec![], tabs_before: None, tab_gone: None, mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
@@ -422,6 +449,7 @@ impl Main {
 
     fn switch_to(&mut self, mut project: Project, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
+        self.keep_opened();
         self.close_quick(cx);
         self.close_models(cx);
         self.set_light = Default::default();
@@ -449,7 +477,7 @@ impl Main {
         }
         window.set_window_title(&format!("{} - Loom", project.name));
         let (tx, mut rx) = unbounded();
-        let engine = Engine::start(project.clone(), tx);
+        let engine = Engine::start(project.clone(), !self.set.gray_models, tx);
         let events = cx.spawn_in(window, async move |this, cx| {
             while let Some(e) = rx.next().await {
                 let mut batch = vec![e];
@@ -461,7 +489,7 @@ impl Main {
                     m.engine_events(batch, window);
                     if found {
                         m.count_soon(cx);
-                        if m.ue.front && m.ue.uproject.is_none() {
+                        if m.ue.uproject.is_none() {
                             m.look_for_materials(cx);
                         }
                     }
@@ -477,6 +505,10 @@ impl Main {
             }
         });
         self.open = Some(Open { project, engine, _events: events });
+        self.take_ends();
+        // The settings are of this project from now on, never what was typed for another one.
+        self.fill_setup(cx);
+        self.fill_ends(cx);
         self.relist();
     }
 
@@ -508,10 +540,12 @@ impl Main {
                 }
                 Event::Thumb(e) if outside(&e.rel) => {
                     self.meta_changed = true;
+                    self.images.outdate(e.key);
                     self.outside.update(e);
                 }
                 Event::Thumb(e) => {
                     self.meta_changed = true;
+                    self.images.outdate(e.key);
                     self.entries.insert(e.rel.clone(), e);
                 }
                 Event::Indexed(on) => {
@@ -583,11 +617,19 @@ impl Main {
         let v = self.tabs.pane(i);
         let (f, scope) = v.asks();
         let (mut seen, skip) = self.seen_by(&v.p.folder, if f.active() { scope } else { Scope::Folder });
+        let sets = v.p.sets;
+        let whole = (sets && f.active()).then(|| seen.clone());
         filter::narrow(&mut seen, &self.marks, f, skip);
-        let items = filter::order(seen, v.p.sort, v.p.descending);
-        let gone = v.anchor.as_ref().is_some_and(|a| self.entry(a).is_none());
+        let own = self.by_opening(&v.p.folder) && v.p.sort == clio_catalog::SortKey::Name && !v.p.descending;
+        let (items, all) = if sets {
+            self.gather(seen, whole, (!own).then_some((v.p.sort, v.p.descending)))
+        } else {
+            (if own { seen.into_iter().map(|e| e.rel.clone()).collect() } else { filter::order(seen, v.p.sort, v.p.descending) }, HashMap::new())
+        };
+        let gone = v.anchor.as_ref().is_some_and(|a| if sets::is_set(a) { !all.contains_key(a) } else { self.entry(a).is_none() });
         let v = &mut self.tabs.tab_mut().panes[i];
-        v.items = items;
+        v.sets.all = all;
+        v.items = Self::unfold(items, &mut v.sets);
         log(|| format!("listed {} of {} in {:.1} ms", v.items.len(), self.entries.len(), t.elapsed().as_secs_f64() * 1e3));
         if self.loaded && !v.selected.is_empty() {
             // What is not listed must not be copied or dragged along unseen.
@@ -643,7 +685,7 @@ impl Main {
             self.press = None;
             let v = self.tabs.cur_mut();
             (v.selected, v.anchor) = ([rel.to_string()].into(), Some(rel.to_string()));
-            return self.open_files(&[rel.to_string()], false, window, cx);
+            return self.open_files(&self.selection(), false, window, cx);
         }
         let mut narrow = false;
         if e.modifiers.control {
@@ -944,7 +986,7 @@ impl Main {
             "z" if m.control => self.undo(false, cx),
             "y" if m.control => self.undo(true, cx),
             "delete" if !m.control && !m.shift && !m.alt => match (places::coll_of(&self.tabs.cur().p.folder), self.own_coll()) {
-                (None, _) => self.delete(&self.selection(), cx),
+                (None, _) => self.ask_delete(&self.selection(), window, cx),
                 (_, Some(id)) => self.uncollect(id, &self.selection(), cx),
                 _ => {
                     self.note = Some("自動のコレクションからは外せません（ごみ箱へは右クリックから）".into());
@@ -1056,6 +1098,8 @@ impl Main {
             "smaller" => self.resize_tiles(-12.0, cx),
             "sort" => self.open_context(context::On::Sort, vec![], self.pane_at[self.tabs.tab().at].get().origin + point(s(20.0), s(10.0)), window, cx),
             "filters" => self.toggle_filters(cx),
+            "fold-set" => self.turn_sets_chosen(cx),
+            "sets" => self.turn_sets(cx),
             "star" => self.toggle_folder_favorite(cx),
             "split-h" => self.split(false, cx),
             "split-v" => self.split(true, cx),

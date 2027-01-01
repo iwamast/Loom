@@ -75,7 +75,7 @@ fn put_before(v: &mut Vec<&'static str>, id: &'static str, before: Option<&str>)
 
 fn fill(p: &mut PanePref, v: View) {
     let d = PanePref::default();
-    p.view = v.view.unwrap_or(d.view);
+    (p.view, p.sets) = (v.view.unwrap_or(d.view), v.sets.unwrap_or(d.sets));
     p.tile_size = v.size.filter(|s| s.is_finite()).unwrap_or(d.tile_size).clamp(MIN_TILE, MAX_TILE);
     (p.sort, p.descending) = v.sort.unwrap_or((d.sort, d.descending));
     (p.columns, p.widths) = (v.columns, v.widths);
@@ -120,7 +120,7 @@ impl Main {
             return self.save_set(cx);
         }
         let v = match what {
-            Seen::View => View { view: Some(p.view), ..Default::default() },
+            Seen::View => View { view: Some(p.view), sets: Some(p.sets), ..Default::default() },
             Seen::Size => View { size: Some(p.tile_size), ..Default::default() },
             Seen::Sort => View { sort: Some((p.sort, p.descending)), ..Default::default() },
             Seen::Columns => View { columns: p.columns.clone(), widths: p.widths.clone(), ..Default::default() },
@@ -137,7 +137,7 @@ impl Main {
     fn share_view(&mut self, what: Seen, p: &PanePref) {
         for v in self.tabs.views() {
             match what {
-                Seen::View => v.p.view = p.view,
+                Seen::View => (v.p.view, v.p.sets) = (p.view, p.sets),
                 Seen::Size => v.p.tile_size = p.tile_size,
                 Seen::Sort => (v.p.sort, v.p.descending) = (p.sort, p.descending),
                 Seen::Columns | Seen::Filters => {}
@@ -298,7 +298,7 @@ impl Main {
                     let mut p = v.p.clone();
                     fill(&mut p, folders.view(&v.p.folder, |s| remember.has(s)));
                     match what {
-                        Seen::View => v.p.view = p.view,
+                        Seen::View => (v.p.view, v.p.sets) = (p.view, p.sets),
                         Seen::Size => v.p.tile_size = p.tile_size,
                         Seen::Sort => (v.p.sort, v.p.descending) = (p.sort, p.descending),
                         _ => (v.p.columns, v.p.widths) = (p.columns, p.widths),
@@ -322,7 +322,7 @@ impl Main {
         fill(&mut p, v);
         let now = &mut self.tabs.cur_mut().p;
         match what {
-            Seen::View => now.view = p.view,
+            Seen::View => (now.view, now.sets) = (p.view, p.sets),
             Seen::Size => now.tile_size = p.tile_size,
             Seen::Sort => (now.sort, now.descending) = (p.sort, p.descending),
             Seen::Columns => (now.columns, now.widths) = (p.columns, p.widths),
