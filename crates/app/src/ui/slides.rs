@@ -47,6 +47,13 @@ struct State {
 }
 
 impl State {
+    fn enter(&mut self, key: &str, at: Bounds<Pixels>, since: Instant, from: Point<Pixels>) {
+        let (turn, frame) = (self.turn, self.frame);
+        if self.on && self.places.get(key).is_none_or(|p| p.frame + 1 < frame) {
+            self.places.insert(key.into(), Place { at, shift: Point::default(), from, since: Some(since), turn, frame });
+        }
+    }
+
     /// How far from its place in the layout something is painted now, and whether it is still moving.
     fn step(&mut self, key: &str, at: Bounds<Pixels>, shift: Point<Pixels>, now: Instant) -> (Point<Pixels>, bool) {
         let (frame, turn, on) = (self.frame, self.turn, self.on);
@@ -112,7 +119,7 @@ impl Slides {
     }
 
     pub fn wrap(&self, key: String, shift: Point<Pixels>, child: impl IntoElement) -> Slide {
-        Slide { key, shift, slides: self.clone(), child: child.into_any_element(), see: None, row: None }
+        Slide { key, shift, slides: self.clone(), child: child.into_any_element(), see: None, row: None, enter: None }
     }
 
     /// A layer that glides to whatever `at` tells while the window is laid out, below all that is drawn after it. At rest it
@@ -130,6 +137,12 @@ impl Slides {
             let mask = row.filter(|_| !moving).map(|r| ContentMask { bounds: r.bounds() });
             w.with_content_mask(mask, |w| w.paint_quad(fill(b + by, rgb(c)).corner_radii(corners)));
         }).absolute().size_0()
+    }
+
+    /// Where it is painted right now, if it is.
+    pub fn seen(&self, key: &str) -> Option<Bounds<Pixels>> {
+        let x = self.0.borrow();
+        x.places.get(key).filter(|p| p.frame + 1 >= x.frame).map(|p| Bounds::new(p.at.origin + p.shift + p.rest(Instant::now()), p.at.size))
     }
 
     #[cfg(test)]
@@ -153,12 +166,19 @@ pub(super) struct Slide {
     child: AnyElement,
     see: Option<See>,
     row: Option<Row>,
+    enter: Option<(Instant, Point<Pixels>)>,
 }
 
 impl Slide {
     /// Tells its place in the layout, wherever it is painted.
     pub fn see(mut self, f: impl FnOnce(Bounds<Pixels>) + 'static) -> Self {
         self.see = Some(Box::new(f));
+        self
+    }
+
+    /// If it was not drawn until now, it comes from there, seen from its place, and is on its way since then.
+    pub fn enter(mut self, from: Option<(Instant, Point<Pixels>)>) -> Self {
+        self.enter = from;
         self
     }
 
@@ -196,6 +216,9 @@ impl Element for Slide {
             if r.get() {
                 x.places.remove(&self.key);
             }
+        }
+        if let Some((since, from)) = self.enter {
+            self.slides.0.borrow_mut().enter(&self.key, at, since, from);
         }
         let (by, moving) = self.slides.0.borrow_mut().step(&self.key, at, self.shift, Instant::now());
         if moving {

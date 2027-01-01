@@ -338,6 +338,7 @@ impl Tabs {
             }
         };
         for v in self.views() {
+            v.sets.follow(place);
             place(&mut v.p.folder);
             v.back.iter_mut().chain(&mut v.forward).for_each(place);
         }

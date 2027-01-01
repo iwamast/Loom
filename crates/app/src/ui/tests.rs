@@ -3998,6 +3998,45 @@ fn a_search_finds_whole_textures(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_pictures_of_a_texture_glide(cx: &mut TestAppContext) {
+    for tiles in [false, true] {
+        let mut u = ui(cx, &ROCK);
+        crate::win::EFFECTS.set(true);
+        if tiles {
+            u.main.update(u.cx, |m, cx| { m.tabs.cur_mut().p.view = ViewMode::Tile; cx.notify() });
+        }
+        u.select(&[SET]);
+        u.settle();
+        let key = |u: &mut Ui, r: &str| u.main.read_with(u.cx, |m, _| sets::item_key(m.tabs.cur().id, r));
+        let keys = [SET, ROCK[1], "z.txt"].map(|r| key(&mut u, r));
+        let at = |u: &mut Ui, n: usize| u.main.read_with(u.cx, |m, _| m.slides.drawn(&keys[n])).unwrap();
+        let place = |u: &mut Ui, n: usize| u.main.read_with(u.cx, |m, _| m.slides.place(&keys[n])).map(|b| b.origin);
+        let back = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.going_back(0).len());
+        let (own, last) = (place(&mut u, 0).unwrap(), place(&mut u, 2).unwrap());
+        // Out of the set, and what is behind it makes room. The places are the final ones at once.
+        u.keys("ctrl-e");
+        let goal = place(&mut u, 1).unwrap();
+        assert!(goal != own && at(&mut u, 1) != goal && place(&mut u, 2) != Some(last) && at(&mut u, 2) != place(&mut u, 2).unwrap());
+        // Folded on the way, and unfolded again: nothing is left over.
+        u.keys("ctrl-e");
+        assert_eq!((back(&mut u), place(&mut u, 2)), (3, Some(last)));
+        u.keys("ctrl-e ctrl-e ctrl-e");
+        assert_eq!((back(&mut u), place(&mut u, 1)), (0, Some(goal)));
+        std::thread::sleep(Duration::from_millis(160));
+        u.main.update(u.cx, |_, cx| cx.notify());
+        u.settle();
+        assert_eq!(at(&mut u, 1), goal);
+        assert!(!u.main.update(u.cx, |m, _| m.sets_moving(0)));
+        // Switched off in Windows.
+        crate::win::EFFECTS.set(false);
+        u.main.update(u.cx, |_, cx| cx.notify());
+        u.settle();
+        u.keys("ctrl-e");
+        assert_eq!((back(&mut u), at(&mut u, 2)), (0, last));
+    }
+}
+
+#[gpui::test]
 fn a_texture_gets_another_name(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["T_Rock_D.png", "T_Rock_N_2k.png", "T_Rock_ORM.png", "T_Wall_N_2k.png"]);
     u.tag("T_Rock_ORM.png", "x");
@@ -4015,9 +4054,10 @@ fn a_texture_gets_another_name(cx: &mut TestAppContext) {
     u.listed(&["T_Wall_N_2k.png", "岩\u{1}"]);
     u.until("selected", |m| m.tabs.cur().selected.contains("岩\u{1}"));
     assert_eq!((u.chosen(), u.tags("岩_ORM.png")), (vec!["岩_D.png".to_string(), "岩_N_2k.png".into(), "岩_ORM.png".into()], vec!["x".to_string()]));
-    // All of it comes back at once.
+    // All of it comes back at once. Unfolded, it stays so.
+    u.keys("ctrl-e");
     u.keys("ctrl-z");
-    u.listed(&[SET, "T_Wall_N_2k.png"]);
+    u.listed(&[SET, "T_Rock_D.png", "T_Rock_N_2k.png", "T_Rock_ORM.png", "T_Wall_N_2k.png"]);
     assert_eq!(u.tags("T_Rock_ORM.png"), ["x"]);
 }
 
