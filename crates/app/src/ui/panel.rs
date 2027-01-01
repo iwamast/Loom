@@ -240,7 +240,7 @@ impl ModelWindow {
         let model = self.info.as_ref().zip(self.count()).map(|(i, c)| {
             // What belongs together stands together: how large, how heavy, and what it is made of.
             let numbers = [
-                [(if i.lods.is_empty() { words::TRIANGLES.to_string() } else { fill(words::TRIANGLES_LOD, &[&c.level]) }, c.triangles), (words::CURVES.into(), i.curves as u64), (words::VERTICES.into(), c.vertices)].to_vec(),
+                [(if i.lods.is_empty() { words::TRIANGLES.to_string() } else { fill(words::TRIANGLES_LOD, &[&c.level]) }, c.triangles), (words::CURVES.into(), i.curves as u64), (words::POINTS.into(), i.points), (words::VERTICES.into(), if i.points == c.vertices { 0 } else { c.vertices })].to_vec(),
                 [(words::MATERIALS.to_string(), c.materials as u64), (words::UV_SETS.into(), c.uv_sets as u64)].to_vec(),
                 [(words::PARTS.to_string(), c.parts as u64), (words::BONE_COUNT.into(), i.bones as u64), (words::SOLID_COUNT.into(), i.solids.len() as u64)].to_vec(),
             ];

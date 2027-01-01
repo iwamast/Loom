@@ -431,6 +431,7 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
             blunt: first.blunt,
             triangles: m.triangles,
             curves: m.curves,
+            points: m.dots.all.len() as u64,
             vertices: m.vertices,
             parts: first.parts,
             materials: m.materials.len() as u32,
@@ -454,6 +455,7 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
         let info = Info {
             triangles: m.verts.len() as u64 / 3,
             curves: m.curves,
+            points: m.dots.all.len() as u64,
             vertices: m.vertices,
             parts: m.parts,
             materials: m.materials,

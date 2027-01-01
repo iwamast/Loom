@@ -183,6 +183,8 @@ pub struct Info {
     pub float: bool,
     pub triangles: u64,
     pub curves: u32,
+    /// Those that belong to nothing.
+    pub points: u64,
     pub vertices: u64,
     pub parts: u32,
     pub materials: u32,

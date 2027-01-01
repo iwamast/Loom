@@ -1,6 +1,7 @@
 //! Drawing textures and meshes with wgpu.
 use crate::camera::{Camera, Flat};
 use anyhow::{Result, bail};
+use loom_media::geo::Dot;
 use loom_media::mesh::{MeshData, Vertex};
 use loom_media::tex::Decoded;
 use loom_viewer::{Look, Opts};
@@ -29,6 +30,7 @@ pub struct Gpu {
     pub format: wgpu::TextureFormat,
     mesh: wgpu::RenderPipeline,
     curve: wgpu::RenderPipeline,
+    dot: wgpu::RenderPipeline,
     flat: wgpu::RenderPipeline,
     uv: wgpu::RenderPipeline,
     grid: wgpu::RenderPipeline,
@@ -50,6 +52,9 @@ pub struct GpuMesh {
     vbuf: wgpu::Buffer,
     /// Curves, in straight pieces: both ends of each, and how many there are.
     lines: Option<(wgpu::Buffer, u32)>,
+    dots: Option<(wgpu::Buffer, u32)>,
+    /// From `Dots::look`.
+    speck: [f32; 2],
     uvs: Option<wgpu::Buffer>,
     count: u32,
     center: Vec3,
@@ -104,6 +109,7 @@ enum Draws {
     Mesh,
     /// On the mesh.
     Curve,
+    Dot,
     Uv,
 }
 
@@ -181,6 +187,8 @@ impl Gpu {
         let pipe = &|vs, fs, format: wgpu::TextureFormat, draws: Draws| {
             let mesh = draws == Draws::Mesh;
             let line_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3];
+            let dot_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4];
+            let dots = [Some(wgpu::VertexBufferLayout { array_stride: size_of::<Dot>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &dot_attrs[..] })];
             let lines = [Some(wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Instance, attributes: &line_attrs[..] })];
             let attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Uint32];
             let slot = |size: usize, attributes| Some(wgpu::VertexBufferLayout { array_stride: size as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes });
@@ -197,14 +205,15 @@ impl Gpu {
                     buffers: match draws {
                         Draws::Mesh => &layout,
                         Draws::Curve => &lines,
+                        Draws::Dot => &dots,
                         Draws::Uv => &uv_layout,
                         _ => &[],
                     },
                 },
                 primitive: Default::default(),
-                depth_stencil: (mesh || draws == Draws::Curve).then(|| wgpu::DepthStencilState {
+                depth_stencil: (mesh || matches!(draws, Draws::Curve | Draws::Dot)).then(|| wgpu::DepthStencilState {
                     format: DEPTH,
-                    depth_write_enabled: Some(mesh),
+                    depth_write_enabled: Some(draws != Draws::Curve),
                     depth_compare: Some(wgpu::CompareFunction::Less),
                     stencil: Default::default(),
                     bias: Default::default(),
@@ -216,7 +225,7 @@ impl Gpu {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format,
-                        blend: matches!(draws, Draws::Uv | Draws::Curve).then_some(wgpu::BlendState::ALPHA_BLENDING),
+                        blend: matches!(draws, Draws::Uv | Draws::Curve | Draws::Dot).then_some(wgpu::BlendState::ALPHA_BLENDING),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -235,10 +244,11 @@ impl Gpu {
             })
         };
         // Most of the time to start goes into these: side by side.
-        let [mesh, curve, uv, grid, flat, mip8, mip16] = std::thread::scope(|s| {
+        let [mesh, curve, dot, uv, grid, flat, mip8, mip16] = std::thread::scope(|s| {
             [
                 ("mesh_vs", "mesh_fs", format, Draws::Mesh),
                 ("curve_vs", "stick_fs", format, Draws::Curve),
+                ("dot_vs", "stick_fs", format, Draws::Dot),
                 ("uv_vs", "uv_fs", format, Draws::Uv),
                 ("full_vs", "grid_fs", format, Draws::Grid),
                 ("full_vs", "flat_fs", format, Draws::Full),
@@ -249,6 +259,7 @@ impl Gpu {
         Ok(Self {
             mesh,
             curve,
+            dot,
             uv,
             grid,
             flat,
@@ -436,15 +447,20 @@ impl Gpu {
         if size_of_val(&m.lines[..]) as u64 > self.device.limits().max_buffer_size {
             bail!("線が多すぎます ({})", m.lines.len());
         }
+        if size_of_val(&m.dots.all[..]) as u64 > self.device.limits().max_buffer_size {
+            bail!("点が多すぎます ({})", m.dots.all.len());
+        }
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let vbuf = self.vertices(if bytes.is_empty() { &[0; 28] } else { bytes });
         let lines = (!m.lines.is_empty()).then(|| (self.vertices(bytemuck::cast_slice(&m.lines)), m.lines.len() as u32));
+        let dots = (!m.dots.all.is_empty()).then(|| (self.vertices(bytemuck::cast_slice(&m.dots.all)), m.dots.all.len() as u32));
         let uvs = (!uvs.is_empty()).then(|| self.vertices(uvs));
         if let Some(e) = pollster::block_on(scope.pop()) {
             bail!("GPU のメモリが足りません: {e}");
         }
-        let radius = ((m.max - m.min).length() * 0.5).max(1e-6);
-        Ok(GpuMesh { vbuf, uvs, lines, count: m.verts.len() as u32, center: (m.min + m.max) * 0.5, radius })
+        // A single point far from the origin needs room as well.
+        let radius = ((m.max - m.min).length() * 0.5).max((m.max + m.min).length() * 1e-5).max(1e-6);
+        Ok(GpuMesh { vbuf, uvs, lines, dots, speck: m.dots.look(), count: m.verts.len() as u32, center: (m.min + m.max) * 0.5, radius })
     }
 
     pub fn uniform(&self, bytes: &[u8]) -> wgpu::Buffer {
@@ -498,10 +514,11 @@ impl Gpu {
                     return;
                 }
                 let (mvp, eye) = cam.matrix(m.center, m.radius, size);
-                let mut u = [0f32; 24];
+                let mut u = [0f32; 28];
                 u[..16].copy_from_slice(&mvp.to_cols_array());
                 u[16..19].copy_from_slice(&eye.to_array());
                 u[20..23].copy_from_slice(&[(o.look == Look::Wire) as u32 as f32, size.0 as f32, size.1 as f32]);
+                u[24..].copy_from_slice(&[m.speck[0], m.speck[1], eye.distance(m.center), m.radius]);
                 let ubuf = self.uniform(bytemuck::cast_slice(&u));
                 let bind = |p: &wgpu::RenderPipeline| self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: None,
@@ -513,9 +530,9 @@ impl Gpu {
                 pass.set_bind_group(0, &bind(&self.mesh), &[]);
                 pass.set_vertex_buffer(0, m.vbuf.slice(..));
                 pass.draw(0..m.count, 0..1);
-                if let Some((b, n)) = &m.lines {
-                    pass.set_pipeline(&self.curve);
-                    pass.set_bind_group(0, &bind(&self.curve), &[]);
+                for (pipe, (b, n)) in [(&self.dot, &m.dots), (&self.curve, &m.lines)].into_iter().filter_map(|(p, l)| Some((p, l.as_ref()?))) {
+                    pass.set_pipeline(pipe);
+                    pass.set_bind_group(0, &bind(pipe), &[]);
                     pass.set_vertex_buffer(0, b.slice(..));
                     pass.draw(0..6, 0..*n);
                 }
@@ -580,6 +597,9 @@ pub mod tests {
         let d = buf.get_mapped_range(..).unwrap();
         d.chunks_exact(4).map(|p| [p[2], p[1], p[0], p[3]]).collect()
     }
+
+    /// Far from the origin.
+    pub const POINT: &str = r#"["pointcount",1,"vertexcount",0,"primitivecount",0,"topology",["pointref",["indices",[]]],"attributes",["pointattributes",[[["name","P"],["size",3,"values",["size",3,"tuples",[[100,7,-3000]]]]]]],"primitives",[]]"#;
 
     /// A line from corner to corner, at that place, and a wall if there should be one.
     pub fn curve(z: f32, wall: bool) -> String {
@@ -657,6 +677,18 @@ pub mod tests {
             assert!(alone > 20 && on * 10 > alone * 7 && behind * 2 < alone, "{alone} {on} {behind}");
         }
         assert_eq!(blue(0.0, false, Look::Uv), 0);
+    }
+
+    #[test]
+    fn a_single_point() {
+        let g = Gpu::new().unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.geo");
+        std::fs::write(&p, POINT).unwrap();
+        let c = Content::Mesh(g.upload_mesh(&loom_media::mesh::load(&p, true).unwrap()).unwrap());
+        let s = shot(&g, &c, Flat::default(), Opts::default());
+        let n = s.iter().filter(|p| p[2] > 120 && p[2] as i32 > p[0] as i32 + 40).count();
+        assert!((10..60).contains(&n) && s[32 * 64 + 32][2] > 120, "{n}");
     }
 
     #[test]

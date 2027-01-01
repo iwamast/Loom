@@ -64,6 +64,8 @@ pub const TRIANGLES: &str = "三角形";
 /// LOD があるとき。見ている LOD の番号
 pub const TRIANGLES_LOD: &str = "三角形（LOD {}）";
 pub const CURVES: &str = "カーブ";
+/// どの面やカーブにも使われていない点
+pub const POINTS: &str = "点";
 pub const VERTICES: &str = "頂点";
 pub const MATERIALS: &str = "マテリアル";
 pub const UV_SETS: &str = "UV セット";

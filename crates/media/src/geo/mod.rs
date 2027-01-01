@@ -1,4 +1,4 @@
-//! Houdini's geometry: polygons, curves, and the height of landscapes. Other things are only named.
+//! Houdini's geometry: polygons, curves, loose points, and the height of landscapes. Other things are only named.
 mod curve;
 mod data;
 
@@ -13,6 +13,32 @@ use std::path::Path;
 pub fn is_geo(p: &Path) -> bool {
     let n = p.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
     [".bgeo", ".bgeo.sc", ".geo"].iter().any(|e| n.ends_with(e))
+}
+
+/// A point by itself.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Dot {
+    pub pos: [f32; 3],
+    /// As on the screen.
+    pub ink: [u8; 4],
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Dots {
+    pub all: Vec<Dot>,
+    /// The colours are from the file, and not the same one for all.
+    pub own: bool,
+}
+
+const INK: [u8; 4] = [110, 191, 255, 255];
+
+impl Dots {
+    /// Half of the width of each in pixels, which is smaller the more there are; and 1 if those farther away are darker.
+    /// The shaders also want to know how far the middle of the model is from the eye, and its radius.
+    pub fn look(&self) -> [f32; 2] {
+        [(4.0 - 0.5 * (self.all.len().max(1) as f32).log10()).clamp(1.0, 3.0), !self.own as u32 as f32]
+    }
 }
 
 /// Faces with any number of corners. They turn to the left, seen from the front.
@@ -35,6 +61,8 @@ pub struct Geo {
     /// Curves, in straight pieces.
     pub lines: Vec<[[f32; 3]; 2]>,
     pub curves: u32,
+    /// Points that belong to nothing.
+    pub dots: Dots,
 }
 
 /// Numbers that come in groups of `size`.
@@ -146,8 +174,9 @@ fn prims<'a>(all: &'a Data, count: usize) -> Result<Vec<Prim<'a>>> {
         match kind {
             "p_r" | "Polygon_run" | "c_r" | "PolygonCurve_run" => {
                 let n = body.get(&["n_p", "nprimitives"]).and_then(Data::int).filter(|n| (0..=count as i64).contains(n)).context("bad run")? as usize;
-                let s = body.get(&["s_v", "startvertex"]).and_then(Data::int).filter(|n| *n >= 0).context("bad run")? as usize;
                 let sizes = sizes(body, n).context("bad run")?;
+                // Those without any corners begin at -1.
+                let s = body.get(&["s_v", "startvertex"]).and_then(Data::int).filter(|n| *n >= 0 || sizes.iter().all(|s| *s == 0)).context("bad run")?.max(0) as usize;
                 out.push(if kind.starts_with('P') && kind != "PolygonCurve_run" || kind == "p_r" { Prim::Polygons(s, sizes) } else { Prim::Curves(s, sizes) });
             }
             "run" => {
@@ -232,7 +261,7 @@ fn build(d: &Data) -> Result<Geo> {
     let of = |k: &str| d.get(&["attributes"]).and_then(|a| a.get(&[k]));
     let (of_point, of_corner, of_face) = (of("pointattributes"), of("vertexattributes"), of("primitiveattributes"));
     let places = attribute(of_point, &["P"], np).context("座標がありません")?;
-    let index = d.get(&["topology"]).and_then(|t| t.get(&["pointref"])).and_then(|p| p.get(&["indices"])).and_then(Data::ints).filter(|v| v.len() >= nv).context("頂点がありません")?;
+    let index = d.get(&["topology"]).and_then(|t| t.get(&["pointref"])).and_then(|p| p.get(&["indices"])).and_then(Data::ints).or((nv == 0).then(Vec::new)).filter(|v| v.len() >= nv).context("頂点がありません")?;
     if index.iter().any(|i| *i < 0 || *i as usize >= np) {
         bail!("bad index");
     }
@@ -299,6 +328,27 @@ fn build(d: &Data) -> Result<Geo> {
         }
     }
 
+    let mut used = vec![false; np];
+    index[..nv].iter().for_each(|i| used[*i as usize] = true);
+    let mut dots = Dots::default();
+    if used.iter().any(|u| !u) {
+        let colors = attribute(of_point, &["Cd"], np).filter(|a| a.size >= 3);
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let ink = |i: usize| colors.as_ref().and_then(|c| c.at::<3>(i)).map_or(INK, |c| [byte(c[0]), byte(c[1]), byte(c[2]), 255]);
+        dots.all = (0..np).filter(|i| !used[*i]).map(|i| Some(Dot { pos: places.at(i)?, ink: ink(i) })).collect::<Option<_>>().context("座標がありません")?;
+        dots.own = dots.all.iter().any(|d| d.ink != dots.all[0].ink);
+        if !dots.own {
+            // Those farther down are darker, or a hill of them would be one flat spot.
+            let (low, high) = dots.all.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |a, d| (a.0.min(d.pos[1]), a.1.max(d.pos[1])));
+            let at = |y: f32| if high > low { 0.45 + 0.55 * (y - low) / (high - low) } else { 1.0 };
+            for d in &mut dots.all {
+                let c = |i: usize| (INK[i] as f32 * at(d.pos[1])).round() as u8;
+                d.ink = [c(0), c(1), c(2), 255];
+            }
+        }
+    }
+    drop(used);
+
     // What a corner has goes before what its point has.
     let has = |names: &[&str], size: usize| attribute(of_corner, names, nv).map(|a| (a, true)).or_else(|| attribute(of_point, names, np).map(|a| (a, false))).filter(|a| a.0.size >= size);
     fn each<const N: usize, T: Send>(a: &(Attr, bool), from: &[u32], index: &[i32], f: impl Fn([f32; N]) -> T + Sync) -> Vec<T> {
@@ -307,12 +357,13 @@ fn build(d: &Data) -> Result<Geo> {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let paint = |c: [f32; 3]| [byte(c[0]), byte(c[1]), byte(c[2]), 255];
     let mut g = Geo {
-        points: if from.is_empty() && lines.is_empty() { vec![] } else { (0..np).map(|i| places.at(i).context("座標がありません")).collect::<Result<_>>()? },
+        points: if from.is_empty() && lines.is_empty() && dots.all.is_empty() { vec![] } else { (0..np).map(|i| places.at(i).context("座標がありません")).collect::<Result<_>>()? },
         at: from.iter().map(|c| index[*c as usize] as u32).collect(),
         uvs: has(&["uv"], 2).map_or(vec![], |a| each(&a, &from, &index, |v| v)),
         colors: has(&["Cd"], 3).map_or(vec![], |a| each(&a, &from, &index, paint)),
         nrm: has(&["N"], 3).map_or(vec![], |a| each(&a, &from, &index, |v| v)),
-        parts: !(from.is_empty() && lines.is_empty()) as u32,
+        parts: !(from.is_empty() && lines.is_empty() && dots.all.is_empty()) as u32,
+        dots,
         lines,
         curves,
         faces,
@@ -378,12 +429,12 @@ fn build(d: &Data) -> Result<Geo> {
         seen.push(place);
         g.ground(&heights(voxels, size)?, size, center, [Vec3::from_slice(&m[..3]), Vec3::from_slice(&m[3..6]), Vec3::from_slice(&m[6..])]);
     }
-    if g.at.is_empty() && g.lines.is_empty() {
+    if g.at.is_empty() && g.lines.is_empty() && g.dots.all.is_empty() {
         let list: Vec<String> = other.iter().map(|(k, n)| format!("{k} {n}")).collect();
         if list.is_empty() {
-            bail!("ポリゴン、カーブ、ハイトフィールドのどれもありません");
+            bail!("中身がありません");
         }
-        bail!("表示できるのはポリゴン、カーブ、ハイトフィールドだけです（中身: {}）", list.join("、"));
+        bail!("表示できるのはポリゴン、カーブ、点、ハイトフィールドだけです（中身: {}）", list.join("、"));
     }
     Ok(g)
 }
@@ -577,8 +628,34 @@ mod tests {
     }
 
     #[test]
+    fn loose_points() {
+        // The last one has a corner.
+        let prim = r#"]],"primitives",[[["type","c_r"],["s_v",0,"n_p",1,"n_v",[1]]]]]"#;
+        let g = made(SQUARE, 4, "[3]", 1, prim).unwrap();
+        assert_eq!((g.dots.all.len(), g.dots.own, g.dots.all[1], g.parts), (3, false, Dot { pos: [0.0, 0.0, 1.0], ink: INK }, 1));
+        let colored = |c: &str| made(&format!(r#"{SQUARE}]]],[["name","Cd"],["size",3,"values",["size",3,"tuples",[{c}]"#), 4, "[]", 0, r#"]],"primitives",[]]"#).unwrap();
+        let g = colored("[1,0,0],[0,1,0],[0,0,1],[2,-1,0.5]");
+        assert_eq!((g.dots.own, g.dots.all[1].ink, g.dots.all[3].ink), (true, [0, 255, 0, 255], [255, 0, 128, 255]));
+        // Beside faces without corners.
+        let g = made(SQUARE, 4, "[]", 116, r#"]],"primitives",[[["type","Polygon_run"],["startvertex",-1,"nprimitives",116,"nvertices_rle",[0,116]]]]]"#).unwrap();
+        assert_eq!((g.dots.all.len(), g.at.len()), (4, 0));
+        // The same one everywhere says nothing.
+        assert_eq!(colored("[1,1,1],[1,1,1],[1,1,1],[1,1,1]").dots.all[0].ink, INK);
+
+        let g = made(r#""tuples",[[0,1,0],[0,3,0],[0,2,0]]"#, 3, "[]", 0, r#"]],"primitives",[]]"#).unwrap();
+        assert_eq!([0, 1, 2].map(|i| g.dots.all[i].ink[2]), [115, 255, 185]);
+
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.geo");
+        std::fs::write(&p, text(SQUARE, 4, "[]", 0, r#"]],"primitives",[]]"#)).unwrap();
+        let (a, b) = (crate::mesh::dressed(&p).unwrap(), crate::model::load(&p).unwrap());
+        assert_eq!((a.verts.len(), a.dots.all.len(), a.vertices, a.min, a.max), (0, 4, 4, Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0)));
+        assert_eq!((b.triangles, b.dots.all.len(), b.vertices, b.min, b.max), (0, 4, 4, a.min, a.max));
+    }
+
+    #[test]
     fn what_cannot_be_seen_is_named() {
-        let e = made(SQUARE, 4, "[0,1,2]", 3, r#"]],"primitives",[[["type","Tube"],[]],[["type","VDB"],[]],[["type","VDB"],[]]]]"#).err().unwrap().to_string();
+        let e = made(SQUARE, 4, "[0,1,2,3]", 3, r#"]],"primitives",[[["type","Tube"],[]],[["type","VDB"],[]],[["type","VDB"],[]]]]"#).err().unwrap().to_string();
         assert!(e.contains("Tube 1、VDB 2"), "{e}");
         assert!(made(SQUARE, 4, "[0,1,7]", 1, r#"]],"primitives",[[["type","p_r"],["s_v",0,"n_p",1,"n_v",[3]]]]]"#).is_err());
         assert!(made(SQUARE, 4, "[0,1,2]", 1, r#"]],"primitives",[[["type","p_r"],["s_v",0,"n_p",1,"n_v",[4]]]]]"#).is_err());

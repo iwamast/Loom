@@ -36,3 +36,8 @@ fn ahead(half: f32, height: f32) -> f32 { return 1.5 * (half + 1.0) / height; }
 }
 // Of curves, as it is seen on the screen.
 const CURVE = vec3<f32>(0.43, 0.75, 1.0);
+// A point, by what `Dots::look` tells; `away`: how far it is from the eye. Ink as on the screen.
+fn speck(at: vec4<f32>, size: vec2<f32>, dots: vec4<f32>, ink: vec4<f32>, away: f32, i: u32) -> S {
+    let deep = clamp((away - dots.z) / (2.0 * dots.w) + 0.5, 0.0, 1.0);
+    return stick(at, at, size, dots.x, vec4(ink.rgb * mix(1.0, 0.6, deep * dots.y), 1.0), i);
+}

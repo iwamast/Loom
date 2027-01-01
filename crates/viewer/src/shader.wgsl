@@ -1,4 +1,4 @@
-struct MeshCam { mvp: mat4x4<f32>, eye: vec4<f32>, wire: vec4<f32> };
+struct MeshCam { mvp: mat4x4<f32>, eye: vec4<f32>, wire: vec4<f32>, dots: vec4<f32> };
 @group(0) @binding(0) var<uniform> cam: MeshCam;
 struct V {
     @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @location(1) p: vec3<f32>,
@@ -40,6 +40,12 @@ fn decode(v: vec3<f32>) -> vec3<f32> {
 @vertex fn curve_vs(@location(0) a: vec3<f32>, @location(1) b: vec3<f32>, @builtin(vertex_index) i: u32) -> S {
     var o = stick(cam.mvp * vec4(a, 1.0), cam.mvp * vec4(b, 1.0), cam.wire.yz, 0.9, vec4(CURVE, 1.0), i);
     // Not hidden where it lies on the mesh.
+    o.clip.z = clamp(o.clip.z - ahead(o.half, cam.wire.z), 0.0, 1.0);
+    return o;
+}
+
+@vertex fn dot_vs(@location(0) a: vec3<f32>, @location(1) ink: vec4<f32>, @builtin(vertex_index) i: u32) -> S {
+    var o = speck(cam.mvp * vec4(a, 1.0), cam.wire.yz, cam.dots, ink, distance(a, cam.eye.xyz), i);
     o.clip.z = clamp(o.clip.z - ahead(o.half, cam.wire.z), 0.0, 1.0);
     return o;
 }

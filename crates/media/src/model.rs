@@ -111,6 +111,8 @@ pub struct Model {
     pub lines: Vec<[[f32; 3]; 2]>,
     /// How many they were.
     pub curves: u32,
+    /// Points that belong to nothing. Theirs is the only part too.
+    pub dots: crate::geo::Dots,
     /// Of the first UV set, one for each corner, or empty if there is none.
     pub uvs: Vec<[f32; 2]>,
     /// The same for vertex colours, which are only read on request.
@@ -215,7 +217,7 @@ pub fn load_with(path: &Path, colors: bool) -> Result<Model> {
         _ if crate::geo::is_geo(path) => load_geo(path, colors)?,
         _ => bail!("unsupported: {ext}"),
     };
-    if m.lines.is_empty() && m.parts.iter().all(|p| m.meshes[p.mesh as usize].count == 0) {
+    if m.lines.is_empty() && m.dots.all.is_empty() && m.parts.iter().all(|p| m.meshes[p.mesh as usize].count == 0) {
         // Only bones: they are all there is to see.
         if let Some(r) = m.rig.as_ref().filter(|r| !r.bones.is_empty()) {
             let f = r.frame((!r.takes.is_empty()).then_some(0), r.takes.first().map_or(0, |t| t.start))?;
@@ -235,7 +237,7 @@ pub fn load_with(path: &Path, colors: bool) -> Result<Model> {
             .map(|c| p.world.transform_point3(c.pos.into())).map(|p| (p, p))
             .reduce(|| (Vec3::INFINITY, Vec3::NEG_INFINITY), |a, b| (a.0.min(b.0), a.1.max(b.1)));
     }
-    for p in m.lines.as_flattened() {
+    for p in m.lines.as_flattened().iter().chain(m.dots.all.iter().map(|d| &d.pos)) {
         let (p, at) = (Vec3::from(*p), &mut m.parts[0]);
         (at.min, at.max) = (at.min.min(p), at.max.max(p));
     }
@@ -244,7 +246,7 @@ pub fn load_with(path: &Path, colors: bool) -> Result<Model> {
     }
     let c = m.count(0);
     (m.min, m.max, m.vertices, m.triangles, m.uv_sets) = (c.min, c.max, c.vertices, c.triangles, c.uv_sets);
-    if !(m.min.is_finite() && m.max.is_finite()) || m.corners.par_iter().any(|c| c.pos.iter().any(|v| !v.is_finite())) || m.lines.as_flattened().as_flattened().iter().any(|v| !v.is_finite()) {
+    if !(m.min.is_finite() && m.max.is_finite()) || m.corners.par_iter().any(|c| c.pos.iter().any(|v| !v.is_finite())) || m.lines.as_flattened().as_flattened().iter().chain(m.dots.all.iter().flat_map(|d| &d.pos)).any(|v| !v.is_finite()) {
         bail!("座標に数でない値があります");
     }
     Ok(m)
@@ -320,7 +322,7 @@ fn shapes(scene: &ufbx::SceneRoot, colors: bool, tangents: bool) -> Result<(Mode
         local: mat(&n.node_to_parent),
     }).collect();
     let mut m = Model {
-        nodes, meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], lines: vec![], curves: 0, tangents: vec![], levels: vec![], uv_sets: 0, vertices: 0, triangles: 0, meters: true, min: Vec3::ZERO, max: Vec3::ZERO,
+        nodes, meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], lines: vec![], curves: 0, dots: Default::default(), tangents: vec![], levels: vec![], uv_sets: 0, vertices: 0, triangles: 0, meters: true, min: Vec3::ZERO, max: Vec3::ZERO,
         materials: vec![], textures: vec![], rig: None, deform: None,
     };
     let (mut ids, mut order) = (vec![], vec![]);
@@ -456,7 +458,7 @@ fn load_obj(path: &Path, colors: bool) -> Result<Model> {
     let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
     let (models, _) = tobj::load_obj_buf(&mut r, &opts, |_| Ok(Default::default()))?;
     let mut m = Model {
-        nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], lines: vec![], curves: 0, tangents: vec![], levels: vec![], uv_sets: models.iter().any(|m| !m.mesh.texcoord_indices.is_empty()) as u32,
+        nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], lines: vec![], curves: 0, dots: Default::default(), tangents: vec![], levels: vec![], uv_sets: models.iter().any(|m| !m.mesh.texcoord_indices.is_empty()) as u32,
         vertices: 0, triangles: 0, meters: false, min: Vec3::ZERO, max: Vec3::ZERO, materials: vec![], textures: vec![], rig: None, deform: None,
     };
     // First and last corner of each run of faces with one material, by the number of its first face.
@@ -528,7 +530,7 @@ pub(crate) fn geo_materials(g: &crate::geo::Geo) -> Vec<Material> {
 fn load_geo(path: &Path, colors: bool) -> Result<Model> {
     let mut g = crate::geo::load(path)?;
     let mut m = Model {
-        nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], lines: vec![], curves: 0, tangents: vec![], levels: vec![], uv_sets: !g.uvs.is_empty() as u32,
+        nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], lines: vec![], curves: 0, dots: Default::default(), tangents: vec![], levels: vec![], uv_sets: !g.uvs.is_empty() as u32,
         vertices: 0, triangles: 0, meters: true, min: Vec3::ZERO, max: Vec3::ZERO, materials: geo_materials(&g), textures: vec![], rig: None, deform: None,
     };
     m.corners.reserve(g.at.len() * 3 / 2);
@@ -542,7 +544,7 @@ fn load_geo(path: &Path, colors: bool) -> Result<Model> {
         }
     }
     limit(m.corners.len())?;
-    (m.lines, m.curves) = (std::mem::take(&mut g.lines), g.curves);
+    (m.lines, m.curves, m.dots) = (std::mem::take(&mut g.lines), g.curves, std::mem::take(&mut g.dots));
     let (name, count) = (path.file_name().unwrap_or_default().to_string_lossy().split('.').next().unwrap_or_default().to_string(), m.corners.len() as u32);
     let groups = if g.slots.is_empty() { vec![Group { slot: 0, first: 0, count }] } else { g.groups().into_iter().map(|(slot, r)| Group { slot, first: r.start, count: r.end - r.start }).collect() };
     m.nodes.push(Node { name: name.clone(), parent: None, local: Mat4::IDENTITY });

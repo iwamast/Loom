@@ -1,4 +1,4 @@
-struct Cam { mvp: mat4x4<f32>, eye: vec4<f32> };
+struct Cam { mvp: mat4x4<f32>, eye: vec4<f32>, dots: vec4<f32> };
 @group(0) @binding(0) var<uniform> cam: Cam;
 struct V { @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @location(1) p: vec3<f32> };
 @vertex fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>) -> V {
@@ -21,6 +21,13 @@ struct V { @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @locat
 @vertex fn curve_vs(@location(0) a: vec3<f32>, @location(1) b: vec3<f32>, @builtin(vertex_index) i: u32) -> S {
     let c = pow((CURVE + 0.055) / 1.055, vec3(2.4));
     var o = stick(cam.mvp * vec4(a, 1.0), cam.mvp * vec4(b, 1.0), vec2(cam.eye.w), cam.eye.w * 0.0045, vec4(c, 1.0), i);
+    o.clip.z = clamp(o.clip.z - ahead(o.half, cam.eye.w), 0.0, 1.0);
+    return o;
+}
+
+@vertex fn dot_vs(@location(0) a: vec3<f32>, @location(1) ink: vec4<f32>, @builtin(vertex_index) i: u32) -> S {
+    var o = speck(cam.mvp * vec4(a, 1.0), vec2(cam.eye.w), cam.dots, ink, distance(a, cam.eye.xyz), i);
+    o.ink = vec4(select(pow((o.ink.rgb + 0.055) / 1.055, vec3(2.4)), o.ink.rgb / 12.92, o.ink.rgb <= vec3(0.04045)), 1.0);
     o.clip.z = clamp(o.clip.z - ahead(o.half, cam.eye.w), 0.0, 1.0);
     return o;
 }

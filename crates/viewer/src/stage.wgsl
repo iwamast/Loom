@@ -11,6 +11,8 @@ struct Look {
     light: vec4<f32>,
     // Faces seen from behind stand out; channel of the vertex colours; the rest unused.
     more: vec4<f32>,
+    // For points: see `Dots::look`.
+    dots: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> look: Look;
 
@@ -166,6 +168,13 @@ struct T { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32>, @loca
 @vertex fn curve_vs(@location(0) a: vec3<f32>, @location(1) b: vec3<f32>, @builtin(vertex_index) i: u32) -> S {
     var o = stick(look.clip * vec4(a - look.origin.xyz, 1.0), look.clip * vec4(b - look.origin.xyz, 1.0), look.wire.yz, 0.9, vec4(CURVE, 1.0), i);
     o.clip.z = max(o.clip.z * (1.0 + ahead(o.half, look.wire.z)), 0.0);
+    return o;
+}
+
+@vertex fn dot_vs(@location(0) a: vec3<f32>, @location(1) ink: vec4<f32>, @builtin(vertex_index) i: u32) -> S {
+    let way = a - look.origin.xyz;
+    var o = speck(look.clip * vec4(way, 1.0), look.wire.yz, look.dots, ink, -dot(way, look.back.xyz), i);
+    o.clip.z = o.clip.z * (1.0 + ahead(o.half, look.wire.z));
     return o;
 }
 

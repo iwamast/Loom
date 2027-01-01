@@ -685,9 +685,9 @@ impl Main {
             v.push(("表示倍率", format!("{:.0}%", self.quick.zoom * 100.0)));
             parts.push(v);
         }
-        if e.kind == Kind::Mesh && (i.triangles > 0 || i.curves > 0) {
+        if e.kind == Kind::Mesh && (i.triangles > 0 || i.curves > 0 || i.points > 0) {
             parts.extend(i.size.map(|s| dimensions(s, i.meters)));
-            let counts = [("三角形", i.triangles), (words::CURVES, i.curves as u64), ("頂点", i.vertices)];
+            let counts = [("三角形", i.triangles), (words::CURVES, i.curves as u64), (words::POINTS, i.points), ("頂点", if i.points == i.vertices { 0 } else { i.vertices })];
             parts.push(counts.into_iter().filter(|c| c.1 > 0).map(|(w, n)| (w, listing::thousands(n))).collect());
             let known = i.materials != u32::MAX;
             parts.push(vec![

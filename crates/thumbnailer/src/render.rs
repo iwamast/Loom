@@ -1,5 +1,6 @@
 //! Offscreen mesh rendering for thumbnails.
 use crate::dress::{Picture, Worn};
+use loom_media::geo::Dot;
 use loom_media::mesh::{MeshData, Vertex};
 use anyhow::{Result, anyhow};
 use glam::{Mat4, Vec3};
@@ -20,6 +21,7 @@ pub struct Gpu {
     /// With materials: another group of bindings, and UVs.
     worn: wgpu::RenderPipeline,
     curve: wgpu::RenderPipeline,
+    dot: wgpu::RenderPipeline,
     smooth: wgpu::Sampler,
     white: wgpu::TextureView,
 }
@@ -55,7 +57,8 @@ fn upload(device: &wgpu::Device, queue: &wgpu::Queue, levels: &[image::RgbaImage
 
 fn camera(m: &MeshData) -> (Mat4, Vec3) {
     let center = (m.min + m.max) * 0.5;
-    let radius = ((m.max - m.min).length() * 0.5).max(1e-6);
+    // A single point far from the origin needs room as well.
+    let radius = ((m.max - m.min).length() * 0.5).max(center.length() * 1e-5).max(1e-6);
     let (yaw, pitch, fov) = (0.7f32, 0.4f32, 35f32.to_radians());
     let dir = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
     let dist = radius / (fov * 0.5).sin();
@@ -80,8 +83,8 @@ impl Gpu {
             label: None,
             source: wgpu::ShaderSource::Wgsl(concat!(include_str!("../../media/src/lines.wgsl"), include_str!("shader.wgsl")).into()),
         });
-        // `over`: lines on what is there already.
-        let pipeline = |vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], over: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // `over`: lines on what is there already, and whether they hide each other.
+        let pipeline = |vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], over: Option<bool>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: None,
             vertex: wgpu::VertexState {
@@ -93,7 +96,7 @@ impl Gpu {
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
-                depth_write_enabled: Some(!over),
+                depth_write_enabled: Some(over != Some(false)),
                 depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -103,7 +106,7 @@ impl Gpu {
                 module: &shader,
                 entry_point: Some(fs),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: COLOR, blend: over.then_some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format: COLOR, blend: over.map(|_| wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
@@ -115,7 +118,8 @@ impl Gpu {
         });
         let uv = Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![2 => Float32x2] });
         let ends = Some(wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3] });
-        let (plain, worn, curve) = (pipeline("vs", "fs", &[corner.clone()], false), pipeline("worn_vs", "worn_fs", &[corner, uv], false), pipeline("curve_vs", "stick_fs", &[ends], true));
+        let dot = Some(wgpu::VertexBufferLayout { array_stride: size_of::<Dot>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4] });
+        let (plain, worn, curve, dot) = (pipeline("vs", "fs", &[corner.clone()], None), pipeline("worn_vs", "worn_fs", &[corner, uv], None), pipeline("curve_vs", "stick_fs", &[ends], Some(false)), pipeline("dot_vs", "stick_fs", &[dot], Some(true)));
         let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -126,7 +130,7 @@ impl Gpu {
             ..Default::default()
         });
         let white = upload(&device, &queue, &[image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))]);
-        Ok(Self { device, queue, pipeline: plain, worn, curve, smooth, white })
+        Ok(Self { device, queue, pipeline: plain, worn, curve, dot, smooth, white })
     }
 
     fn coat(&self, w: &Worn, seen: &mut Vec<(*const Picture, wgpu::TextureView)>) -> wgpu::BindGroup {
@@ -172,10 +176,12 @@ impl Gpu {
         // So many corners are on the GPU at a time.
         let step = ((self.device.limits().max_buffer_size.min(at_once) as usize / size_of::<Vertex>()) / 3 * 3).max(3);
         let (mvp, eye) = camera(m);
-        let mut u = [0f32; 20];
+        let mut u = [0f32; 24];
         u[..16].copy_from_slice(&mvp.to_cols_array());
         u[16..19].copy_from_slice(&eye.to_array());
         u[19] = size as f32;
+        let [half, fade] = m.dots.look();
+        u[20..].copy_from_slice(&[half * size as f32 / 256.0, fade, eye.distance((m.min + m.max) * 0.5), ((m.max - m.min).length() * 0.5).max(1e-6)]);
         let ubuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(&u),
@@ -224,6 +230,8 @@ impl Gpu {
             let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(verts), usage });
             let lines: Vec<_> = m.lines.chunks((step * size_of::<Vertex>() / 24).max(1)).filter(|_| n == last)
                 .map(|l| (self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(l), usage }), l.len() as u32)).collect();
+            let dots: Vec<_> = m.dots.all.chunks((step * size_of::<Vertex>() / size_of::<Dot>()).max(1)).filter(|_| n == last)
+                .map(|l| (self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(l), usage }), l.len() as u32)).collect();
             let uvs = coats.as_ref().map(|c| self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&c.0[from..to]), usage }));
             let store = if n == last { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -266,10 +274,10 @@ impl Gpu {
                     }
                 }
             }
-            if !lines.is_empty() {
-                pass.set_pipeline(&self.curve);
-                pass.set_bind_group(0, &bind(&self.curve), &[]);
-                for (b, n) in &lines {
+            for (pipe, all) in [(&self.dot, &dots), (&self.curve, &lines)].into_iter().filter(|p| !p.1.is_empty()) {
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(0, &bind(pipe), &[]);
+                for (b, n) in all {
                     pass.set_vertex_buffer(0, b.slice(..));
                     pass.draw(0..6, 0..*n);
                 }
@@ -376,5 +384,28 @@ mod tests {
         let wall = r#"[["type","Poly"],["vertex",[2,3,4,5],"closed",true]]"#;
         let (alone, before, on, behind) = (shot("", 0.0), shot(wall, 0.5), shot(wall, 0.0), shot(wall, -0.5));
         assert!(alone > 30 && before > 30 && on * 10 > alone * 8 && behind < before / 2, "{alone} {before} {on} {behind}");
+    }
+
+    /// One far from the origin, and two in a row from the eye of which only the nearer one is seen.
+    #[test]
+    fn points_are_dots() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.geo");
+        let g = Gpu::new().unwrap();
+        let shot = |n: usize, at: &str, more: &str| {
+            std::fs::write(&p, format!(r#"["pointcount",{n},"vertexcount",0,"primitivecount",0,"topology",["pointref",["indices",[]]],"attributes",["pointattributes",[[["name","P"],["size",3,"values",["size",3,"tuples",[{at}]]]]{more}]],"primitives",[]]"#)).unwrap();
+            g.render(&loom_media::mesh::dressed(&p).unwrap(), &[], 256).unwrap()
+        };
+        let count = |s: &[u8], f: &dyn Fn(&[u8]) -> bool| s.chunks(3).filter(|p| f(p)).count();
+        let one = shot(1, "[100,7,-3000]", "");
+        assert!((10..60).contains(&count(&one, &|p| p[2] > 120)), "{}", count(&one, &|p| p[2] > 120));
+        // Along the way in which the camera looks: red behind, green in front, the same the other way round.
+        let dir = Vec3::new(0.7f32.sin() * 0.4f32.cos(), 0.4f32.sin(), 0.7f32.cos() * 0.4f32.cos());
+        let (a, b) = (format!("[{},{},{}]", dir.x, dir.y, dir.z), format!("[{},{},{}]", -dir.x, -dir.y, -dir.z));
+        for (at, ink) in [(format!("{a},{b}"), "[0,1,0],[1,0,0]"), (format!("{b},{a}"), "[1,0,0],[0,1,0]")] {
+            let s = shot(2, &at, &format!(r#",[["name","Cd"],["size",3,"values",["size",3,"tuples",[{ink}]]]]"#));
+            let (green, red) = (count(&s, &|p| p[1] > 200 && p[0] < 60), count(&s, &|p| p[0] > 200 && p[1] < 60));
+            assert!(green > 8 && red == 0, "{green} {red}");
+        }
     }
 }

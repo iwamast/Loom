@@ -665,7 +665,7 @@ impl ModelWindow {
         looks.push((uv.hint(keyed(words::UV, "3"), cx).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.look = Look::Uv, cx))), on));
         let over = row().gap(s(4.0)).when(!solid, |d| d.opacity(0.4))
             .child(check("wire", words::WIRE, st.wire).debug_selector(|| "wire".into()).hint(keyed(words::WIRE, "2"), cx).on_click(cx.listener(|m, _, _, cx| m.change(|s| s.wire = !s.wire, cx))))
-            .child(match info.map(|i| (i.bones, i.triangles + i.curves as u64)) {
+            .child(match info.map(|i| (i.bones, i.triangles + i.curves as u64 + i.points)) {
                 // Without a mesh there is nothing else to see.
                 Some((1.., 0)) => check("bones", words::BONES, true).opacity(0.4).hint(words::ONLY_BONES, cx),
                 Some((1.., _)) => check("bones", words::BONES, st.bones).on_click(cx.listener(|m, _, _, cx| m.keep(|s| s.bones = !s.bones, cx))),
