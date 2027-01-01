@@ -54,6 +54,7 @@ impl Main {
         let Some(o) = &mut self.open else { return Ok(()) };
         o.project.shared = clio_catalog::save_shared(&o.project.root, name.as_deref(), variable.as_deref())?;
         o.project.name = name.unwrap_or_else(|| o.project.root.file_name().map_or_else(|| o.project.root.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned()));
+        self.name_icon();
         self.fill_setup(cx);
         cx.notify();
         Ok(())

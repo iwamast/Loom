@@ -413,6 +413,7 @@ impl Main {
             Some(p) => m.open_project(p, window, cx),
             None => m.look_for_projects(cx),
         }
+        m.show_icon(window, cx);
         m
     }
 
@@ -512,6 +513,7 @@ impl Main {
             }
         });
         self.open = Some(Open { project, engine, _events: events });
+        self.name_icon();
         self.take_ends();
         // The settings are of this project from now on, never what was typed for another one.
         self.fill_setup(cx);

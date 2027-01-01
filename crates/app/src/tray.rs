@@ -1,29 +1,33 @@
-//! The icon beside the clock while Loom waits without a window, and how another start of Loom finds the one that waits.
+//! The icon beside the clock, and how another start of Loom finds the one that waits without a window.
 use crate::log;
 use futures::channel::mpsc::UnboundedSender;
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_SETVERSION, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW};
+use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
-/// What the user wants of the one that waits.
+/// What the user wants of it.
 #[derive(Debug, PartialEq)]
 pub enum Wish {
     /// The window, and the project in this folder.
     Show(Option<PathBuf>),
     Quit,
+    /// No wish: the icon is gone for good.
+    Lost,
 }
 
 const CLASS: PCWSTR = w!("LoomWaits");
 const ICON: u32 = WM_APP + 1;
+const NAME: u32 = WM_APP + 2;
 const ID: u32 = 1;
 /// Goes with each path that is handed over.
 const PATH: usize = 0x4c6f6f6d;
@@ -42,11 +46,12 @@ thread_local! {
 /// Exists as long as the icon does.
 pub struct Tray {
     hwnd: isize,
+    tip: Arc<Mutex<String>>,
 }
 
 struct State {
     wishes: UnboundedSender<Wish>,
-    tip: String,
+    tip: Arc<Mutex<String>>,
     icon: HICON,
     /// Sent by a new taskbar, which knows nothing of the old icons.
     fresh: u32,
@@ -66,16 +71,42 @@ pub fn mark() -> String {
 
 impl Tray {
     /// Nothing if there is no icon: without one, a window that is hidden would be lost.
-    pub fn new(mark: &str, tip: &str, wishes: UnboundedSender<Wish>) -> Option<Self> {
+    pub fn new(tip: &str, wishes: UnboundedSender<Wish>) -> Option<Self> {
+        let tip = Arc::new(Mutex::new(tip.to_string()));
         #[cfg(test)]
-        if let Some(r) = TESTED.take() {
+        {
+            let r = TESTED.take()?;
             TESTED.set(Some(Some(wishes)));
-            return r.is_none().then_some(Self { hwnd: 0 });
+            r.is_none().then_some(Self { hwnd: 0, tip })
         }
+        #[cfg(not(test))]
+        Self::start(tip, wishes)
+    }
+
+    #[cfg_attr(test, allow(dead_code))]
+    fn start(tip: Arc<Mutex<String>>, wishes: UnboundedSender<Wish>) -> Option<Self> {
         let (tx, rx) = channel();
-        let (mark, tip) = (mark.to_string(), tip.to_string());
-        std::thread::Builder::new().name("tray".into()).spawn(move || run(&mark, tip, wishes, tx)).ok()?;
-        rx.recv_timeout(Duration::from_secs(5)).ok().flatten().map(|hwnd| Self { hwnd })
+        let its = tip.clone();
+        std::thread::Builder::new().name("tray".into()).spawn(move || run(its, wishes, tx)).ok()?;
+        rx.recv_timeout(Duration::from_secs(5)).ok().flatten().map(|hwnd| Self { hwnd, tip })
+    }
+
+    /// Shown under the mouse.
+    pub fn name(&self, tip: &str) {
+        if std::mem::replace(&mut *self.tip.lock().unwrap(), tip.to_string()) != tip {
+            let _ = unsafe { PostMessageW(Some(HWND(self.hwnd as *mut _)), NAME, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    #[cfg(test)]
+    pub fn named(&self) -> String {
+        self.tip.lock().unwrap().clone()
+    }
+
+    /// With its mark it can be found by another start of Loom; without, that one opens a window of its own.
+    pub fn answer_to(&self, mark: Option<&str>) {
+        let title = wide(mark.unwrap_or_default());
+        unsafe { SendMessageTimeoutW(HWND(self.hwnd as *mut _), WM_SETTEXT, WPARAM(0), LPARAM(title.as_ptr() as isize), SMTO_ABORTIFHUNG, 1000, None) };
     }
 }
 
@@ -86,16 +117,15 @@ impl Drop for Tray {
     }
 }
 
-fn run(mark: &str, tip: String, wishes: UnboundedSender<Wish>, made: Sender<Option<isize>>) {
+fn run(tip: Arc<Mutex<String>>, wishes: UnboundedSender<Wish>, made: Sender<Option<isize>>) {
     unsafe {
         let module = GetModuleHandleW(None).unwrap_or_default();
         let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() };
         RegisterClassW(&class); // fails from the second time on
-        let title = wide(mark);
         let icon = draw(GetSystemMetrics(SM_CXSMICON).clamp(16, 64));
         let state = Box::into_raw(Box::new(State { wishes, tip, icon, fresh: RegisterWindowMessageW(w!("TaskbarCreated")), tries: 0 }));
         // No message-only window: those are not told about a new taskbar.
-        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, PCWSTR(title.as_ptr()), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None);
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None);
         if let Ok(hwnd) = hwnd {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state as isize);
             let ok = add(hwnd, &*state);
@@ -121,11 +151,16 @@ fn data(hwnd: HWND) -> NOTIFYICONDATAW {
     NOTIFYICONDATAW { cbSize: size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: ID, ..Default::default() }
 }
 
-fn add(hwnd: HWND, s: &State) -> bool {
+fn full(hwnd: HWND, s: &State) -> NOTIFYICONDATAW {
     let mut d = data(hwnd);
     (d.uFlags, d.uCallbackMessage, d.hIcon) = (NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP, ICON, s.icon);
-    let tip: Vec<u16> = s.tip.encode_utf16().take(d.szTip.len() - 1).collect();
+    let tip: Vec<u16> = s.tip.lock().unwrap().encode_utf16().take(d.szTip.len() - 1).collect();
     d.szTip[..tip.len()].copy_from_slice(&tip);
+    d
+}
+
+fn add(hwnd: HWND, s: &State) -> bool {
+    let mut d = full(hwnd, s);
     unsafe {
         let ok = Shell_NotifyIconW(NIM_ADD, &d).as_bool();
         d.Anonymous.uVersion = NOTIFYICON_VERSION_4;
@@ -189,10 +224,11 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
                         SetTimer(Some(hwnd), AGAIN, 500, None);
                     } else {
                         log(|| "no icon any more".into());
-                        wish(Wish::Show(None));
+                        wish(Wish::Lost);
                     }
                 }
             }
+            NAME => drop(Shell_NotifyIconW(NIM_MODIFY, &full(hwnd, &*p))),
             WM_CLOSE => drop(DestroyWindow(hwnd)),
             WM_DESTROY => {
                 let _ = Shell_NotifyIconW(NIM_DELETE, &data(hwnd));

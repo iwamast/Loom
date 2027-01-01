@@ -162,6 +162,7 @@ impl Main {
         self.fill_ends(cx);
         self.relist();
         window.set_window_title("Loom");
+        self.name_icon();
     }
 
     /// Name and place, and whether the folder is there. `narrow`: that takes room from the place, not from the name.

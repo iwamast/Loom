@@ -20,8 +20,12 @@ const CALM: Duration = Duration::from_secs(3);
 #[derive(Default)]
 pub(super) struct Waiting {
     tray: Option<Tray>,
+    /// There is no window to see.
+    on: bool,
     /// The icon is being made.
     coming: bool,
+    /// To wait as soon as it is there.
+    wanted: bool,
     /// What sleeps meanwhile.
     asleep: Vec<oneshot::Sender<()>>,
     _wishes: Option<Task<()>>,
@@ -29,7 +33,7 @@ pub(super) struct Waiting {
 
 impl Main {
     pub(super) fn is_waiting(&self) -> bool {
-        self.waiting.tray.is_some()
+        self.waiting.on
     }
 
     /// Something to wait for, for what need not go on without a window.
@@ -107,27 +111,60 @@ impl Main {
     }
 
     pub(super) fn wait(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_waiting() || std::mem::replace(&mut self.waiting.coming, true) {
+        if self.is_waiting() {
             return;
         }
         self.save_prefs();
         self.keep_opened();
-        let name = self.open.as_ref().map(|o| format!("{} - Loom", o.project.name)).unwrap_or("Loom".into());
+        if self.waiting.tray.is_some() {
+            self.vanish(window, cx);
+        } else {
+            self.waiting.wanted = true;
+            self.show_icon(window, cx);
+        }
+    }
+
+    fn icon_name(&self) -> String {
+        self.open.as_ref().map_or("Loom".into(), |o| format!("{} - Loom", o.project.name))
+    }
+
+    pub(super) fn name_icon(&self) {
+        if let Some(t) = &self.waiting.tray {
+            t.name(&self.icon_name());
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn icon_says(&self) -> Option<String> {
+        self.waiting.tray.as_ref().map(|t| t.named())
+    }
+
+    /// Loom goes on without it, but then it does not wait.
+    pub(super) fn show_icon(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.waiting.tray.is_some() || std::mem::replace(&mut self.waiting.coming, true) {
+            return;
+        }
+        let name = self.icon_name();
         let (tx, mut rx) = unbounded();
         // The taskbar may take its time to answer.
-        let job = cx.background_executor().spawn(async move { Tray::new(&mark(), &name, tx) });
+        let job = cx.background_executor().spawn(async move { Tray::new(&name, tx) });
         self.waiting._wishes = Some(cx.spawn_in(window, async move |this, cx| {
             let tray = job.await;
             let r = this.update_in(cx, |m, window, cx| {
                 m.waiting.coming = false;
-                let Some(tray) = tray else {
-                    m.note = Some(words::WAIT_NO_ICON.into());
-                    cx.notify();
-                    return false;
-                };
-                m.waiting.tray = Some(tray);
-                m.vanish(window, cx);
-                true
+                let wanted = std::mem::take(&mut m.waiting.wanted);
+                m.waiting.tray = tray;
+                // Another project may have come meanwhile.
+                m.name_icon();
+                if m.waiting.tray.is_none() {
+                    if wanted {
+                        m.note = Some(words::WAIT_NO_ICON.into());
+                        cx.notify();
+                    }
+                } else if wanted {
+                    m.vanish(window, cx);
+                }
+                m.waiting.tray.is_some()
             });
             if !r.unwrap_or(false) {
                 return;
@@ -147,6 +184,10 @@ impl Main {
                             m.come_back(true, cx);
                         }
                     }
+                    Wish::Lost => {
+                        m.come_back(false, cx);
+                        m.waiting.tray = None;
+                    }
                 });
                 if r.is_err() {
                     break;
@@ -161,6 +202,10 @@ impl Main {
     }
 
     fn vanish(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.waiting.on = true;
+        if let Some(t) = &self.waiting.tray {
+            t.answer_to(Some(&mark()));
+        }
         self.close_models(cx);
         self.close_quick(cx);
         self.quick.stop();
@@ -187,9 +232,19 @@ impl Main {
 
     /// `front`: the user has asked for it. Or else there is a question, which waits without taking the keyboard.
     pub(super) fn come_back(&mut self, front: bool, cx: &mut Context<Self>) {
-        let Some(tray) = self.waiting.tray.take() else { return };
+        let waited = std::mem::take(&mut self.waiting.on);
+        if !waited && !front {
+            return;
+        }
+        if let Some(t) = &self.waiting.tray {
+            t.answer_to(None);
+        }
         self.waiting.asleep.clear(); // wakes them
-        let (all, home) = (self.windows(cx), self.home);
+        let (mut all, home) = (self.windows(cx), self.home);
+        if !waited {
+            // The others are where the user has left them.
+            all.truncate(1);
+        }
         cx.spawn(async move |_, cx| {
             for h in &all {
                 let h = HWND(*h as *mut _);
@@ -203,8 +258,6 @@ impl Main {
                 let _ = unsafe { FlashWindow(HWND(*h as *mut _), true) };
             }
             log(|| "back".into());
-            // The icon goes last: there is always one way to get to the window.
-            drop(tray);
         })
         .detach();
         cx.notify();
