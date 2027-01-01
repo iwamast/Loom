@@ -218,13 +218,17 @@ pub(crate) mod tests {
     }
 
     pub fn corners(g: &Gpu, m: &GpuModel) -> Vec<Corner> {
-        let to = g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: m.corners.size(), usage: U::COPY_DST | U::MAP_READ, mapped_at_creation: false });
+        bytemuck::cast_slice(&bytes(g, &m.corners)).to_vec()
+    }
+
+    fn bytes(g: &Gpu, b: &wgpu::Buffer) -> Vec<u8> {
+        let to = g.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: b.size(), usage: U::COPY_DST | U::MAP_READ, mapped_at_creation: false });
         let mut enc = g.device.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(&m.corners, 0, &to, 0, to.size());
+        enc.copy_buffer_to_buffer(b, 0, &to, 0, to.size());
         g.queue.submit([enc.finish()]);
         to.map_async(wgpu::MapMode::Read, .., |_| {});
         g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        bytemuck::cast_slice(&to.get_mapped_range(..).unwrap()).to_vec()
+        to.get_mapped_range(..).unwrap().to_vec()
     }
 
     fn unpack(v: u32) -> Vec3 {
@@ -298,6 +302,35 @@ pub(crate) mod tests {
         g.bend();
         for n in ["many.fbx", "shapes.fbx"] {
             check(&g, &file(n), 6);
+        }
+    }
+
+    /// What is to the right goes along: with one edge of each triangle in its place, it is along that edge afterwards, too.
+    #[test]
+    fn pictures_are_bent_along() {
+        let g = Gpu::new().unwrap();
+        let mut m = load(&file("many.fbx")).unwrap();
+        let rig = m.rig.take();
+        let on = stage::upload(&g, &m, rig).unwrap();
+        let mut reel = Reel::default();
+        let edges = |c: &[Corner]| c.chunks_exact(3).flat_map(|t| [(Vec3::from(t[1].pos) - Vec3::from(t[0].pos)).normalize_or_zero(); 3]).collect::<Vec<_>>();
+        let same = |on: &GpuModel| {
+            let now: Vec<u32> = bytemuck::cast_slice(&bytes(&g, &on.rights.get().unwrap().now)).to_vec();
+            let (now_edges, rest) = (edges(&corners(&g, on)), edges(&m.corners));
+            let off = |e: &[Vec3]| e.iter().zip(&now).filter(|(e, r)| e.dot(unpack(**r)) < 0.9).count();
+            let (far, bent, all) = (off(&now_edges), off(&rest), now_edges);
+            assert!(now.iter().all(|r| r >> 28 == 2));
+            (far, bent, all.len())
+        };
+        // They come while something moves already, and go on with it.
+        for n in [9.0, 20.0] {
+            reel.turn(1, &on.motion.as_ref().unwrap().rig, 0, n).unwrap();
+            on.put(&g, &reel.pose);
+            if on.rights.get().is_none() {
+                on.lean(&g, &edges(&m.corners).iter().map(|e| clio_media::model::pack(*e, 2)).collect::<Vec<_>>());
+            }
+            let (far, bent, all) = same(&on);
+            assert!(far * 5 < all && bent * 2 > all, "{far} {bent} {all}");
         }
     }
 

@@ -886,6 +886,75 @@ mod tests {
         assert!(c[0] == c[3] && c[0][0] > 100);
     }
 
+    /// A round bump on four squares: as it is, with its picture mirrored both ways, and turned. Light from above makes it
+    /// brighter above, and light from the right on the right, whichever way green points in the picture.
+    #[test]
+    fn bumps_are_lit_from_the_right_side() {
+        let g = Gpu::new().unwrap();
+        let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("m.obj");
+        let uvs = [[1, 2, 3, 4], [2, 1, 4, 3], [4, 3, 2, 1], [2, 3, 4, 1]];
+        let mut s = "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nvn 0 0 1\n".to_string();
+        for (i, u) in uvs.iter().enumerate() {
+            let x = i as f32;
+            s += &format!("v {x} 0 0\nv {} 0 0\nv {} 1 0\nv {x} 1 0\nf {}/{}/1 {}/{}/1 {}/{}/1 {}/{}/1\n", x + 1.0, x + 1.0, i * 4 + 1, u[0], i * 4 + 2, u[1], i * 4 + 3, u[2], i * 4 + 4, u[3]);
+        }
+        std::fs::write(&p, s).unwrap();
+        let picture = |name: &str, gl: bool| {
+            let img = image::RgbImage::from_fn(128, 128, |x, y| {
+                let (r, up) = ((x as f32 - 63.5) / 50.0, (63.5 - y as f32) / 50.0);
+                let n = if r * r + up * up < 0.9 { Vec3::new(r, up, (1.0 - r * r - up * up).sqrt()) } else { Vec3::Z };
+                image::Rgb([n.x, if gl { n.y } else { -n.y }, n.z].map(|v| ((v * 0.5 + 0.5) * 255.0).round() as u8))
+            });
+            let mut f = std::io::BufWriter::new(std::fs::File::create(d.path().join(name)).unwrap());
+            image::ImageEncoder::write_image(image::codecs::png::PngEncoder::new(&mut f), &img, 128, 128, image::ExtendedColorType::Rgb8).unwrap();
+        };
+        picture("dx.png", false);
+        picture("gl.png", true);
+        let want = crate::skin::Want { normal: true, ..Default::default() };
+        let skins: Vec<_> = ["dx.png", "gl.png"].iter().map(|n| Some(std::sync::Arc::new(crate::skin::load(&g, &d.path().join(n), want).unwrap()))).collect();
+        let m = upload(&g, &clio_media::model::load(&p).unwrap(), None).unwrap();
+        m.lean(&g, &clio_media::tangent::read(&p).unwrap());
+        let f = d.path().join("s.hdr");
+        spot(&f, 0.75, 0.5, [60.0, 60.0, 60.0]);
+        let sky = crate::skin::panorama(&g, &f).unwrap().0;
+        // How much brighter each bump is above than below, and right than left.
+        let shot = |file: usize, gl: bool, sky: Option<&crate::skin::Panorama>| {
+            let stage = Stage { grid: false, person: false, paint: Paint::Materials, view: View::Front, light: clio_viewer::Light { image: sky.map(|_| f.clone()), ..Default::default() }, ..Default::default() };
+            let mut cam = Orbit { view: View::Front, ..Default::default() };
+            cam.frame(m.center(), m.radius(), SIZE);
+            let fabric = clio_viewer::Fabric { normal: Some((file, gl)), ..Default::default() };
+            let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &skins, &[], &[fabric], true, Paint::Materials);
+            assert!(dress.is_full());
+            let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky, pose: None });
+            let p = read(&g, &t);
+            if let Ok(to) = std::env::var("CLIO_BUMPS") {
+                save(&g, &t, format!("{to}/bump-{file}-{gl}-{}.bmp", sky.is_some()));
+            }
+            // One metre is so many pixels wide.
+            let one = (0..640).filter(|x| p[200 * 640 + x][0] != p[0][0]).count() as f32 / 4.0;
+            let at = |i: usize, x: f32, y: f32| p[(200.0 - y * one) as usize * 640 + (320.0 + (i as f32 - 1.5 + x) * one) as usize][0] as i32;
+            [0, 1, 2, 3].map(|i| (at(i, 0.0, 0.25) - at(i, 0.0, -0.25), at(i, 0.25, 0.0) - at(i, -0.25, 0.0)))
+        };
+        for sky in [None, Some(&sky)] {
+            let (right, wrong) = ([shot(0, false, sky), shot(1, true, sky)], [shot(0, true, sky), shot(1, false, sky)]);
+            println!("{right:?} {wrong:?}");
+            if sky.is_none() {
+                assert!(right.iter().flatten().all(|v| v.0 > 25), "{right:?}");
+                // Turned by a quarter, up is where right is.
+                assert!(wrong.iter().all(|w| w[..3].iter().all(|v| v.0 < -25)), "{wrong:?}");
+            } else {
+                assert!(right.iter().flatten().all(|v| v.1 > 25), "{right:?}");
+                assert!(wrong.iter().all(|w| w[3].1 < -25), "{wrong:?}");
+            }
+            for (a, b) in right[0].iter().zip(right[1]) {
+                assert!(a.0.abs_diff(b.0) < 6 && a.1.abs_diff(b.1) < 6);
+            }
+        }
+    }
+
     fn moving(g: &Gpu, p: &std::path::Path) -> (Model, GpuModel) {
         let mut m = clio_media::model::load(p).unwrap();
         let rig = m.rig.take();
