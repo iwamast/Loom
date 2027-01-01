@@ -375,6 +375,6 @@ mod tests {
         };
         let wall = r#"[["type","Poly"],["vertex",[2,3,4,5],"closed",true]]"#;
         let (alone, before, on, behind) = (shot("", 0.0), shot(wall, 0.5), shot(wall, 0.0), shot(wall, -0.5));
-        assert!(alone > 30 && before > 30 && on > 30 && behind < before / 2, "{alone} {before} {on} {behind}");
+        assert!(alone > 30 && before > 30 && on * 10 > alone * 8 && behind < before / 2, "{alone} {before} {on} {behind}");
     }
 }

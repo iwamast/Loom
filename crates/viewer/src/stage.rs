@@ -706,7 +706,7 @@ impl Pipes {
 mod tests {
     use super::*;
     use loom_viewer::Cover;
-    use crate::gpu::tests::{CURVE, read};
+    use crate::gpu::tests::{curve, read};
 
     const SIZE: (u32, u32) = (640, 400);
     const COLOR: crate::skin::Want = crate::skin::Want { color: true, normal: false, planes: [false; 4] };
@@ -760,21 +760,29 @@ mod tests {
 
     /// From every side, with the grid and everything else that can be switched on.
     #[test]
-    fn curves_alone() {
+    fn curves() {
         let g = Gpu::new().unwrap();
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("a.geo");
-        std::fs::write(&p, CURVE).unwrap();
-        let m = upload(&g, &loom_media::model::load(&p).unwrap(), None).unwrap();
+        let of = |z, wall| {
+            std::fs::write(&p, curve(z, wall)).unwrap();
+            upload(&g, &loom_media::model::load(&p).unwrap(), None).unwrap()
+        };
+        // The wall is there with each of them, but the first.
+        let all = [of(0.0, false), of(0.0, true), of(-0.5, true)];
         let bare = Stage { grid: false, person: false, ..Default::default() };
         for (view, stage) in [(View::Persp, bare.clone()), (View::Front, bare.clone()), (View::Top, bare), (View::Persp, Stage { wire: true, normals: true, solids: true, pivots: true, backs: true, ..Default::default() })] {
-            let mut cam = Orbit { view, ..Default::default() };
-            cam.frame(m.center(), m.radius(), SIZE);
-            let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
-            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None, pose: None });
-            let n = read(&g, &t).iter().filter(|p| p[2] > 200 && (90..130).contains(&p[0])).count();
-            assert!(n > 100, "{view:?} {n}");
+            let blue = all.each_ref().map(|m| {
+                let mut cam = Orbit { view, ..Default::default() };
+                cam.frame(all[1].center(), all[1].radius(), SIZE);
+                let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+                pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None, pose: None });
+                read(&g, &t).iter().filter(|p| p[2] > 200 && (90..130).contains(&p[0])).count()
+            });
+            // From above nothing hides it, and with everything on there are other lines too.
+            let [alone, on, behind] = blue;
+            assert!(alone > 100 && (view == View::Top || stage.grid || on * 10 > alone * 8 && behind * 2 < alone), "{view:?} {blue:?}");
         }
     }
 

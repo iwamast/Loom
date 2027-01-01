@@ -15,12 +15,17 @@ fn stick(a: vec4<f32>, b: vec4<f32>, size: vec2<f32>, half: f32, ink: vec4<f32>,
     let along = select(vec2(1.0, 0.0), (e - s) / max(l, 1e-6), l > 1e-3);
     let c = array(vec2(-1., -1.), vec2(1., -1.), vec2(1., 1.), vec2(-1., -1.), vec2(1., 1.), vec2(-1., 1.))[i];
     o.at = select(s, e, c.x > 0.0) + (along * c.x + vec2(-along.y, along.x) * c.y) * (half + 1.0);
-    o.clip = vec4(o.at * vec2(2.0, -2.0) / size, select(p.z / p.w, q.z / q.w, c.x > 0.0), 1.0);
+    // The depth goes on past the ends as it does between them.
+    let more = (half + 1.0) / max(l, half + 1.0);
+    let z = vec2(p.z / p.w, q.z / q.w);
+    o.clip = vec4(o.at * vec2(2.0, -2.0) / size, mix(z.x, z.y, select(-more, 1.0 + more, c.x > 0.0)), 1.0);
     o.ends = vec4(s, e);
     o.half = half;
     o.ink = ink;
     return o;
 }
+// A line that lies on a slope is not hidden by it, as wide as it is. In shares of a picture of that height.
+fn ahead(half: f32, height: f32) -> f32 { return 1.5 * (half + 1.0) / height; }
 @fragment fn stick_fs(i: S) -> @location(0) vec4<f32> {
     let l = i.ends.zw - i.ends.xy;
     let d = i.at - i.ends.xy;

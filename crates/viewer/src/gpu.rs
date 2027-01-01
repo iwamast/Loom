@@ -581,8 +581,11 @@ pub mod tests {
         d.chunks_exact(4).map(|p| [p[2], p[1], p[0], p[3]]).collect()
     }
 
-    /// A line from corner to corner.
-    pub const CURVE: &str = r#"["pointcount",2,"vertexcount",2,"primitivecount",1,"topology",["pointref",["indices",[0,1]]],"attributes",["pointattributes",[[["name","P"],["size",3,"values",["size",3,"tuples",[[-1,-1,0],[1,1,0]]]]]]],"primitives",[[["type","PolygonCurve_run"],["startvertex",0,"nprimitives",1,"nvertices",[2]]]]]"#;
+    /// A line from corner to corner, at that place, and a wall if there should be one.
+    pub fn curve(z: f32, wall: bool) -> String {
+        let (n, wall) = if wall { (2, r#",[["type","Poly"],["vertex",[2,3,4,5],"closed",true]]"#) } else { (1, "") };
+        format!(r#"["pointcount",6,"vertexcount",6,"primitivecount",{n},"topology",["pointref",["indices",[0,1,2,3,4,5]]],"attributes",["pointattributes",[[["name","P"],["size",3,"values",["size",3,"tuples",[[-1,-1,{z}],[1,1,{z}],[-1,-1,0],[1,-1,0],[1,1,0],[-1,1,0]]]]]]],"primitives",[[["type","PolygonCurve_run"],["startvertex",0,"nprimitives",1,"nvertices",[2]]]{wall}]]"#)
+    }
 
     fn near(a: [u8; 4], b: [u8; 3]) {
         assert!((0..3).all(|i| a[i].abs_diff(b[i]) <= 1), "{a:?} {b:?}");
@@ -640,16 +643,20 @@ pub mod tests {
     }
 
     #[test]
-    fn curves_alone() {
+    fn curves() {
         let g = Gpu::new().unwrap();
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("a.geo");
-        std::fs::write(&p, CURVE).unwrap();
-        let c = Content::Mesh(g.upload_mesh(&loom_media::mesh::load(&p, true).unwrap()).unwrap());
-        for look in [Look::Lit, Look::Wire, Look::Uv] {
-            let n = shot(&g, &c, Flat::default(), Opts { look, ..Default::default() }).iter().filter(|p| p[2] > 120 && p[2] as i32 > p[0] as i32 + 40).count();
-            assert_eq!(n > 20, look != Look::Uv, "{n}");
+        let blue = |z, wall, look| {
+            std::fs::write(&p, curve(z, wall)).unwrap();
+            let c = Content::Mesh(g.upload_mesh(&loom_media::mesh::load(&p, true).unwrap()).unwrap());
+            shot(&g, &c, Flat::default(), Opts { look, ..Default::default() }).iter().filter(|p| p[2] > 120 && p[2] as i32 > p[0] as i32 + 40).count()
+        };
+        for look in [Look::Lit, Look::Wire] {
+            let (alone, on, behind) = (blue(0.0, false, look), blue(0.0, true, look), blue(-0.5, true, look));
+            assert!(alone > 20 && on * 10 > alone * 7 && behind * 2 < alone, "{alone} {on} {behind}");
         }
+        assert_eq!(blue(0.0, false, Look::Uv), 0);
     }
 
     #[test]

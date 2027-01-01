@@ -21,7 +21,7 @@ struct V { @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @locat
 @vertex fn curve_vs(@location(0) a: vec3<f32>, @location(1) b: vec3<f32>, @builtin(vertex_index) i: u32) -> S {
     let c = pow((CURVE + 0.055) / 1.055, vec3(2.4));
     var o = stick(cam.mvp * vec4(a, 1.0), cam.mvp * vec4(b, 1.0), vec2(cam.eye.w), cam.eye.w * 0.0045, vec4(c, 1.0), i);
-    o.clip.z = max(o.clip.z - 0.0005, 0.0);
+    o.clip.z = clamp(o.clip.z - ahead(o.half, cam.eye.w), 0.0, 1.0);
     return o;
 }
 
