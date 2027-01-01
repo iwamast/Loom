@@ -1,7 +1,7 @@
 //! Background thread that owns the catalog, the folder watcher and the thumbnail worker process.
 use anyhow::Result;
-use loom_catalog::{Catalog, Delta, Dress, Entry, Kind, Meta, Project, ThumbState, outside, watch};
-use loom_thumbnailer::looks::Looks;
+use loom_catalog::{Catalog, Delta, Dress, Ends, Entry, Kind, Meta, Project, ThumbState, outside, watch};
+use loom_thumbnailer::looks::{Cut, Cuts, Looks};
 use loom_thumbnailer::{Client, Event as Worker, Reply, Request, Tell};
 use futures::channel::mpsc::UnboundedSender;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -48,6 +48,8 @@ enum Msg {
     /// Makes all pictures again.
     Pictures,
     Looks(Looks),
+    /// What the ends of the names of textures mean.
+    Ends(Ends),
     /// Whether models have their materials on.
     Dress(bool),
     Quit,
@@ -107,6 +109,10 @@ impl Engine {
         let _ = self.tx.send(Msg::Looks(l));
     }
 
+    pub fn ends(&self, e: Ends) {
+        let _ = self.tx.send(Msg::Ends(e));
+    }
+
     pub fn dress(&self, on: bool) {
         let _ = self.tx.send(Msg::Dress(on));
     }
@@ -138,7 +144,8 @@ struct State {
     worker: Option<Client>,
     worker_gen: u32,
     next_id: u64,
-    in_flight: HashMap<u64, (String, u64)>,
+    /// With whether an alpha channel is taken for what can be seen.
+    in_flight: HashMap<u64, (String, u64, bool)>,
     retry: Vec<(Instant, String)>,
     tries: HashMap<u64, u32>,
     /// Were being processed when the worker died; run one by one to find the culprit.
@@ -148,8 +155,11 @@ struct State {
     dress: bool,
     /// `None` until it is known whether there are any.
     looks: Option<Looks>,
-    /// Whether the worker knows the pictures of the project, and the looks.
-    told: [bool; 2],
+    ends: Ends,
+    /// What cuts holes into the pictures of the project. `None` after something has changed.
+    cuts: Option<Cuts>,
+    /// Whether the worker knows the pictures of the project, the looks, and the cuts.
+    told: [bool; 3],
 }
 
 /// The name of a file without its ending.
@@ -164,11 +174,12 @@ fn model(e: &Entry) -> bool {
 impl State {
     fn new(project: Project, dress: bool, out: UnboundedSender<Event>, tx: Sender<Msg>) -> Result<Self> {
         let cat = Catalog::open(&project)?;
+        let ends = project.shared.texture_ends.clone().map_or_else(Ends::default, Ends::new);
         Ok(Self {
             project, cat, out, tx, _watch: None, changed: vec![], burst: None, resync_at: None, offline: false, root_check: Instant::now(),
             pending: BTreeSet::new(), visible: vec![], outside: HashMap::new(), worker: None, worker_gen: 0, next_id: 0,
             in_flight: HashMap::new(), retry: vec![], tries: HashMap::new(), suspects: vec![],
-            idle_since: None, reported: 0, dress, looks: None, told: [false; 2],
+            idle_since: None, reported: 0, dress, looks: None, ends, cuts: None, told: [false; 3],
         })
     }
 
@@ -280,6 +291,13 @@ impl State {
                     self.mend(|_| false);
                 }
             }
+            Msg::Ends(e) => {
+                if self.ends.rows != e.rows {
+                    self.ends = e;
+                    self.recut();
+                    self.mend(|_| false);
+                }
+            }
             Msg::Dress(on) => {
                 self.dress = on;
                 self.mend(|_| false);
@@ -367,6 +385,7 @@ impl State {
                 }
                 if !names.is_empty() {
                     self.told[0] = false;
+                    self.recut();
                     self.mend(|w| w.pictures.iter().any(|p| names.contains(p)));
                 }
                 self.send(Event::Indexed(true));
@@ -385,24 +404,46 @@ impl State {
 
     /// Whether a picture of a model shows something else than it should.
     fn odd(&self, e: &Entry) -> bool {
+        if e.kind == Kind::Image {
+            // Without an alpha channel it is all the same.
+            return e.thumb == ThumbState::Ready && matches!(e.meta.channels, Some(2 | 4)) && !e.meta.float && e.meta.cut != Some(self.ends.see_through(e.name()));
+        }
         if !model(e) {
             return false;
         }
         match (&e.meta.dress, self.dress, &self.looks) {
             (d, false, _) => d.is_some(),
             (None, true, _) => true,
+            (Some(d), true, _) if !self.cut_right(d) => true,
             (Some(d), true, Some(l)) => l.sign(&stem(&e.rel), &d.materials) != d.sign,
             (Some(_), true, None) => false,
         }
     }
 
-    /// Has the pictures of models made again that are not right any more, or that `also` is true for.
+    fn cut_right(&self, d: &Dress) -> bool {
+        d.bases.as_ref().is_some_and(|b| self.cuts.as_ref().is_none_or(|c| c.sign(b) == d.cuts))
+    }
+
+    fn recut(&mut self) {
+        (self.cuts, self.told[2]) = (None, false);
+    }
+
+    fn cuts(&mut self) -> &Cuts {
+        let (ends, cat) = (&self.ends, &self.cat);
+        self.cuts.get_or_insert_with(|| {
+            let all: Vec<&Entry> = cat.entries().values().filter(|e| e.kind == Kind::Image).collect();
+            Cuts::new(ends.cuts(&all).into_iter().map(|(n, by, inverted)| (all[n].rel.clone(), Cut { rel: all[by.at].rel.clone(), channel: by.channel as u8, inverted })))
+        })
+    }
+
+    /// Has the pictures made again that are not right any more, or that `also` is true for.
     fn mend(&mut self, also: impl Fn(&Dress) -> bool) {
+        self.cuts();
         let odd: HashSet<String> = self.cat.entries().values().chain(self.outside.values()).filter(|e| self.odd(e) || model(e) && self.dress && e.meta.dress.as_ref().is_some_and(|d| also(d))).map(|e| e.rel.clone()).collect();
         if odd.is_empty() {
             return;
         }
-        crate::log(|| format!("{} models look different", odd.len()));
+        crate::log(|| format!("{} files look different", odd.len()));
         match self.cat.forget_thumbs(|e| odd.contains(&e.rel)) {
             Ok(v) => for e in v {
                 self.pending.insert(e.rel.clone());
@@ -477,12 +518,16 @@ impl State {
             let Some(rel) = self.next_job() else { break };
             let Some(e) = self.entry(&rel).filter(|e| e.thumb == ThumbState::Pending) else { continue };
             let (key, out) = (e.key, self.project.thumb_of(e));
-            if self.in_flight.values().any(|(_, k)| *k == key) {
+            if self.in_flight.values().any(|(_, k, _)| *k == key) {
                 continue;
             }
-            let dress = self.dress && e.kind == Kind::Mesh;
+            let (dress, cut) = (self.dress && e.kind == Kind::Mesh, match e.kind {
+                Kind::Image => self.ends.see_through(e.name()),
+                // What is transparent there never is anything else.
+                k => k == Kind::Other,
+            });
             self.next_id += 1;
-            let req = Request { id: self.next_id, path: self.project.abs(&rel), out, dress };
+            let req = Request { id: self.next_id, path: self.project.abs(&rel), out, dress, cut };
             let sent = self.tell(dress).and_then(|w| w.send(&Tell::Make(req)));
             if let Err(e) = sent {
                 self.send(Event::Error(Some(format!("サムネイル生成プロセスを起動できません: {e:#}"))));
@@ -491,7 +536,7 @@ impl State {
                 self.retry.push((Instant::now() + RECONNECT, String::new())); // wakes the loop
                 break;
             }
-            self.in_flight.insert(self.next_id, (rel, key));
+            self.in_flight.insert(self.next_id, (rel, key, cut));
         }
         let busy = !self.in_flight.is_empty();
         if busy {
@@ -513,7 +558,7 @@ impl State {
             let (tx, g) = (self.tx.clone(), self.worker_gen);
             let c = Client::spawn(&exe, move |e| drop(tx.send(Msg::Worker(g, e))))?;
             crate::log(|| format!("worker started pid={}", c.id()));
-            (self.worker, self.told) = (Some(c), [false; 2]);
+            (self.worker, self.told) = (Some(c), [false; 3]);
         }
         Ok(self.worker.as_mut().unwrap())
     }
@@ -532,6 +577,11 @@ impl State {
             self.worker()?.send(&t)?;
             self.told[1] = true;
         }
+        if dress && !self.told[2] {
+            let t = Tell::Cuts(self.cuts().clone());
+            self.worker()?.send(&t)?;
+            self.told[2] = true;
+        }
         self.worker()
     }
 
@@ -544,7 +594,7 @@ impl State {
         self.stop_worker();
         let lost: Vec<_> = self.in_flight.drain().map(|(_, v)| v).collect();
         crate::log(|| format!("worker died, {} jobs lost", lost.len()));
-        if let [(rel, key)] = lost.as_slice() {
+        if let [(rel, key, _)] = lost.as_slice() {
             // Alone in the worker, so this file is what kills it.
             let meta = Meta { error: Some("サムネイル生成中に異常終了しました".into()), ..Default::default() };
             self.finish(rel, *key, ThumbState::Failed, meta);
@@ -554,7 +604,7 @@ impl State {
     }
 
     fn reply(&mut self, r: Reply) {
-        let Some((rel, key)) = self.in_flight.remove(&r.id) else { return };
+        let Some((rel, key, cut)) = self.in_flight.remove(&r.id) else { return };
         if r.busy {
             let n = self.tries.entry(key).or_default();
             *n += 1;
@@ -566,9 +616,9 @@ impl State {
         self.tries.remove(&key);
         let state = if r.error.is_some() { ThumbState::Failed } else { ThumbState::Ready };
         let meta = Meta {
-            width: r.width, height: r.height, channels: r.channels, bits: r.bits, float: r.float,
+            width: r.width, height: r.height, channels: r.channels, bits: r.bits, float: r.float, cut: matches!(r.channels, Some(2 | 4)).then_some(cut),
             triangles: r.triangles, vertices: r.vertices, parts: r.parts, error: r.error,
-            dress: r.dress.map(|d| Box::new(Dress { materials: d.materials, sign: d.sign, pictures: d.pictures })),
+            dress: r.dress.map(|d| Box::new(Dress { materials: d.materials, sign: d.sign, pictures: d.pictures, bases: Some(d.bases), cuts: d.cuts })),
         };
         self.finish(&rel, key, state, meta);
         // What it was drawn with may have changed meanwhile.

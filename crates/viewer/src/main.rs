@@ -27,6 +27,8 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, Write};
 use std::num::NonZeroIsize;
 use std::path::{Path, PathBuf};
+use loom_media::film::{self, Film};
+use loom_media::tex::Decoded;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
 use windows::Win32::Foundation::*;
@@ -43,6 +45,8 @@ struct Shown {
     path: PathBuf,
     info: Info,
     content: Content,
+    /// It moves. The content is its first frame.
+    film: Option<Film>,
 }
 
 #[derive(Default)]
@@ -395,7 +399,7 @@ fn clip(c: loom_media::mesh::Clip) -> Take {
 /// The corners of what only stops things, for those whose shape matters.
 type Solids = Vec<Option<Vec<Vec3>>>;
 
-fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Solids)> {
+fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Solids, Option<Film>)> {
     // Asked for after decoding: the drawing thread starts the GPU at the same time.
     let ready = || gpu().map_err(anyhow::Error::msg);
     if let Some(colors) = stage.filter(|_| loom_media::is_mesh(path)) {
@@ -441,7 +445,7 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
         };
         let on = stage::upload(ready()?, &m, rig)?;
         *on.marks.lock().unwrap() = info.solids.iter().map(|s| s.lonely).collect();
-        return Ok((info, Content::Model(on), shapes));
+        return Ok((info, Content::Model(on), shapes, None));
     }
     if loom_media::is_mesh(path) {
         let m = loom_media::mesh::load(path, true)?;
@@ -457,14 +461,17 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
             takes: m.clips.1.iter().cloned().map(clip).collect(),
             ..Default::default()
         };
-        return Ok((info, Content::Mesh(ready()?.upload_mesh(&m)?), vec![]));
+        return Ok((info, Content::Mesh(ready()?.upload_mesh(&m)?), vec![], None));
     }
     let d = loom_media::tex::decode(path, true)?;
     let (width, height) = (d.img.width(), d.img.height());
     let data = loom_media::tex::is_data(path);
     let tones = loom_media::tones::count(&d, data, loom_media::tones::space(path));
-    let info = Info { width, height, channels: d.channels, bits: d.bits, float: d.float, tones: Some(tones), ..Default::default() };
-    Ok((info, Content::Tex(ready()?.upload_texture(d, data)?), vec![]))
+    let film = Film::open(path);
+    let takes = film.iter().map(|f| Take { start: 1, end: f.frames() as i32, moves: (1, f.frames() as i32), ..Default::default() }).collect();
+    let fps = film.as_ref().map_or(0.0, |f| f.frames() as f64 / f.seconds());
+    let info = Info { width, height, channels: d.channels, bits: d.bits, float: d.float, tones: Some(tones), takes, fps, ..Default::default() };
+    Ok((info, Content::Tex(ready()?.upload_texture(d, data)?), vec![], film))
 }
 
 fn load_loop() {
@@ -484,7 +491,7 @@ fn load_loop() {
             continue;
         }
         match r {
-            Ok((info, content, solids)) => { change(|s| {
+            Ok((info, content, solids, film)) => { change(|s| {
                 if s.latest == seq {
                     // The same file again, with the same pictures: they stay on it until somebody says otherwise.
                     if !(keep && s.shown.as_ref().is_some_and(|x| x.info.textures == info.textures)) {
@@ -501,10 +508,10 @@ fn load_loop() {
                     }
                     match old.filter(|_| keep) {
                         Some(o) => s.play.keep(&o.info.takes, &info.takes),
-                        None => s.play = Play { turn: s.play.turn, frame: info.takes.first().map_or(0.0, |t| t.start as f64), ..Default::default() },
+                        None => s.play = Play { turn: s.play.turn, on: film.is_some(), frame: info.takes.first().map_or(0.0, |t| t.start as f64), ..Default::default() },
                     }
                     s.around = None;
-                    s.shown = Some(Arc::new(Shown { seq, path, info, content }));
+                    s.shown = Some(Arc::new(Shown { seq, path, info, content, film }));
                     if !keep {
                         // Another model begins with its first level of detail; the app knows.
                         s.stage.iter_mut().for_each(|t| t.lod = 0);
@@ -591,6 +598,8 @@ fn draw_loop(hwnd: isize) {
     // For which model, state of its pictures, and paint it was made.
     let mut dress = None::<((u64, u64, Paint, bool), skin::Dress)>;
     let (mut reel, mut level) = (Reel::default(), 0);
+    // Of what moves, which frame is on the GPU. None: the first one.
+    let mut screen = None::<(u64, film::Reel, usize, Option<Content>)>;
     // What was said last about the frame, and when.
     let mut told_frame = ((0u64, 0u64, 0usize, 0i32, false), std::time::Instant::now());
     let (mut looked, pause) = (std::time::Instant::now(), std::time::Duration::from_millis(200));
@@ -636,7 +645,11 @@ fn draw_loop(hwnd: isize) {
                 let past = s.played.replace(now).map_or(0.0, |t| (now - t).as_secs_f64());
                 let (speed, loops) = s.stage.as_ref().map_or((1.0, true), |t| (t.speed as f64, t.loops));
                 let shown = s.shown.clone().unwrap();
-                s.play.go(past, &shown.info.takes, shown.info.fps, speed, loops);
+                match &shown.film {
+                    // If it cannot be read fast enough, it is seen slower than it is meant.
+                    Some(f) => s.play.frame = 1.0 + f.after(s.play.frame - 1.0, past.min(0.1)),
+                    None => s.play.go(past, &shown.info.takes, shown.info.fps, speed, loops),
+                }
             }
             let zoom = s.image().map(|(i, v)| s.flat.scale(i, v));
             (s.cam, s.flat, s.uv, s.opts, s.size, s.shown.clone(), zoom, s.stage.clone().map(|t| (t, s.orbit, s.zoom.take(), s.sky.as_ref().map(|k| k.1.clone()))), (s.skins.count, s.skins.all.clone(), s.skins.covers.clone(), s.skins.fabrics.clone()), std::mem::take(&mut s.turned), s.play)
@@ -670,6 +683,22 @@ fn draw_loop(hwnd: isize) {
                 }
             }
         }
+        if let Some((x, f)) = shown.as_ref().and_then(|x| Some((x, x.film.as_ref()?))) {
+            let s = match &mut screen {
+                Some(s) if s.0 == x.seq => s,
+                s => s.insert((x.seq, film::Reel::new(f), 0, None)),
+            };
+            let n = play.frame.max(1.0) as usize - 1;
+            if s.2 != n {
+                s.2 = n;
+                // What cannot be read leaves the last one where it is.
+                if let Some(t) = s.1.frame(n).ok().and_then(|i| g.upload_texture(Decoded { img: i.clone().into(), channels: 4, bits: 8, float: false }, loom_media::tex::is_data(&x.path)).ok()) {
+                    s.3 = Some(Content::Tex(t));
+                }
+            }
+        } else {
+            screen = None;
+        }
         use wgpu::CurrentSurfaceTexture as C;
         match surface.get_current_texture() {
             C::Success(t) | C::Suboptimal(t) => {
@@ -700,7 +729,7 @@ fn draw_loop(hwnd: isize) {
                         }
                         p.draw(g, &view, size, &mut targets, &scene);
                     }
-                    (_, c) => g.draw(&view, size, &mut targets, c, cam, flat, uv, opts),
+                    (_, c) => g.draw(&view, size, &mut targets, screen.as_ref().and_then(|s| s.3.as_ref()).or(c), cam, flat, uv, opts),
                 }
                 g.queue.present(t);
                 let _ = g.device.poll(wgpu::PollType::wait_indefinitely());

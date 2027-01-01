@@ -75,7 +75,7 @@ impl Main {
         let shown = abs.clone();
         let reveal = button("reveal", "エクスプローラーで表示").flex_1().justify_center().h(s(28.0)).on_click(move |_, _, cx| cx.reveal_path(&shown));
         let height = (width - 2.0) * 0.75;
-        let pic = if e.kind == Kind::Other {
+        let pic = if e.kind == Kind::Other && e.thumb == ThumbState::None {
             // As Explorer shows it: there is no picture of what is in it.
             let side = f32::from(s(ICON));
             div().size_full().flex().items_center().justify_center().child(div().size(px(side)).child(self.file_icon(&abs, e.key, !e.online, side, window.scale_factor()))).into_any_element()

@@ -25,11 +25,21 @@ pub enum Kind {
 impl Kind {
     pub fn of(name: &str) -> Self {
         match ext(name).as_str() {
-            "jpg" | "jpeg" | "png" | "tga" | "tif" | "tiff" | "exr" | "hdr" => Self::Image,
+            "jpg" | "jpeg" | "png" | "tga" | "tif" | "tiff" | "exr" | "hdr" | "gif" => Self::Image,
             "fbx" | "obj" => Self::Mesh,
             _ => Self::Other,
         }
     }
+}
+
+/// Photoshop's own files: there is a picture of them, though they are no textures.
+fn is_psd(name: &str) -> bool {
+    matches!(ext(name).as_str(), "psd" | "psb")
+}
+
+/// Whether the worker makes a picture of it.
+fn drawn(kind: Kind, name: &str) -> bool {
+    matches!(kind, Kind::Image | Kind::Mesh) || kind == Kind::Other && is_psd(name)
 }
 
 fn ext(name: &str) -> String {
@@ -58,6 +68,9 @@ pub struct Meta {
     pub channels: Option<u8>,
     pub bits: Option<u8>,
     pub float: bool,
+    /// Whether the alpha channel was taken for what can be seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut: Option<bool>,
     pub triangles: Option<u64>,
     pub vertices: Option<u64>,
     pub parts: Option<u32>,
@@ -73,8 +86,12 @@ pub struct Dress {
     pub materials: Vec<String>,
     /// Another number would mean another picture.
     pub sign: u64,
-    /// Names of the pictures that the file asks for, in small letters.
+    /// Names of the pictures that the file asks for, and of those that cut holes, in small letters.
     pub pictures: Vec<String>,
+    /// The pictures on it that are in the project. None if it was drawn before that was asked.
+    pub bases: Option<Vec<String>>,
+    /// As `sign`, for what cuts holes into those.
+    pub cuts: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,10 +114,7 @@ pub struct Entry {
 impl Entry {
     fn new(f: Found) -> Self {
         let key = fnv1a(&[f.rel.as_bytes(), &f.size.to_le_bytes(), &f.mtime.to_le_bytes()]);
-        let thumb = match f.kind {
-            Kind::Image | Kind::Mesh => ThumbState::Pending,
-            _ => ThumbState::None,
-        };
+        let thumb = if drawn(f.kind, &f.rel) { ThumbState::Pending } else { ThumbState::None };
         Self { rel: f.rel, kind: f.kind, size: f.size, mtime: f.mtime, key, thumb, meta: Meta::default(), added: 0, online: false }
     }
     pub fn name(&self) -> &str {
@@ -371,7 +385,17 @@ fn load(db: &Connection) -> Result<BTreeMap<String, Entry>> {
             online: false,
         })
     })?;
-    Ok(rows.map(|r| r.map(|e| (e.rel.clone(), e))).collect::<rusqlite::Result<_>>()?)
+    // An older version may not have known what is in it.
+    let learn = |mut e: Entry| {
+        if e.kind != Kind::Dir {
+            e.kind = Kind::of(e.name());
+        }
+        if e.thumb == ThumbState::None && drawn(e.kind, e.name()) {
+            e.thumb = ThumbState::Pending;
+        }
+        (e.rel.clone(), e)
+    };
+    Ok(rows.map(|r| r.map(learn)).collect::<rusqlite::Result<_>>()?)
 }
 
 impl Catalog {
@@ -848,6 +872,22 @@ mod tests {
         let d = c.sync_all().unwrap();
         assert!(d.removed.is_empty() && d.moved.is_empty() && d.upserted.len() == 5);
         assert!(c.entries()["Tex/a.png"].added > 0 && c.entries()["Tex/a.png"].thumb == ThumbState::Ready);
+        assert!(c.sync_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn learns_what_an_older_version_did_not_know() {
+        let mut t = setup();
+        for n in ["a.gif", "b.PSD", "c.hda"] {
+            fs::write(t.p.abs(n), n).unwrap();
+        }
+        t.c.sync_all().unwrap();
+        let seen = |c: &Catalog| ["a.gif", "b.PSD", "c.hda", "Tex"].map(|n| (c.entries()[n].kind, c.entries()[n].thumb));
+        let all = [(Kind::Image, ThumbState::Pending), (Kind::Other, ThumbState::Pending), (Kind::Other, ThumbState::None), (Kind::Dir, ThumbState::None)];
+        assert_eq!(seen(&t.c), all);
+        t.c.db.execute_batch("UPDATE entry SET kind=3, thumb=0 WHERE kind<>0;").unwrap();
+        let mut c = Catalog::open(&t.p).unwrap();
+        assert_eq!(seen(&c), all);
         assert!(c.sync_all().unwrap().is_empty());
     }
 

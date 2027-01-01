@@ -6,6 +6,7 @@ mod render;
 use loom_media::{is_busy, is_mesh, mesh, tex};
 use loom_thumbnailer::{Reply, Request, THUMB_SIZE, Tell};
 use dress::{Known, Wardrobe};
+use image::ImageEncoder;
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -44,11 +45,17 @@ fn estimate(p: &Path) -> u64 {
     if is_mesh(p) { len * 8 } else { tex::decoded_size(p).unwrap_or(len * 8) }
 }
 
-fn save(out: &Path, rgb: &[u8], w: u32, h: u32) -> anyhow::Result<()> {
+/// A PNG if there is an `alpha`, and a JPEG otherwise, under the same name: who reads it has to look at what it is.
+fn save(out: &Path, rgb: &[u8], alpha: &[u8], w: u32, h: u32) -> anyhow::Result<()> {
     std::fs::create_dir_all(out.parent().unwrap_or(Path::new(".")))?;
     let tmp = out.with_extension(format!("{}.tmp", std::process::id()));
     let mut buf = vec![];
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88).encode(rgb, w, h, image::ExtendedColorType::Rgb8)?;
+    if alpha.is_empty() {
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88).encode(rgb, w, h, image::ExtendedColorType::Rgb8)?;
+    } else {
+        let all: Vec<u8> = rgb.chunks_exact(3).zip(alpha).flat_map(|(c, a)| [c[0], c[1], c[2], *a]).collect();
+        image::codecs::png::PngEncoder::new(&mut buf).write_image(&all, w, h, image::ExtendedColorType::Rgba8)?;
+    }
     std::fs::write(&tmp, buf)?;
     std::fs::rename(&tmp, out)?;
     Ok(())
@@ -74,13 +81,13 @@ fn process(r: &Request, known: &Known, coats: &Wardrobe, gpu: &Mutex<Option<Arc<
             }
         };
         let rgb = gpu.render(&m, &worn, THUMB_SIZE)?;
-        save(&r.out, &rgb, THUMB_SIZE, THUMB_SIZE)?;
+        save(&r.out, &rgb, &[], THUMB_SIZE, THUMB_SIZE)?;
         reply.triangles = Some(m.verts.len() as u64 / 3);
         reply.vertices = Some(m.vertices);
         reply.parts = Some(m.parts);
     } else {
-        let t = tex::thumbnail(&r.path, THUMB_SIZE)?;
-        save(&r.out, &t.rgb, t.w, t.h)?;
+        let t = tex::thumbnail(&r.path, THUMB_SIZE, r.cut)?;
+        save(&r.out, &t.rgb, &t.alpha, t.w, t.h)?;
         (reply.width, reply.height) = (Some(t.src_w), Some(t.src_h));
         (reply.channels, reply.bits, reply.float) = (Some(t.channels), Some(t.bits), t.float);
     }
@@ -126,6 +133,7 @@ fn main() {
         match serde_json::from_str(&line) {
             Ok(Tell::Make(r)) => drop(tx.send((r, known.clone()))),
             Ok(Tell::Images(root, rels)) => known = Arc::new(known.with_images(root, rels)),
+            Ok(Tell::Cuts(c)) => known = Arc::new(known.with_cuts(c)),
             Ok(Tell::Looks(l)) => known = Arc::new(known.with_looks(l)),
             Err(_) => {}
         }

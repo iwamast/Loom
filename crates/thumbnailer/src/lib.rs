@@ -19,6 +19,9 @@ pub struct Request {
     /// Models have their materials on.
     #[serde(default)]
     pub dress: bool,
+    /// An alpha channel says what can be seen.
+    #[serde(default)]
+    pub cut: bool,
 }
 
 /// What the worker is told. All of it holds for the requests that come after it.
@@ -28,6 +31,7 @@ pub enum Tell {
     /// The project, and all pictures in it: models often name them by paths of other computers.
     Images(PathBuf, Vec<String>),
     Looks(looks::Looks),
+    Cuts(looks::Cuts),
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -55,8 +59,12 @@ pub struct Dress {
     pub materials: Vec<String>,
     /// From `Looks::sign`.
     pub sign: u64,
-    /// Names of the pictures that the file itself asks for, in small letters.
+    /// Names of the pictures that the file itself asks for, and of those that cut holes, in small letters.
     pub pictures: Vec<String>,
+    /// The pictures on it that are in the project.
+    pub bases: Vec<String>,
+    /// From `Cuts::sign`.
+    pub cuts: u64,
 }
 
 pub enum Event {

@@ -4228,6 +4228,40 @@ fn quick_look_at_a_texture(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quick_look_at_what_moves(cx: &mut TestAppContext) {
+    use loom_viewer::{Event as E, Info, Take};
+    let mut u = ui(cx, &["a.gif", "b.png"]);
+    let now = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.quick.running());
+    let hears = |u: &mut Ui, e: &dyn Fn(u64) -> E| {
+        u.main.update(u.cx, |m, cx| m.quick_hears(e, cx));
+        u.settle();
+    };
+    let info = |n| Info { width: 8, height: 8, takes: (n > 1).then(|| Take { start: 1, end: n, moves: (1, n), ..Default::default() }).into_iter().collect(), fps: 10.0, ..Default::default() };
+    u.select(&["a.gif"]);
+    u.keys("space");
+    hears(&mut u, &|seq| E::Loaded { seq, info: info(4) });
+    assert_eq!(now(&mut u), (true, 1));
+    assert!(u.cx.debug_bounds("film-play").is_some());
+    hears(&mut u, &|seq| E::Frame { seq, turn: 0, take: 0, frame: 3, on: true });
+    u.keys("p");
+    // Said before it heard of that.
+    hears(&mut u, &|seq| E::Frame { seq, turn: 0, take: 0, frame: 4, on: true });
+    assert_eq!(now(&mut u), (false, 3));
+    u.keys(". .");
+    assert_eq!(now(&mut u), (false, 1));
+    u.keys(",");
+    assert_eq!(now(&mut u), (false, 4));
+    u.keys("p");
+    assert_eq!(now(&mut u), (true, 4));
+    // What stands still has nothing to play.
+    u.keys("right");
+    hears(&mut u, &|seq| E::Loaded { seq, info: info(1) });
+    u.keys("p .");
+    assert_eq!(now(&mut u), (false, 1));
+    assert!(u.cx.debug_bounds("film-play").is_none());
+}
+
+#[gpui::test]
 fn the_table_of_ends(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["r_D.png", "r_MRA.png", "s_X.png", "s_Y.png"]);
     put(&u.root.join("loom.project.json"), r#"{"mine":1}"#);

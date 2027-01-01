@@ -6,7 +6,7 @@ use super::light::unread;
 use super::panel::{check, joined, paints, segment};
 use super::skins::{Sought, chart, depth, name_text, path_text, seek, tone_facts, tone_range};
 use super::*;
-use loom_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts, Paint, Stage};
+use loom_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts, Paint, Stage, Take};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -40,6 +40,15 @@ struct Item {
     facts: Option<Info>,
 }
 
+/// A picture that moves. The viewer keeps the time.
+#[derive(Clone, Copy, Default)]
+struct Running {
+    /// Counts the wishes: what is said about an older one is not heard.
+    turn: u64,
+    on: bool,
+    frame: i32,
+}
+
 #[derive(Default)]
 pub struct QuickLook {
     item: Option<Item>,
@@ -48,6 +57,7 @@ pub struct QuickLook {
     pub stage: Stage,
     sought: Sought,
     zoom: f32,
+    film: Running,
     viewer: Option<Client>,
     _events: Option<Task<()>>,
     hwnd: isize,
@@ -67,6 +77,11 @@ impl QuickLook {
     #[cfg(test)]
     pub fn shown(&self) -> Option<(&str, &str)> {
         self.item.as_ref().map(|i| (i.from.as_str(), i.rel.as_str()))
+    }
+
+    #[cfg(test)]
+    pub fn running(&self) -> (bool, i32) {
+        (self.film.on, self.film.frame)
     }
 
     fn show(&self, on: bool) {
@@ -92,6 +107,15 @@ impl QuickLook {
 }
 
 impl Main {
+    /// As if the viewer had said it.
+    #[cfg(test)]
+    pub(super) fn quick_hears(&mut self, e: &dyn Fn(u64) -> ViewerEvent, cx: &mut Context<Self>) {
+        if let Some(seq) = self.quick.item.as_ref().map(|i| i.seq) {
+            self.viewer_event(e(seq));
+            cx.notify();
+        }
+    }
+
     fn start_viewer(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
         if self.quick.viewer.is_some() {
             return Ok(());
@@ -101,6 +125,7 @@ impl Main {
         let v = Client::spawn(&exe, self.hwnd, move |e| drop(tx.unbounded_send(e)))?;
         log(|| format!("viewer started pid={}", v.id()));
         self.quick.viewer = Some(v);
+        self.quick.film = Running::default();
         let opts = self.quick.opts;
         self.quick.send(&Cmd::Opts(opts));
         self.quick._events = Some(cx.spawn(async move |this, cx| {
@@ -132,6 +157,7 @@ impl Main {
                 if let Some(i) = q.item.as_mut().filter(|i| i.seq == seq) {
                     let t = q.opened_at.take().map_or(0, |t| t.elapsed().as_millis());
                     log(|| format!("quick look {} in {t} ms", i.rel));
+                    (q.film.on, q.film.frame) = (info.width > 0 && !info.takes.is_empty(), 1);
                     i.load = Load::Done(info);
                     q.show(true);
                 }
@@ -151,8 +177,11 @@ impl Main {
                     (s.done, s.error) = (true, error.map(|e| unread(&e)));
                 }
             },
+            ViewerEvent::Frame { seq, turn, frame, on, .. } => if turn == q.film.turn && q.item.as_ref().is_some_and(|i| i.seq == seq) {
+                (q.film.on, q.film.frame) = (on, frame);
+            },
             // Only in a window for models.
-            ViewerEvent::Speed(_) | ViewerEvent::Tones { .. } | ViewerEvent::Flaws { .. } | ViewerEvent::Turned(_) | ViewerEvent::Frame { .. } | ViewerEvent::Panorama { .. } | ViewerEvent::NoPanorama { .. } => {}
+            ViewerEvent::Speed(_) | ViewerEvent::Tones { .. } | ViewerEvent::Flaws { .. } | ViewerEvent::Turned(_) | ViewerEvent::Panorama { .. } | ViewerEvent::NoPanorama { .. } => {}
             ViewerEvent::Exited => {
                 log(|| "viewer exited".into());
                 (q.viewer, q.hwnd) = (None, 0);
@@ -267,6 +296,36 @@ impl Main {
         let o = self.quick.opts;
         self.quick.send(&Cmd::Opts(o));
         cx.notify();
+    }
+
+    /// How many frames the picture has that is seen, if it moves.
+    fn film(&self) -> Option<i32> {
+        match &self.quick.item.as_ref()?.load {
+            Load::Done(i) if i.width > 0 => i.takes.first().map(|t| t.end),
+            _ => None,
+        }
+    }
+
+    fn run_film(&mut self, on: bool, from: Option<i32>, cx: &mut Context<Self>) {
+        let f = &mut self.quick.film;
+        f.turn += 1;
+        (f.on, f.frame) = (on, from.unwrap_or(f.frame));
+        let c = Cmd::Play { turn: f.turn, on, take: 0, from };
+        self.quick.send(&c);
+        cx.notify();
+    }
+
+    fn play_film(&mut self, cx: &mut Context<Self>) {
+        if self.film().is_some() {
+            self.run_film(!self.quick.film.on, None, cx);
+        }
+    }
+
+    /// To the next frame or the one before, and no further. After the last one comes the first.
+    fn film_by(&mut self, by: i32, cx: &mut Context<Self>) {
+        if let Some(n) = self.film() {
+            self.run_film(false, Some((self.quick.film.frame - 1 + by).rem_euclid(n) + 1), cx);
+        }
     }
 
     /// Of a model there is nothing to see here but the model.
@@ -420,6 +479,9 @@ impl Main {
             "[" => self.set_opts(|o| o.ev -= 0.5, cx),
             "]" => self.set_opts(|o| o.ev += 0.5, cx),
             "f" => self.quick.send(&Cmd::Fit),
+            "p" if !e.is_held => self.play_film(cx),
+            "," => self.film_by(-1, cx),
+            "." => self.film_by(1, cx),
             "1" => self.quick.send(&Cmd::ActualSize),
             _ => {}
         }
@@ -566,6 +628,16 @@ impl Main {
                 .child(on(button("tiles", format!("タイル {0}×{0}", o.tiles)), o.tiles > 1).on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.tiles = o.tiles % 3 + 1, cx))))
                 .child(button("fit", "全体").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))))
                 .child(button("actual", "100%").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::ActualSize))));
+            if let Some(n) = self.film() {
+                let f = self.quick.film;
+                // As wide as it ever gets, so that nothing moves beside it.
+                let wide = s(n.to_string().len() as f32 * 14.5 + 26.0);
+                bar = bar.child(gap())
+                    .child(icon_button("film-back", "frame-back", words::FRAME_BACK, false).on_click(cx.listener(|m, _, _, cx| m.film_by(-1, cx))))
+                    .child(icon_button("film-play", if f.on { "pause" } else { "play" }, if f.on { words::STOP } else { words::PLAY }, false).debug_selector(|| "film-play".into()).on_click(cx.listener(|m, _, _, cx| m.play_film(cx))))
+                    .child(icon_button("film-next", "frame-next", words::FRAME_NEXT, false).on_click(cx.listener(|m, _, _, cx| m.film_by(1, cx))))
+                    .child(div().flex_none().w(wide).flex().justify_center().font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).child(listing::fill(words::FRAME, &[&f.frame, &n])));
+            }
         } else if e.kind == Kind::Mesh {
             // As above the picture of the window for models.
             let (st, bare) = (&self.quick.stage, info.is_some_and(|i| !i.colors));
@@ -628,7 +700,8 @@ impl Main {
             ]);
         }
         if let Some(t) = i.takes.first() {
-            let first = super::play::length(t, i.fps);
+            // The frames of a picture are counted, those of a model measure time.
+            let first = super::play::length(&Take { start: t.start - i32::from(i.width > 0), ..t.clone() }, i.fps);
             parts.push(vec![("アニメーション", if i.takes.len() > 1 { format!("{} 本。最初は {first}", i.takes.len()) } else { first })]);
         }
         let group = || div().flex_none().flex().flex_col().gap(s(6.0));
@@ -651,8 +724,9 @@ impl Main {
             Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　T　テクスチャ　　U　UV", "W　ワイヤー", "F　視点を戻す", "Enter　3D ビューアで開く"],
             _ => &[],
         };
+        let film: &[&str] = if self.film().is_some() { &["P　再生・停止", ", .　前後のフレーム"] } else { &[] };
         let turn: &[&str] = if self.quick_parts().is_some() { &["↑ ↓　セットの中の画像"] } else { &[] };
-        let help: Vec<_> = help.iter().chain(turn).chain(&["← →　前後のアセット", "Space / Esc　閉じる"]).copied().collect();
+        let help: Vec<_> = help.iter().chain(film).chain(turn).chain(&["← →　前後のアセット", "Space / Esc　閉じる"]).copied().collect();
         // The picture is another window that nothing can be drawn over: the text stays in this column.
         let help = self.help_in("quick-help", "クイックルックの操作", &help, FACTS_W - 24.0, true, cx);
         div().w(s(FACTS_W)).flex_none().h_full().flex().flex_col().border_l_1().border_color(rgb(t.edge))

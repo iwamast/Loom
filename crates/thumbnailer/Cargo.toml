@@ -12,10 +12,9 @@ serde_json.workspace = true
 loom-media = { path = "../media" }
 bytemuck = { version = "1", features = ["derive"] }
 glam = "0.30"
-image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 pollster = "0.4"
 wgpu = { version = "31.0.1", default-features = false, features = ["std", "dx12", "wgsl"] }
 
 [dev-dependencies]
-image = { version = "0.25.10", default-features = false, features = ["png"] }
 tempfile = "3"

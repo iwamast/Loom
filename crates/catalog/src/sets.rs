@@ -410,6 +410,36 @@ impl Ends {
         out
     }
 
+    /// Whether an alpha channel in a picture of that name says what can be seen, as far as the table knows: in a packed
+    /// one it is something else.
+    pub fn see_through(&self, name: &str) -> bool {
+        self.row_of(name).is_none_or(|r| match r.channels[3] {
+            Holds::Opacity => true,
+            Holds::Nothing => matches!(r.color(), Some(Holds::BaseColor | Holds::Emissive)),
+            _ => false,
+        })
+    }
+
+    /// For each picture with a base color, by its number, where what cuts holes into it is, and whether that is the other
+    /// way round. What is only online is as if it were not there.
+    pub fn cuts(&self, all: &[&Entry]) -> Vec<(usize, Source, bool)> {
+        let sets = self.sets(all);
+        let mut grouped = vec![false; all.len()];
+        sets.iter().flatten().for_each(|p| grouped[p.at] = true);
+        let alone = (0..all.len()).filter(|n| !grouped[*n] && all[*n].kind == Kind::Image).filter_map(|n| {
+            let r = self.row_of(all[n].name()).filter(|r| r.color() == Some(Holds::BaseColor) && r.channels[3] == Holds::Opacity)?;
+            Some((n, Source { at: n, channel: 3 }, r.inverted[3]))
+        });
+        let mut out: Vec<_> = alone.collect();
+        for v in &sets {
+            let rows: Vec<EndRow> = v.iter().map(|p| if all[p.at].online { EndRow::default() } else { self.row(p.row).cloned().unwrap_or_else(EndRow::plain) }).collect();
+            let Some(x) = sources(&rows, None, |_, _| false).remove(&Holds::Opacity) else { continue };
+            let by = (Source { at: v[x.at].at, ..x }, rows[x.at].inverted[x.channel]);
+            out.extend(v.iter().zip(&rows).filter(|(_, r)| r.color() == Some(Holds::BaseColor)).map(|(p, _)| (p.at, by.0, by.1)));
+        }
+        out
+    }
+
     /// Where the end of a name begins and stops, without a resolution behind it, if the table knows that end.
     pub fn end_of<'a>(&self, name: &'a str) -> Option<&'a str> {
         let mut low = String::new();
@@ -479,6 +509,27 @@ mod tests {
         assert_eq!(sets(&bark), ["b_03: BaseColor, Normal DX, Normal GL, ORM, AO, Height"]);
         assert_eq!(sets(&["w_ambient_occlusion_2k.png", "w_ORH.tga"]), ["w: ORH, AO"]);
         assert_eq!(sets(&["石_Normal.png", "石_ORM.png", "_Normal.png", "_ORM.png", "_1k_Normal.png"]), ["石: Normal DX, ORM"]);
+    }
+
+    #[test]
+    fn what_cuts_holes() {
+        let cuts = |e: &Ends, names: &[&str]| {
+            let all: Vec<Entry> = names.iter().map(|n| Entry { rel: n.to_string(), kind: Kind::Image, size: 1, mtime: 0, key: 0, thumb: ThumbState::None, meta: Meta::default(), added: 0, online: n.ends_with("tga") }).collect();
+            let mut v: Vec<_> = e.cuts(&all.iter().collect::<Vec<_>>()).into_iter().map(|(a, b, i)| (names[a].to_string(), names[b.at].to_string(), b.channel, i)).collect();
+            v.sort();
+            v
+        };
+        let is = |a: &str, b: &str, c, i| (a.to_string(), b.to_string(), c, i);
+        let e = Ends::default();
+        assert_eq!(cuts(&e, &["F_1.png", "F_1_Opacity.png", "F_2.png", "G_BaseColor.png", "G_Normal.png", "H_Opacity.png"]), [is("F_1.png", "F_1_Opacity.png", 0, false)]);
+        assert_eq!(cuts(&e, &["F_1.png", "F_1_Opacity.tga"]), []);
+        let mut rows = first_table();
+        let mut own = EndRow { ends: vec!["_BCO".into()], channels: [Holds::BaseColor, Holds::Nothing, Holds::Nothing, Holds::Opacity], ..Default::default() };
+        own.inverted[3] = true;
+        rows.push(own);
+        let e = Ends::new(rows);
+        assert_eq!(cuts(&e, &["A_BCO.png", "B_BCO.png", "B_Normal.png"]), [is("A_BCO.png", "A_BCO.png", 3, true), is("B_BCO.png", "B_BCO.png", 3, true)]);
+        assert_eq!(["A_BCO.png", "A_BaseColor.png", "x.png", "A_ORM.png", "A_Normal.png", "A_Opacity.png"].map(|n| e.see_through(n)), [true, true, true, false, false, false]);
     }
 
     #[test]

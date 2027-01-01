@@ -65,13 +65,44 @@ impl<T: PartialEq> Looks<T> {
 
 }
 
+/// The same in every version of the program.
+fn fnv1a(text: &[u8]) -> u64 {
+    text.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+/// What cuts holes into a picture: a channel of a picture in the project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cut {
+    pub rel: String,
+    pub channel: u8,
+    pub inverted: bool,
+}
+
+/// By the path of the picture below the root.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Cuts(HashMap<String, Cut>);
+
+impl Cuts {
+    pub fn new(all: impl Iterator<Item = (String, Cut)>) -> Self {
+        Self(all.map(|(rel, c)| (rel.to_lowercase(), c)).collect())
+    }
+
+    pub fn of(&self, rel: &str) -> Option<&Cut> {
+        self.0.get(&rel.to_lowercase())
+    }
+
+    /// Another number means that a model with these pictures looks different.
+    pub fn sign(&self, rels: &[String]) -> u64 {
+        fnv1a(&serde_json::to_vec(&rels.iter().map(|r| self.of(r)).collect::<Vec<_>>()).unwrap_or_default())
+    }
+}
+
 impl Looks {
     /// Tells whether a model would look different from when it was last drawn.
     pub fn sign(&self, model: &str, materials: &[String]) -> u64 {
         let all: Vec<_> = materials.iter().map(|m| self.of(model, m, materials.len() == 1)).collect();
         let text = serde_json::to_vec(&all).unwrap_or_default();
-        // FNV-1a: the same in every version of the program.
-        text.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
+        fnv1a(&text)
     }
 }
 

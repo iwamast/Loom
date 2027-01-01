@@ -25,7 +25,7 @@ pub const DAY: i64 = 86_400 * 10_000_000;
 /// Extensions of `KINDS`, until the user changes them. The last one is whatever is left.
 ///
 /// This only sorts files. What there can be pictures of is another matter: see `Kind::of`.
-const EXTS: [&[&str]; 4] = [&["fbx", "obj"], &["jpg", "jpeg", "png", "tga", "tif", "tiff", "exr", "hdr"], &["hda", "hdanc", "hdalc", "otl"], &["sbsar", "sbs"]];
+const EXTS: [&[&str]; 4] = [&["fbx", "obj"], &["jpg", "jpeg", "png", "tga", "tif", "tiff", "exr", "hdr", "gif"], &["hda", "hdanc", "hdalc", "otl"], &["sbsar", "sbs"]];
 
 /// Lists of extensions that the user changed, by the ids of `KIND_IDS`.
 pub type Exts = BTreeMap<String, Vec<String>>;

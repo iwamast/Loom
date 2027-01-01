@@ -10,8 +10,9 @@ anyhow.workspace = true
 bytemuck = { version = "1", features = ["derive"] }
 exr = "1.74.3"
 fast_image_resize = "6.2.0"
+gif = "0.14"
 glam = "0.30"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "tga", "tiff", "hdr", "exr"] }
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "tga", "tiff", "hdr", "exr"] }
 rayon = "1.12"
 serde.workspace = true
 tobj = "4.0.5"

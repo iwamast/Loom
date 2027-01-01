@@ -178,6 +178,9 @@ impl Main {
     pub(super) fn take_ends(&mut self) {
         let own = self.open.as_ref().and_then(|o| o.project.shared.texture_ends.clone());
         self.ends = own.map_or_else(Default::default, loom_catalog::Ends::new);
+        if let Some(o) = &self.open {
+            o.engine.ends(self.ends.clone());
+        }
     }
 
     /// Puts files in order, with sets in place of their pictures. `whole`: what there was before the search or the filter,

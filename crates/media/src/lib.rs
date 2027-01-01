@@ -1,9 +1,11 @@
 //! Reading textures and meshes, shared by the thumbnail worker and the viewer.
 pub mod anim;
+pub mod film;
 pub mod mesh;
 pub mod model;
 pub mod pack;
 pub mod places;
+pub mod psd;
 pub mod roles;
 pub mod tangent;
 pub mod tex;

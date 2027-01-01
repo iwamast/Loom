@@ -47,12 +47,23 @@ pub struct Images {
     gone: Vec<Arc<RenderImage>>,
 }
 
+/// What cannot be seen has a colour too, which must not get into the edges.
+fn shrink(mut img: image::RgbaImage) -> image::RgbaImage {
+    img.pixels_mut().for_each(|p| (0..3).for_each(|c| p.0[c] = (p.0[c] as u32 * p.0[3] as u32 / 255) as u8));
+    let mut b = image::DynamicImage::from(img).thumbnail(128, 128).into_rgba8();
+    b.pixels_mut().filter(|p| p.0[3] > 0).for_each(|p| (0..3).for_each(|c| p.0[c] = (p.0[c] as u32 * 255 / p.0[3] as u32).min(255) as u8));
+    b
+}
+
 fn load(w: &Want) -> Option<(Arc<RenderImage>, usize)> {
-    let mut img = image::open(&w.path).ok()?;
-    if !w.id.1 && img.width().max(img.height()) > 128 {
-        img = img.thumbnail(128, 128);
-    }
-    let mut b = img.into_rgba8();
+    // The ones that are transparent in places are PNG, whatever their name says.
+    let img = image::ImageReader::open(&w.path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let small = !w.id.1 && img.width().max(img.height()) > 128;
+    let mut b = match small {
+        true if img.color().has_alpha() => shrink(img.into_rgba8()),
+        true => img.thumbnail(128, 128).into_rgba8(),
+        false => img.into_rgba8(),
+    };
     b.pixels_mut().for_each(|p| p.0.swap(0, 2)); // GPUI expects BGRA
     let n = b.len();
     Some((Arc::new(RenderImage::new(smallvec![image::Frame::new(b)])), n))

@@ -2928,6 +2928,7 @@ dependencies = [
  "bytemuck",
  "exr",
  "fast_image_resize",
+ "gif",
  "glam",
  "image",
  "rayon",

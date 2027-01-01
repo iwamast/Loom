@@ -4,7 +4,7 @@ use loom_media::model::Named;
 use loom_media::places::{self, Found};
 use loom_media::tex;
 use loom_thumbnailer::Dress;
-use loom_thumbnailer::looks::{Coat, Looks};
+use loom_thumbnailer::looks::{Coat, Cut, Cuts, Looks};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -15,12 +15,13 @@ const SIDE: u32 = 512;
 /// Pictures that are kept, as models of one project share many.
 const KEPT: usize = 48;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Known {
     root: PathBuf,
     /// By name, in small letters.
     images: Arc<HashMap<String, Vec<String>>>,
     looks: Arc<Looks>,
+    cuts: Arc<Cuts>,
 }
 
 impl Known {
@@ -29,11 +30,15 @@ impl Known {
         for r in rels {
             images.entry(r.rsplit('/').next().unwrap_or(&r).to_lowercase()).or_default().push(r);
         }
-        Self { root, images: Arc::new(images), looks: self.looks.clone() }
+        Self { root, images: Arc::new(images), ..self.clone() }
     }
 
     pub fn with_looks(&self, looks: Looks) -> Self {
-        Self { root: self.root.clone(), images: self.images.clone(), looks: Arc::new(looks) }
+        Self { looks: Arc::new(looks), ..self.clone() }
+    }
+
+    pub fn with_cuts(&self, cuts: Cuts) -> Self {
+        Self { cuts: Arc::new(cuts), ..self.clone() }
     }
 
     fn find(&self, model: &Path, dir: &str, t: &Named) -> Option<PathBuf> {
@@ -50,22 +55,39 @@ impl Known {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let dir = places::inside(path, &self.root).and_then(|r| r.rsplit_once('/').map(|p| p.0.to_string())).unwrap_or_default();
         let d = &m.dress;
-        let picture = |i: Option<u32>| d.textures.get(i? as usize).and_then(|t| coats.read(&self.find(path, &dir, t)?));
+        let file = |i: Option<u32>| d.textures.get(i? as usize).and_then(|t| self.find(path, &dir, t));
+        let (mut bases, mut cutters) = (vec![], vec![]);
         let worn = d.materials.iter().map(|mat| {
             let ue = self.looks.of(&stem, &mat.name, d.materials.len() == 1).and_then(|c| match c {
-                Coat::Color(c) => Some(Worn { color: Some(*c), ..Default::default() }),
-                Coat::Picture(p, _) if places::online(p) == Some(false) => coats.read(p).map(|p| Worn { base: Some(p), ..Default::default() }),
+                Coat::Color(c) => Some((Worn { color: Some(*c), ..Default::default() }, None)),
+                Coat::Picture(p, _) if places::online(p) == Some(false) => coats.read(p).map(|i| (Worn { base: Some(i), ..Default::default() }, Some(p.clone()))),
                 Coat::Picture(..) => None,
             });
-            let base = ue.unwrap_or_else(|| Worn { base: picture(mat.base), ..Default::default() });
+            let (base, from) = ue.unwrap_or_else(|| {
+                let p = file(mat.base);
+                (Worn { base: p.as_ref().and_then(|p| coats.read(p)), ..Default::default() }, p)
+            });
+            // What the project has for that picture knows better than the file, as in the viewer.
+            if let Some(rel) = from.and_then(|p| places::inside(&p, &self.root)) {
+                let by = self.cuts.of(&rel).and_then(|c| {
+                    cutters.push(c.rel.rsplit('/').next().unwrap_or(&c.rel).to_lowercase());
+                    coats.cutter(&self.root.join(&c.rel), c)
+                });
+                bases.push(rel);
+                if let Some(c) = by {
+                    return Worn { cut: Some(c).filter(|c| c.holes), ..base };
+                }
+            }
             // An alpha channel that is full everywhere cuts nothing.
-            Worn { cut: picture(mat.cut).filter(|c| mat.cut != mat.base || c.holes), ..base }
+            Worn { cut: file(mat.cut).and_then(|p| coats.read(&p)).filter(|c| mat.cut != mat.base || c.holes), ..base }
         }).collect();
         let materials: Vec<String> = d.materials.iter().map(|m| m.name.clone()).collect();
-        let mut pictures: Vec<String> = d.textures.iter().map(|t| places::last(t).to_lowercase()).collect();
+        let mut pictures: Vec<String> = d.textures.iter().map(|t| places::last(t).to_lowercase()).chain(cutters).collect();
         pictures.sort();
         pictures.dedup();
-        (worn, Dress { sign: self.looks.sign(&stem, &materials), materials, pictures })
+        bases.sort();
+        bases.dedup();
+        (worn, Dress { sign: self.looks.sign(&stem, &materials), cuts: self.cuts.sign(&bases), materials, pictures, bases })
     }
 }
 
@@ -102,7 +124,9 @@ impl Picture {
     }
 }
 
-type Shelf = Vec<((PathBuf, Option<SystemTime>), Arc<OnceLock<Option<Arc<Picture>>>>)>;
+/// A file as it is now, and the channel that is wanted as alpha, if only one is.
+type Key = (PathBuf, Option<SystemTime>, Option<(u8, bool)>);
+type Shelf = Vec<(Key, Arc<OnceLock<Option<Arc<Picture>>>>)>;
 
 #[derive(Default)]
 pub struct Wardrobe {
@@ -115,7 +139,16 @@ pub struct Wardrobe {
 impl Wardrobe {
     /// Two models that want the same picture at once read it once.
     fn read(&self, p: &Path) -> Option<Arc<Picture>> {
-        let key = (p.to_path_buf(), std::fs::metadata(p).and_then(|m| m.modified()).ok());
+        self.take(p, None)
+    }
+
+    /// A channel in place of alpha, where it is not bent as a colour is.
+    fn cutter(&self, p: &Path, c: &Cut) -> Option<Arc<Picture>> {
+        self.take(p, Some((c.channel.min(3), c.inverted)))
+    }
+
+    fn take(&self, p: &Path, channel: Option<(u8, bool)>) -> Option<Arc<Picture>> {
+        let key = (p.to_path_buf(), std::fs::metadata(p).and_then(|m| m.modified()).ok(), channel);
         let cell = {
             let mut all = self.all.lock().unwrap_or_else(|e| e.into_inner());
             let c = match all.iter().position(|x| x.0 == key) {
@@ -133,7 +166,10 @@ impl Wardrobe {
             let small = tex::decoded_size(p).is_some_and(|n| n < 160 << 20);
             let _one = (!small).then(|| self.reading.lock().unwrap_or_else(|e| e.into_inner()));
             // A panic in a decoder costs the model its picture only.
-            let img = std::panic::catch_unwind(|| tex::rgba(p, SIDE)).ok()?.ok()?;
+            let mut img = std::panic::catch_unwind(|| tex::rgba(p, SIDE)).ok()?.ok()?;
+            if let Some((c, inverted)) = channel {
+                img.pixels_mut().for_each(|x| x.0[3] = if inverted { 255 - x.0[c as usize] } else { x.0[c as usize] });
+            }
             Some(Arc::new(Picture::new(img)))
         }).clone()
     }
@@ -170,6 +206,36 @@ mod tests {
         assert_eq!(w[1].base.as_ref().map(|p| p.levels[0].get_pixel(0, 0).0), Some([0, 200, 0, 255]));
         assert_eq!(w[1].base.as_ref().unwrap().levels.iter().map(|l| l.dimensions()).collect::<Vec<_>>(), [(8, 4), (4, 2), (2, 1), (1, 1)]);
         assert!(w[1].cut.is_none() && w[2].cut.is_some() && w[3].base.is_none() && w[4].base.is_none());
+        assert_eq!(dress.bases, ["M/bad.png", "M/leaf.png", "T/b.png"]);
         assert_eq!((dress.materials.len(), dress.pictures), (5, vec!["b.png".to_string(), "bad.png".into(), "leaf.png".into()]));
+    }
+
+    #[test]
+    fn a_picture_of_the_same_texture_cuts() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let save = |n: &str, c: fn(u32) -> [u8; 4]| image::RgbaImage::from_fn(8, 8, |x, _| image::Rgba(c(x))).save(root.join(n)).unwrap();
+        save("F.png", |_| [200, 0, 0, 255]);
+        // Left is seen in its red, right in what is left of its green.
+        save("F_Opacity.png", |x| if x < 4 { [255, 255, 0, 255] } else { [0, 0, 0, 255] });
+        fs::write(root.join("f.mtl"), "newmtl a\nmap_Kd F.png\n").unwrap();
+        let obj = root.join("f.obj");
+        fs::write(&obj, "mtllib f.mtl\nusemtl a\nv 0 0 0\nv 1 0 0\nv 1 1 0\nf 1 2 3\n").unwrap();
+        let m = mesh::dressed(&obj).unwrap();
+        let bare = Known::default().with_images(root.into(), vec!["F.png".into(), "F_Opacity.png".into()]);
+        let coats = Wardrobe::default();
+        let cut = |channel, inverted| {
+            let c = Cut { rel: "F_Opacity.png".into(), channel, inverted };
+            let (w, d) = bare.with_cuts(Cuts::new([("f.PNG".to_string(), c)].into_iter())).dress(&obj, &m, &coats);
+            (w[0].cut.as_ref().map(|p| [0, 7].map(|x| p.levels[0].get_pixel(x, 0).0[3])), d)
+        };
+        let (none, d0) = bare.dress(&obj, &m, &coats);
+        assert!(none[0].cut.is_none() && none[0].base.is_some());
+        let (a, d1) = cut(0, false);
+        assert_eq!((a, cut(1, true).0), (Some([255, 0]), Some([0, 255])));
+        // Nothing to cut in it.
+        assert_eq!(cut(3, false).0, None);
+        assert_eq!((d0.bases, d1.bases.clone()), (vec!["F.png".to_string()], vec!["F.png".to_string()]));
+        assert!(d0.cuts != d1.cuts && d0.cuts == Cuts::default().sign(&d1.bases) && d1.pictures == ["f.png", "f_opacity.png"]);
     }
 }

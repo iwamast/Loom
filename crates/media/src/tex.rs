@@ -1,3 +1,4 @@
+use crate::psd;
 use anyhow::{Result, anyhow};
 use fast_image_resize::images::{Image as FirImage, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
@@ -7,6 +8,8 @@ use std::path::Path;
 
 pub struct Thumb {
     pub rgb: Vec<u8>,
+    /// One for each pixel. Empty if all of it can be seen.
+    pub alpha: Vec<u8>,
     pub w: u32,
     pub h: u32,
     pub src_w: u32,
@@ -25,6 +28,9 @@ pub(crate) fn reader(path: &Path) -> Result<ImageReader<BufReader<std::fs::File>
 
 /// Rough peak memory needed to decode a file, read from its header.
 pub fn decoded_size(path: &Path) -> Option<u64> {
+    if psd::is_psd(path) {
+        return psd::decoded_size(path);
+    }
     let r = reader(path).ok()?;
     if r.format() == Some(ImageFormat::OpenExr) {
         let m = exr::meta::MetaData::read_from_file(path, false).ok()?;
@@ -102,11 +108,16 @@ fn decode_exr(path: &Path, alpha: bool) -> Result<Decoded> {
     })
 }
 
-fn resize(bytes: &[u8], (w, h): (u32, u32), pt: PixelType, (tw, th): (u32, u32)) -> Result<Vec<u8>> {
+fn resize(bytes: &[u8], from: (u32, u32), pt: PixelType, to: (u32, u32)) -> Result<Vec<u8>> {
+    // Alpha holds data (masks, roughness) in game textures: never premultiply by it.
+    scale(bytes, from, pt, to, false)
+}
+
+/// `cut`: alpha says what can be seen, so that the colour of what cannot does not leak into the edges.
+fn scale(bytes: &[u8], (w, h): (u32, u32), pt: PixelType, (tw, th): (u32, u32), cut: bool) -> Result<Vec<u8>> {
     let src = ImageRef::new(w, h, bytes, pt)?;
     let mut dst = FirImage::new(tw, th, pt);
-    // Alpha holds data (masks, roughness) in game textures: never premultiply by it.
-    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Box)).use_alpha(false);
+    let opts = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(FilterType::Box)).use_alpha(cut);
     Resizer::new().resize(&src, &mut dst, &opts)?;
     Ok(dst.into_vec())
 }
@@ -207,8 +218,25 @@ pub fn is_data(path: &Path) -> bool {
     name.split(|c: char| !c.is_alphanumeric()).any(|t| WORDS.contains(&t))
 }
 
-pub fn thumbnail(path: &Path, max: u32) -> Result<Thumb> {
-    let Decoded { img, channels, bits, float } = decode(path, false)?;
+/// Some of it is transparent, but not all: then there would be nothing to see.
+fn has_holes<T: Copy + Into<u32>>(pixels: &[T], n: usize, full: u32) -> bool {
+    let (mut low, mut high) = (full, 0);
+    for p in pixels.chunks_exact(n) {
+        let a = p[n - 1].into();
+        (low, high) = (low.min(a), high.max(a));
+    }
+    low * 255 < full * 250 && high * 255 > full * 10
+}
+
+/// `cut`: an alpha channel says what can be seen, and is no other data. Not in floats, where it means different things
+/// to different programs.
+pub fn thumbnail(path: &Path, max: u32, cut: bool) -> Result<Thumb> {
+    let (Decoded { img, channels, bits, float }, size) = if psd::is_psd(path) {
+        let (d, size) = psd::decode(path)?;
+        (d, Some(size))
+    } else {
+        (decode(path, false)?, None)
+    };
     let (w, h) = (img.width(), img.height());
     if w == 0 || h == 0 {
         return Err(anyhow!("empty image"));
@@ -216,12 +244,23 @@ pub fn thumbnail(path: &Path, max: u32) -> Result<Thumb> {
     let s = (max as f64 / w.max(h) as f64).min(1.0);
     let to = (((w as f64 * s).round() as u32).max(1), ((h as f64 * s).round() as u32).max(1));
     let from = (w, h);
+    let cut = cut && !is_data(path) && match &img {
+        DynamicImage::ImageLumaA8(i) => has_holes(i, 2, 255),
+        DynamicImage::ImageRgba8(i) => has_holes(i, 4, 255),
+        DynamicImage::ImageLumaA16(i) => has_holes(i, 2, 65535),
+        DynamicImage::ImageRgba16(i) => has_holes(i, 4, 65535),
+        _ => false,
+    };
     let mut rgb = Vec::with_capacity((to.0 * to.1 * 3) as usize);
+    let mut alpha = vec![];
     macro_rules! put {
         ($buf:expr, $n:expr, $conv:expr) => {
             for p in $buf.chunks_exact($n) {
                 let c = if $n < 3 { [p[0]; 3] } else { [p[0], p[1], p[2]] };
                 rgb.extend(c.map($conv));
+                if cut {
+                    alpha.push($conv(p[$n - 1]));
+                }
             }
         };
     }
@@ -233,17 +272,18 @@ pub fn thumbnail(path: &Path, max: u32) -> Result<Thumb> {
     use PixelType as P;
     match img {
         DynamicImage::ImageLuma8(i) => put!(resize(&i, from, P::U8, to)?, 1usize, id),
-        DynamicImage::ImageLumaA8(i) => put!(resize(&i, from, P::U8x2, to)?, 2usize, id),
+        DynamicImage::ImageLumaA8(i) => put!(scale(&i, from, P::U8x2, to, cut)?, 2usize, id),
         DynamicImage::ImageRgb8(i) => put!(resize(&i, from, P::U8x3, to)?, 3usize, id),
-        DynamicImage::ImageRgba8(i) => put!(resize(&i, from, P::U8x4, to)?, 4usize, id),
+        DynamicImage::ImageRgba8(i) => put!(scale(&i, from, P::U8x4, to, cut)?, 4usize, id),
         DynamicImage::ImageLuma16(i) => put!(u16s(resize(bytemuck::cast_slice(&i), from, P::U16, to)?), 1usize, hi),
-        DynamicImage::ImageLumaA16(i) => put!(u16s(resize(bytemuck::cast_slice(&i), from, P::U16x2, to)?), 2usize, hi),
+        DynamicImage::ImageLumaA16(i) => put!(u16s(scale(bytemuck::cast_slice(&i), from, P::U16x2, to, cut)?), 2usize, hi),
         DynamicImage::ImageRgb16(i) => put!(u16s(resize(bytemuck::cast_slice(&i), from, P::U16x3, to)?), 3usize, hi),
-        DynamicImage::ImageRgba16(i) => put!(u16s(resize(bytemuck::cast_slice(&i), from, P::U16x4, to)?), 4usize, hi),
+        DynamicImage::ImageRgba16(i) => put!(u16s(scale(bytemuck::cast_slice(&i), from, P::U16x4, to, cut)?), 4usize, hi),
         DynamicImage::ImageRgb32F(i) => put!(f32s(resize(bytemuck::cast_slice(&i), from, P::F32x3, to)?), 3usize, fl),
         other => put!(f32s(resize(bytemuck::cast_slice(&other.to_rgba32f()), from, P::F32x4, to)?), 4usize, fl),
     }
-    Ok(Thumb { rgb, w: to.0, h: to.1, src_w: w, src_h: h, channels, bits, float })
+    let (src_w, src_h) = size.unwrap_or(from);
+    Ok(Thumb { rgb, alpha, w: to.0, h: to.1, src_w, src_h, channels, bits, float })
 }
 
 #[cfg(test)]
@@ -264,15 +304,42 @@ mod tests {
         ImageBuffer::from_pixel(64, 64, Rgb([40000u16, 20000, 10000])).save(f("b.tif")).unwrap();
         ImageBuffer::from_pixel(64, 64, Luma([51400u16])).save(f("c.png")).unwrap();
         ImageBuffer::from_pixel(64, 64, Rgb([200u8, 100, 50])).save(f("d.tga")).unwrap();
-        let t = thumbnail(&f("a.png"), 256).unwrap();
+        let t = thumbnail(&f("a.png"), 256, true).unwrap();
         // Fully transparent pixels must still show their colour.
         assert_eq!((t.w, t.h, t.src_w, t.channels, t.bits, px(&t)), (256, 128, 1000, 4, 8, [200, 100, 50]));
-        let t = thumbnail(&f("b.tif"), 256).unwrap();
+        let t = thumbnail(&f("b.tif"), 256, true).unwrap();
         assert_eq!((t.channels, t.bits, t.float, px(&t)), (3, 16, false, [156, 78, 39]));
-        let t = thumbnail(&f("c.png"), 256).unwrap();
+        let t = thumbnail(&f("c.png"), 256, true).unwrap();
         assert_eq!((t.channels, t.bits, px(&t)), (1, 16, [200; 3]));
-        assert_eq!(px(&thumbnail(&f("d.tga"), 256).unwrap()), [200, 100, 50]);
+        assert_eq!(px(&thumbnail(&f("d.tga"), 256, true).unwrap()), [200, 100, 50]);
         assert_eq!(decoded_size(&f("a.png")), Some(1000 * 500 * 4 * 2));
+    }
+
+    #[test]
+    fn what_is_transparent() {
+        let d = tempfile::tempdir().unwrap();
+        let f = |n: &str| d.path().join(n);
+        // Half of it is seen; green is only where nothing is.
+        let leaf = ImageBuffer::from_fn(64, 64, |x, _| if x < 31 { Rgba([200u8, 0, 0, 255]) } else { Rgba([0, 255, 0, 0]) });
+        let deep = ImageBuffer::from_fn(64, 64, |x, _| if x < 31 { Rgba([51400u16, 0, 0, 65535]) } else { Rgba([0, 65535, 0, 0]) });
+        for n in ["leaf.png", "leaf_ORM.png"] {
+            leaf.save(f(n)).unwrap();
+        }
+        deep.save(f("deep.png")).unwrap();
+        for n in ["leaf.png", "deep.png"] {
+            let t = thumbnail(&f(n), 32, true).unwrap();
+            assert_eq!((t.alpha.len(), t.alpha[0], t.alpha[31]), (32 * 32, 255, 0));
+            // The edge is half as strong, and still red.
+            assert!(t.alpha[15].abs_diff(128) < 2 && t.rgb[45].abs_diff(200) < 2 && t.rgb[46] == 0, "{n} {} {:?}", t.alpha[15], &t.rgb[45..48]);
+        }
+        assert!(thumbnail(&f("leaf_ORM.png"), 32, true).unwrap().alpha.is_empty());
+        let t = thumbnail(&f("leaf.png"), 32, false).unwrap();
+        assert!(t.alpha.is_empty() && t.rgb[31 * 3 + 1] == 255);
+        for (n, a) in [("full.png", 255), ("none.png", 0)] {
+            ImageBuffer::from_pixel(8, 8, Rgba([200u8, 100, 50, a])).save(f(n)).unwrap();
+            let t = thumbnail(&f(n), 32, true).unwrap();
+            assert!(t.alpha.is_empty() && px(&t) == [200, 100, 50], "{n}");
+        }
     }
 
     #[test]
@@ -283,9 +350,9 @@ mod tests {
         for n in ["sky.exr", "Rock_Normal.exr"] {
             Image::from_channels((32, 32), SpecificChannels::rgb(v)).write().to_file(d.path().join(n)).unwrap();
         }
-        let t = thumbnail(&d.path().join("sky.exr"), 256).unwrap();
+        let t = thumbnail(&d.path().join("sky.exr"), 256, true).unwrap();
         assert_eq!((t.channels, t.bits, t.float), (3, 16, true));
         assert_eq!(px(&t), [188, 156, 0]);
-        assert_eq!(px(&thumbnail(&d.path().join("Rock_Normal.exr"), 256).unwrap()), [255, 128, 0]);
+        assert_eq!(px(&thumbnail(&d.path().join("Rock_Normal.exr"), 256, true).unwrap()), [255, 128, 0]);
     }
 }
