@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const FILE: &str = "menus.json";
 /// Of versions before the menus were apart. It is only read, so such a version still finds what it wrote.
 const OLD_FILE: &str = "menu.json";
-const VERSION: u32 = 5;
+const VERSION: u32 = 6;
 pub const LINE: &str = "-";
 /// Entries of Windows' own menu: what the program calls it, `|`, and its name with those of the menus above it.
 pub const WIN: &str = "win:";
@@ -21,6 +21,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("open-split", "分割ペインで開く", ""),
     ("quick", "クイックルック", ""),
     ("open-with", "プログラムから開く", ""),
+    ("pack", "チャンネルをパック…", ""),
     ("goto", "ファイルの場所を開く", ""),
     ("goto-tab", "ファイルの場所を新しいタブで開く", ""),
     ("cut", "切り取り", "Ctrl+X"),
@@ -79,7 +80,7 @@ pub enum Scene {
 /// Name in the file, name for the user, the row of icons, the entries, and those that are hidden at first.
 const SCENES: [(Scene, &str, &str, &str, &str, &str); 7] = [
     (Scene::File, "file", "ファイル", "cut copy rename delete",
-        "open quick open-with - tag favorite shelf collect - copy-path copy-var - to-copy to-move into-new - zip unpack unpack-here - reveal more properties",
+        "open quick open-with pack - tag favorite shelf collect - copy-path copy-var - to-copy to-move into-new - zip unpack unpack-here - reveal more properties",
         "paste terminal"),
     (Scene::Folder, "folder", "フォルダ", "cut copy rename delete",
         "open open-tab open-split - new-folder paste find-here - favorite shelf color - copy-path copy-var - to-copy to-move into-new - zip - reveal more properties",
@@ -88,13 +89,13 @@ const SCENES: [(Scene, &str, &str, &str, &str, &str); 7] = [
         "new-folder paste - undo redo - view sort refresh - select-all - copy-path copy-var - favorite shelf - reveal more properties",
         "terminal find-here"),
     (Scene::Many, "many", "複数選択", "cut copy rename delete",
-        "open - tag shelf collect - copy-path copy-var - to-copy to-move into-new - zip unpack unpack-here - reveal more properties",
+        "open pack - tag shelf collect - copy-path copy-var - to-copy to-move into-new - zip unpack unpack-here - reveal more properties",
         "favorite quick color"),
     (Scene::Outside, "outside", "外部フォルダ", "cut copy rename delete",
-        "open open-tab open-split quick open-with - into-project - favorite shelf - copy-path - to-copy to-move - zip unpack - reveal more properties - drop-root",
+        "open open-tab open-split quick open-with pack - into-project - favorite shelf - copy-path - to-copy to-move - zip unpack - reveal more properties - drop-root",
         "new-folder paste into-new unpack-here find-here terminal"),
     (Scene::Found, "found", "検索結果", "cut copy rename delete",
-        "open quick open-with - goto goto-tab - tag favorite shelf collect - copy-path copy-var - to-copy to-move - reveal more properties",
+        "open quick open-with pack - goto goto-tab - tag favorite shelf collect - copy-path copy-var - to-copy to-move - reveal more properties",
         "open-tab open-split zip unpack unpack-here into-new color terminal"),
     (Scene::Side, "side", "サイドバー", "",
         "open-tab open-split - tag-filter tag-name - label unfavorite - favorite shelf color - new-folder paste rename - name drop - copy-path copy-var - reveal more properties",
@@ -230,6 +231,14 @@ impl Set {
         }
     }
 
+    /// Behind the first of these that is there, or first of all.
+    fn add_after(&mut self, id: &str, after: &[&str]) {
+        if !self.has(id) {
+            let at = after.iter().find_map(|a| self.items.iter().position(|i| i.is(a))).map_or(0, |i| i + 1);
+            self.items.insert(at, Item::One(id.into()));
+        }
+    }
+
     /// Above "エクスプローラーで表示", or last.
     fn add_tool(&mut self, id: String) {
         if !self.has(&id) {
@@ -335,7 +344,7 @@ struct Old {
 const NEW: [(u32, &str, &[&str]); 3] = [(2, "favorite", &["shelf", "collect", "color"]), (3, "copy-path", &["copy-var"]), (4, "open", &["open-with"])];
 const OLD_ITEMS: &str = "open open-with open-tab quick - cut copy paste copy-path copy-var - rename tool:bru tool:powerrename delete - zip unpack unpack-here - favorite shelf collect color - reveal windows";
 const OLD_BLANK: &str = "new-folder paste - undo redo - select-all copy-path copy-var - reveal windows";
-const SHELF: &str = "open open-with open-tab quick - copy paste copy-path copy-var - zip unpack unpack-here - favorite collect color - reveal windows";
+const SHELF: &str = "open open-with pack open-tab quick - copy paste copy-path copy-var - zip unpack unpack-here - favorite collect color - reveal windows";
 
 const POWER_RENAME: &str = r"PowerToys\WinUI3Apps\PowerToys.PowerRename.exe";
 
@@ -407,7 +416,9 @@ impl From<Old> for Menu {
     fn from(o: Old) -> Self {
         let o = o.renewed();
         let scenes = Scene::ALL.into_iter().map(|s| (s.key().to_string(), o.set(s))).collect();
-        Self { version: VERSION, scenes, shelf: o.items, tools: o.tools, base: Base::default() }
+        let mut m = Self { version: VERSION, scenes, shelf: o.items, tools: o.tools, base: Base::default() };
+        m.renew_shelf();
+        m
     }
 }
 
@@ -435,6 +446,7 @@ impl Menu {
             Ok(Some(mut m)) => {
                 m.base = Base::of(&m);
                 m.fill();
+                m.renew();
                 return (m, None);
             }
             Ok(None) => {}
@@ -465,6 +477,25 @@ impl Menu {
         self.base = base;
         self.fill();
         r
+    }
+
+    /// What came after the file was written, beside what it belongs to.
+    fn renew(&mut self) {
+        if self.version >= VERSION {
+            return;
+        }
+        self.version = VERSION;
+        for s in [Scene::File, Scene::Many, Scene::Outside, Scene::Found] {
+            self.set_mut(s).add_after("pack", &["open-with", "open"]);
+        }
+        self.renew_shelf();
+    }
+
+    fn renew_shelf(&mut self) {
+        if !self.shelf.iter().any(|i| i == "pack") {
+            let at = self.shelf.iter().position(|i| i == "open-with").map_or(self.shelf.len(), |i| i + 1);
+            self.shelf.insert(at, "pack".into());
+        }
     }
 
     /// A file of another version may lack some.
@@ -779,10 +810,25 @@ mod tests {
         // Zip first, nothing about paths and no cutting; `open-with` was taken out.
         let m = old(4, "zip open - copy rename delete tool:bru - favorite quick reveal windows", "paste - reveal windows");
         let f = m.set(Scene::File);
-        assert_eq!(text(f), "zip open - tool:bru - favorite to-copy to-move into-new quick tag reveal more properties");
+        assert_eq!(text(f), "zip open - tool:bru - favorite to-copy to-move into-new quick pack tag reveal more properties");
         assert_eq!(f.icons, ["copy", "rename", "delete"]);
         assert!(["cut", "open-with", "copy-path", "tool:powerrename"].iter().all(|i| m.hidden(Scene::File).contains(&i.to_string())));
         assert!(text(m.set(Scene::Blank)).starts_with("paste"));
+    }
+
+    #[test]
+    fn what_came_later_is_put_beside_its_neighbours() {
+        // As version 5 wrote it, with an order of ones own.
+        let v5 = r#"{"version":5,"scenes":{"file":{"items":["quick","open-with","-","open","reveal"]},"many":{"items":["open","copy-path"]},"found":{"items":["reveal"]}},"shelf":["open","open-with","quick"],"tools":[]}"#;
+        let mut m: Menu = serde_json::from_str(v5).unwrap();
+        m.fill();
+        m.renew();
+        assert_eq!([Scene::File, Scene::Many, Scene::Found].map(|s| text(m.set(s))), ["quick open-with pack - open reveal", "open pack copy-path", "pack reveal"]);
+        assert!(m.set(Scene::Outside).has("pack") && !m.set(Scene::Folder).has("pack") && m.shelf == ["open", "open-with", "pack", "quick"]);
+        // Once it was taken out it stays out.
+        m.set_mut(Scene::File).drop_all("pack");
+        m.renew();
+        assert!(!m.set(Scene::File).has("pack"));
     }
 
     #[test]
@@ -813,7 +859,7 @@ mod tests {
         assert_eq!(s.shift((Part::Items, 1), (Part::Group(0), 0)), Some((Part::Group(0), 0)));
         assert_eq!(s.shift((Part::Items, 1), (Part::Items, 0)), Some((Part::Items, 0)));
         assert_eq!(s.shift((Part::Items, 0), (Part::Group(1), 9)), Some((Part::Group(0), 1)));
-        assert!(text(s).starts_with("G[quick open-with] - tag"), "{}", text(s));
+        assert!(text(s).starts_with("G[quick open-with] pack - tag"), "{}", text(s));
         assert!(s.shift((Part::Items, 0), (Part::Group(0), 0)).is_none() && s.shift((Part::Group(0), 0), (Part::Icons, 0)).is_none());
         assert_eq!(s.shift((Part::Icons, 0), (Part::More, 0)), Some((Part::More, 0)));
         m.show(Scene::File, "open");

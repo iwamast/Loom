@@ -604,6 +604,8 @@ pub struct Layout {
     pub window: Option<SavedWindow>,
     /// The window of a model.
     pub model: Option<SavedWindow>,
+    /// The window in which channels are packed.
+    pub pack: Option<SavedWindow>,
     /// What the surface of models looks like there: `materials`, `slots` or `colors`.
     pub paint: Option<String>,
     /// Whether there is something beside the picture, and which tab: `details`, `view` or `light`.
@@ -617,7 +619,7 @@ pub struct Layout {
 
 impl Default for Layout {
     fn default() -> Self {
-        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None, model: None, paint: None, model_panel: true, model_tab: None, loops: true, speed: 1.0, bones: false }
+        Self { side: 220.0, details: 316.0, details_open: true, closed: vec![], order: vec![], hidden: vec![], shelf_open: true, window: None, model: None, pack: None, paint: None, model_panel: true, model_tab: None, loops: true, speed: 1.0, bones: false }
     }
 }
 
@@ -634,7 +636,7 @@ impl Layout {
         l.details = if l.details.is_finite() { l.details.clamp(240.0, 520.0) } else { d.details };
         l.speed = if [0.25, 0.5, 2.0].contains(&l.speed) { l.speed } else { d.speed };
         let sane = |w: &SavedWindow| [w.x, w.y, w.width, w.height].iter().all(|v| v.is_finite()) && w.width >= 300.0 && w.height >= 200.0;
-        (l.window, l.model) = (l.window.filter(sane), l.model.filter(sane));
+        (l.window, l.model, l.pack) = (l.window.filter(sane), l.model.filter(sane), l.pack.filter(sane));
         l
     }
 

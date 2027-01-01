@@ -276,3 +276,97 @@ pub const DOUBLED: &str = "{} が 2 つ以上の行にあります。1 つの行
 pub const NO_ENDS: &str = "末尾が空の行は、保存すると消えます";
 pub const DIRECTX: &str = "DirectX";
 pub const OPENGL: &str = "OpenGL";
+
+// ───── チャンネルをパック：入口と画面 ─────
+pub const PACK: &str = "チャンネルをパック";
+pub const PACK_TYPE: &str = "詰め方";
+/// 末尾と、R・G・B・A の中身
+pub const PACK_KIND: &str = "{}（{}）";
+pub const PACK_FREE: &str = "自由";
+/// 「自由」の名前の末尾。末尾の表に型が 1 つもないときだけ使う
+pub const PACK_END: &str = "_Packed";
+pub const PACK_END_LABEL: &str = "末尾";
+pub const PACK_HELP: &[&str] = &[
+    "複数の画像を、R・G・B・A の各チャンネルに入れて 1 枚にします。元の画像は変わりません。",
+    "画像は、Loom の一覧やシェルフ、エクスプローラーから行へドロップできます。行以外の所へ落とすと、ファイル名の末尾から合う行に入ります。",
+    "「詰め方」は、設定の「テクスチャの末尾」の表から作られます。",
+    "数値はそのまま移します。UE に取り込んだ後は、テクスチャの sRGB をオフにしてください。",
+];
+pub const PACK_DROP: &str = "ここに画像をドロップ";
+pub const PACK_SWAP: &str = "入れ替える";
+pub const PACK_UNUSED: &str = "使わない";
+pub const PACK_VALUE_LABEL: &str = "値";
+pub const PACK_BROWSE: &str = "画像を選ぶ";
+pub const PACK_OUT: &str = "画像を外す";
+pub const PACK_USE_A: &str = "A チャンネルを使う";
+pub const PACK_TAKES: &str = "元の画像の、どのチャンネルを使うか";
+pub const PACK_NO_A: &str = "この画像に A はありません";
+/// 幅、高さ、ビット数
+pub const PACK_FACTS: &str = "{} × {}　{}bit";
+pub const PACK_LOADING: &str = "読み込み中…";
+pub const PACK_CUT: &str = "0〜1 の外の値は切れます";
+pub const PACK_IDLE: &str = "未使用の画像";
+pub const IDLE_UNKNOWN: &str = "中身が分からない";
+pub const IDLE_PACKED: &str = "パック済み";
+pub const IDLE_FULL: &str = "行が埋まっている";
+pub const IDLE_NO_ROW: &str = "合う行がない";
+pub const IDLE_OUT: &str = "外した";
+
+// ───── チャンネルをパック：保存 ─────
+pub const PACK_FILE: &str = "名前";
+pub const PACK_PLACE: &str = "場所";
+pub const PACK_PICK_PLACE: &str = "保存する場所を選ぶ";
+pub const PACK_SIZE: &str = "大きさ";
+/// 出力の大きさ。まだ分からないときは空
+pub const PACK_LARGEST: &str = "最大の画像に合わせる {}";
+pub const PACK_WAS_16: &str = "元は 16bit";
+pub const PACK_THERE: &str = "同じ名前あり";
+pub const PACK_NUMBER: &str = "番号を付ける";
+pub const PACK_REPLACE: &str = "置き換える";
+pub const PACK_IS_OWN: &str = "元の画像は置き換えられません";
+pub const PACK_SAVE: &str = "保存";
+pub const PACK_SAVE_MANY: &str = "{} セットを保存";
+pub const PACK_STOP: &str = "中止";
+pub const PACK_STOPPING: &str = "中止しています…";
+/// 終わった数、全部の数、今の名前
+pub const PACK_PROGRESS: &str = "{} / {}　{}";
+pub const PACK_REPLACE_TITLE: &str = "ファイルの置き換え";
+pub const PACK_REPLACE_ASK: &str = "「{}」を置き換えます。今のファイルはごみ箱に入ります。";
+pub const PACK_REPLACE_MANY: &str = "{} 個のファイルを置き換えます。今のファイルはごみ箱に入ります。";
+pub const PACK_CLOSE_TITLE: &str = "保存の途中です";
+pub const PACK_CLOSE_ASK: &str = "中止して閉じますか？ 保存し終えたファイルは残ります。";
+pub const PACK_CLOSE: &str = "中止して閉じる";
+pub const PACK_STAY: &str = "続ける";
+/// 本体の下の知らせ
+pub const PACK_SAVED: &str = "「{}」を保存しました";
+pub const PACK_SAVED_MANY: &str = "{} 枚を保存しました";
+pub const PACK_SAVED_SOME: &str = "{} 枚を保存しました。保存できなかったもの {}";
+pub const PACK_STOPPED: &str = "中止しました。保存したもの {} 枚";
+
+// ───── チャンネルをパック：エラーの欄 ─────
+/// R・G・B・A のどれか
+pub const PACK_TAKE: &str = "{}：チャンネルを選んでください";
+pub const PACK_UNREAD: &str = "{}：画像を読めません";
+pub const PACK_SHAPE: &str = "{}：縦横の比が違います";
+pub const PACK_VALUE: &str = "{}：値は 0〜1 で入れてください";
+pub const PACK_NAME: &str = "名前に使えない文字があります";
+pub const PACK_NO_FOLDER: &str = "場所が見つかりません";
+pub const PACK_FAILED: &str = "保存できませんでした：{}";
+pub const PACK_CHANGED: &str = "同じ名前のファイルが、確認の後に変わりました";
+pub const PACK_NOT_PICTURE: &str = "{} は、読めない形式です";
+/// 複数のセットのとき。セットの名前と、上の言葉
+pub const PACK_OF_SET: &str = "{}：{}";
+/// 行の、ファイル名の下
+pub const PACK_TAKE_ROW: &str = "チャンネルを選ぶ";
+pub const PACK_SHAPE_ROW: &str = "縦横の比が違う {}×{}";
+pub const PACK_FIRST_SWITCH: &str = "チャンネルをパックの保存が終わるか、中止してから切り替えてください";
+pub const PACK_FIRST_UNLIST: &str = "チャンネルをパックの保存が終わるか、中止してから外してください";
+pub const PACK_NO_WINDOW: &str = "チャンネルをパックのウィンドウを開けません";
+pub const PACK_BROKEN: &str = "壊れているか、読めない形式です";
+pub const PACK_GONE: &str = "ファイルが見つかりません";
+
+// ───── チャンネルをパック：複数のセット ─────
+pub const PACK_LACKS: &str = "{} なし";
+pub const PACK_NO_PICTURES: &str = "画像がありません";
+pub const PACK_NO_NAME: &str = "名前がありません";
+pub const PACK_BAD: &str = "作れないもの {}";

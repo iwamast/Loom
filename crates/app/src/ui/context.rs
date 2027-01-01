@@ -508,6 +508,7 @@ impl Main {
                 "unfavorite" | "label" => on == On::Favorite,
                 "windows" => movable && matches!(on, On::Shelf(_)),
                 "open-with" => movable && !dir,
+                "pack" => movable && kinds.iter().all(|k| k.0 == Kind::Image),
                 "copy" | "reveal" => movable,
                 _ => false,
             };
@@ -519,6 +520,7 @@ impl Main {
             "open" => one && (dir || movable) || on == On::Items && kinds.iter().any(|k| k.0 != Kind::Dir),
             "open-tab" | "open-split" => dir,
             "open-with" => one && !dir && movable,
+            "pack" => movable && !kinds.is_empty() && kinds.iter().all(|k| k.0 == Kind::Image),
             "goto" | "goto-tab" => (one || lone) && movable && (on == On::Items && self.tabs.cur().flat() || on == On::Favorite && !dir),
             "quick" => on == On::Items && (one || lone) && !dir,
             "cut" | "delete" => movable && !link && !root,
@@ -977,6 +979,7 @@ impl Main {
                 self.find_apps(&one, cx);
                 self.open_context(On::OpenWith, vec![one], c.at, window, cx);
             }
+            "pack" => self.pack_rels(c.rels.clone(), cx),
             "with-ask" => self.launch(&one, How::Ask, cx),
             "goto" => self.show_in_folder(lone.unwrap_or(one), window, cx),
             "open-tab" => self.open_tab(one, cx),

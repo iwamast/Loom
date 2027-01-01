@@ -9,6 +9,7 @@ mod launch;
 mod listing;
 mod menu;
 mod outside;
+mod pack;
 mod pictures;
 mod settings;
 mod shellicon;

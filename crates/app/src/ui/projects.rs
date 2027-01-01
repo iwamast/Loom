@@ -88,6 +88,8 @@ impl Main {
             Some("ファイルの処理が終わってから外してください")
         } else if self.ue.taking() {
             Some("UE マテリアルの取得が終わるか、中止してから外してください")
+        } else if self.packing.get() {
+            Some(words::PACK_FIRST_UNLIST)
         } else {
             None
         }
@@ -139,7 +141,7 @@ impl Main {
     }
 
     /// As at the start of the app, without any project.
-    fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_project(window, cx);
         // Another one may be on its way: not any more.
         self.opening += 1;

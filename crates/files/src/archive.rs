@@ -108,10 +108,14 @@ fn to_local(t: SystemTime) -> Option<zip::DateTime> {
 
 // ---- a hidden folder for half-finished work ----
 
-struct Temp(PathBuf);
+pub(crate) struct Temp(PathBuf);
 
 impl Temp {
-    fn new(parent: &Path) -> std::io::Result<Self> {
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn new(parent: &Path) -> std::io::Result<Self> {
         static N: AtomicU32 = AtomicU32::new(0);
         let pc = format!("{TEMP}{}-", std::env::var("COMPUTERNAME").unwrap_or_default());
         // What a crash left behind here: ours, from this PC, and its process is gone.

@@ -347,6 +347,13 @@ impl Ends {
         self.row(self.split(name, &mut String::new()).1.map(|e| e.0))
     }
 
+    /// A name without what says what is in the picture, and without what it is a file of. All of it if the table does not
+    /// know its end.
+    pub fn stem<'a>(&self, name: &'a str) -> &'a str {
+        let (len, end) = self.split(name, &mut String::new());
+        if end.is_some() { &name[..len] } else { name.rsplit_once('.').map_or(name, |n| n.0) }
+    }
+
     /// The sets among files, each with its pictures in the order in which they are shown.
     pub fn sets(&self, all: &[&Entry]) -> Vec<Vec<Part>> {
         let mut low = String::new();
@@ -553,6 +560,13 @@ mod tests {
         assert_eq!(with_end(&t, "_Nrml", &t[1])[1].ends.last().unwrap(), "_Nrml");
         what.hold(0, Holds::Normal);
         assert_eq!(what.channels, [Holds::Normal, Holds::Nothing, Holds::Nothing, Holds::Nothing]);
+    }
+
+    #[test]
+    fn names_without_their_ends() {
+        let t = Ends::default();
+        let all = ["T_Rock_Roughness.png", "T_Rock_ORM.PNG", "RockMask.png", "T_岩_AO.v2.tga", "T_Rock_AO_2k.png", "a_2k_Roughness.png", "_AO.png", "plain", "x.y_R.png"];
+        assert_eq!(all.map(|n| t.stem(n)), ["T_Rock", "T_Rock", "RockMask", "T_岩_AO.v2", "T_Rock", "a", "_AO", "plain", "x.y"]);
     }
 
     #[test]

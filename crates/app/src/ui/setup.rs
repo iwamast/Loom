@@ -329,6 +329,9 @@ impl Main {
         self.ready_logged = false;
         window.refresh();
         self.redraw_models(cx);
+        if let Some(h) = self.pack {
+            let _ = h.update(cx, |_, _, cx| cx.notify());
+        }
         cx.notify();
     }
 
@@ -813,7 +816,7 @@ impl Main {
         let (mine, c) = clio_catalog::config_dir().map_or_else(|e| (Store::default(), Some(format!("{e:#}"))), |d| Store::load(&d));
         self.mine = mine;
         self.recent = Recent::load();
-        self.layout = Layout { window: self.layout.window, model: self.layout.model, ..Layout::load() };
+        self.layout = Layout { window: self.layout.window, model: self.layout.model, pack: self.layout.pack, ..Layout::load() };
         self.saved_layout = self.layout.clone();
         self.look_changed(window, cx);
         filter::use_exts(&self.set.kinds);

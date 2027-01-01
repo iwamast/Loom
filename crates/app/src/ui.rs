@@ -7,6 +7,7 @@ mod dialog;
 mod drop;
 mod editor;
 mod ends;
+mod pack;
 mod files;
 mod find;
 mod finder;
@@ -198,6 +199,10 @@ pub struct Main {
     quick: quick::QuickLook,
     /// Windows of models, the newest last.
     models: Vec<WindowHandle<model::ModelWindow>>,
+    /// The window in which channels are packed, whether it is on its way, and whether it is making something.
+    pack: Option<WindowHandle<pack::PackWindow>>,
+    pack_coming: bool,
+    packing: Rc<Cell<bool>>,
     /// What the window that is being opened is to show, and the list around it.
     coming: Option<(model::Item, Vec<String>)>,
     /// This window itself.
@@ -315,7 +320,10 @@ impl Main {
         })
         .detach();
         // They belong to this one.
-        cx.on_release(|m, cx| m.close_models(cx)).detach();
+        cx.on_release(|m, cx| {
+            m.close_models(cx);
+            m.close_pack(cx);
+        }).detach();
         let me = cx.entity().downgrade();
         window.on_window_should_close(cx, move |w, cx| {
             me.update(cx, |m, cx| {
@@ -381,7 +389,7 @@ impl Main {
             #[cfg(test)]
             launched: vec![],
             asks: [None, None], drag: None, sent_visible: Default::default(),
-            pending: 0, quick: Default::default(), models: vec![], coming: None, home: Window::window_handle(window), ready_logged: false,
+            pending: 0, quick: Default::default(), models: vec![], pack: None, pack_coming: false, packing: Rc::default(), coming: None, home: Window::window_handle(window), ready_logged: false,
             files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, ue, set_light: Default::default(), arranging: false, part: None, homeless, moving: false, context: None, picker: None, dots: 1.0, tall: px(480.0), carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
         };
         filter::use_exts(&m.set.kinds);
@@ -433,6 +441,10 @@ impl Main {
             self.note = Some("UE マテリアルの取得が終わるか、中止してから切り替えてください".into());
             return cx.notify();
         }
+        if self.packing.get() {
+            self.note = Some(words::PACK_FIRST_SWITCH.into());
+            return cx.notify();
+        }
         self.opening += 1;
         let ticket = self.opening;
         self.projects.opens = Some(root.clone());
@@ -463,6 +475,7 @@ impl Main {
         self.keep_opened();
         self.close_quick(cx);
         self.close_models(cx);
+        self.close_pack(cx);
         self.set_light = Default::default();
         self.forget_materials();
         self.forget_undo();
@@ -1063,6 +1076,7 @@ impl Main {
         match id {
             "quick" => self.open_quick(false, cx),
             "rename" => self.rename_selected(window, cx),
+            "pack" => self.pack_chosen(cx),
             "new-folder" if self.loaded => self.new_folder(&self.tabs.cur().p.folder.clone(), cx),
             "copy-path" => self.copy_paths(&sel, cx),
             "copy-var" => self.copy_var(&sel, window, cx),
