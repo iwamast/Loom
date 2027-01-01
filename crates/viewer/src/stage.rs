@@ -1208,6 +1208,51 @@ mod tests {
         }
     }
 
+    /// `CLIO_FULL`: a model, and a base color, a normal map and an ORM for all of it, with | between them. Times of one
+    /// picture with the base color alone and with everything, without a panorama and with one.
+    #[test]
+    #[ignore]
+    fn times_of_surfaces() {
+        let v = std::env::var("CLIO_FULL").unwrap();
+        let v: Vec<&std::path::Path> = v.split('|').map(AsRef::as_ref).collect();
+        let g = Gpu::new().unwrap();
+        let (pipes, letters, size) = (Pipes::new(&g), Letters::new(&g, "Inter"), (1920, 1080));
+        let m = upload(&g, &clio_media::model::load(v[0]).unwrap(), None).unwrap();
+        m.lean(&g, &clio_media::tangent::read(v[0]).unwrap());
+        let wants = [crate::skin::Want { color: true, ..Default::default() }, crate::skin::Want { normal: true, ..Default::default() }, crate::skin::Want { planes: [true, true, true, false], ..Default::default() }];
+        let skins: Vec<_> = v[1..4].iter().zip(wants).map(|(p, w)| {
+            let t = std::time::Instant::now();
+            let s = crate::skin::load(&g, p, w).unwrap();
+            println!("{} ms {}", t.elapsed().as_millis(), p.display());
+            Some(std::sync::Arc::new(s))
+        }).collect();
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("s.hdr");
+        spot(&f, 0.75, 0.5, [60.0, 60.0, 60.0]);
+        let sky = crate::skin::panorama(&g, &f).unwrap().0;
+        let n = m.materials.len();
+        let ch = |channel| Some(clio_viewer::Channel { file: 2, channel, inverted: false });
+        let full = clio_viewer::Fabric { normal: Some((1, false)), ao: ch(0), rough: ch(1), metal: ch(2), ..Default::default() };
+        let to = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        for sky in [None, Some(&sky)] {
+            for fabric in [Default::default(), full.clone()] {
+                let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &skins, &vec![Some(clio_viewer::Cover::Picture(0)); n], &vec![fabric; n], true, Paint::Materials);
+                let stage = Stage { paint: Paint::Materials, light: clio_viewer::Light { image: sky.map(|_| f.clone()), ..Default::default() }, ..Default::default() };
+                let (mut targets, mut cam, mut v) = (None, Orbit::default(), vec![]);
+                cam.frame(m.center(), m.radius() * 0.6, size);
+                for _ in 0..200 {
+                    let t = std::time::Instant::now();
+                    cam.rotate(Vec2::new(8.0, 0.0));
+                    pipes.draw(&g, &to.create_view(&Default::default()), size, &mut targets, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky, pose: None });
+                    g.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                    v.push(t.elapsed().as_secs_f32() * 1000.0);
+                }
+                v.sort_by(f32::total_cmp);
+                println!("panorama {} everything {}: {:.2} ms (95 of 100 under {:.2})", sky.is_some(), dress.is_full(), v[100], v[190]);
+            }
+        }
+    }
+
     /// `CLIO_TIMES`: models, with | between them. Times to read, to hand over and to draw one picture.
     #[test]
     #[ignore]

@@ -422,4 +422,54 @@ mod tests {
         // Not its end, not a whole one, or one that a longer one comes before.
         assert!(!fits(&t, "_Glos", "a_Gloss.png", &what) && !fits(&t, "", "a_Gloss.png", &what) && !fits(&t, "_GL", "a_Normal_GL.png", &what));
     }
+
+    /// `CLIO_MODELS`: a folder that is only read. Which models have more than a base color, as their files say it.
+    #[test]
+    #[ignore]
+    fn real_models() {
+        use clio_catalog::{Entry, Kind, Meta, ThumbState};
+        let root = PathBuf::from(std::env::var("CLIO_MODELS").unwrap());
+        fn walk(root: &std::path::Path, d: &std::path::Path, out: &mut Vec<Entry>) {
+            for e in std::fs::read_dir(d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(root, &p, out);
+                } else if let Some(rel) = crate::pictures::inside(&p, root) {
+                    let kind = Kind::of(&rel);
+                    out.push(Entry { rel, kind, size: 1, mtime: 0, key: 0, thumb: ThumbState::None, meta: Meta::default(), added: 0, online: false });
+                }
+            }
+        }
+        let mut all = vec![];
+        walk(&root, &root, &mut all);
+        let t = Ends::default();
+        let (mut models, mut with, mut slots, mut odd) = (0, 0, 0, 0);
+        for e in all.iter().filter(|e| e.kind == Kind::Mesh) {
+            let path = root.join(&e.rel);
+            let Ok(m) = clio_media::model::load(&path) else { continue };
+            models += 1;
+            let mut said = vec![];
+            for x in &m.materials {
+                let Some(n) = x.base.map(|b| &m.textures[b as usize]) else { continue };
+                let n = &clio_viewer::Texture { rel: n.rel.clone(), abs: n.abs.clone() };
+                let name = crate::pictures::last(n).to_ascii_lowercase();
+                let same: Vec<String> = all.iter().filter(|f| f.name().eq_ignore_ascii_case(&name)).map(|f| f.rel.clone()).collect();
+                let crate::pictures::Found::Here(p) = crate::pictures::find(&root, &path, e.parent(), n, &same) else { continue };
+                let Some(rel) = crate::pictures::inside(&p, &root) else { continue };
+                let Some(own) = all.iter().find(|f| f.rel.eq_ignore_ascii_case(&rel)) else { continue };
+                let folder: Vec<&Entry> = all.iter().filter(|f| f.parent() == own.parent()).collect();
+                let kin = t.kin(&folder, folder.iter().position(|f| f.rel == own.rel).unwrap());
+                slots += 1;
+                odd += usize::from(!kin.strays.is_empty());
+                if kin.parts.len() > 1 || !kin.strays.is_empty() {
+                    said.push(format!("   {} {}: {}{}", x.name, own.name(), kin.parts.iter().map(|p| t.role(p.row)).collect::<Vec<_>>().join(", "), kin.strays.iter().map(|p| format!(" ?{}", folder[p.at].name())).collect::<String>()));
+                }
+            }
+            if !said.is_empty() {
+                with += 1;
+                println!("{}\n{}", e.rel, said.join("\n"));
+            }
+        }
+        println!("{models} models, {with} with more; {slots} materials with a picture, {odd} with unknown ones");
+    }
 }
