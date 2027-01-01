@@ -21,7 +21,7 @@ impl Checks {
         let d = &g.device;
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(concat!(include_str!("stage.wgsl"), include_str!("checks.wgsl")).into()) });
         #[cfg(test)]
-        for m in pollster::block_on(shader.get_compilation_info()).messages {
+        if let Some(m) = pollster::block_on(shader.get_compilation_info()).messages.first() {
             panic!("{m:?}");
         }
         use wgpu::VertexStepMode::{Instance, Vertex};

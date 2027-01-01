@@ -32,6 +32,15 @@ fn mark(root: &Path) -> String {
     format!("{:08x}", crate::fnv1a(&[root.to_string_lossy().to_lowercase().as_bytes()]) as u32)
 }
 
+/// What the project at `root` is called. Nothing if the folder is not there. Can take long.
+pub fn name_at(root: &Path) -> Option<String> {
+    root.is_dir().then(|| read_json::<SharedConfig>(&root.join(SHARED)).ok().flatten().and_then(|c| c.name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| folder_name(root)))
+}
+
+pub fn folder_name(root: &Path) -> String {
+    root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
 /// Whether `key` names the folders of the project at `root`.
 pub fn is_key_of(key: &str, root: &Path) -> bool {
     key.rsplit_once('_').is_some_and(|k| k.1 == mark(root))
@@ -504,6 +513,7 @@ impl Project {
             shared,
         };
         std::fs::create_dir_all(p.cache_dir.join("thumbs"))?;
+        crate::home::write_place(&p.cache_dir, &p.root);
         Ok(p)
     }
 
@@ -646,17 +656,89 @@ impl Recent {
     pub fn load() -> Self {
         Self::file().and_then(|f| read_json(&f)).ok().flatten().unwrap_or_default()
     }
+
+    /// Whether another window has changed the list since.
+    pub fn news(&self) -> Option<Self> {
+        Self::file().and_then(|f| read_json::<Self>(&f)).ok().flatten().filter(|n| n.roots != self.roots)
+    }
+
+    /// Changes the list as it is in the file now: other windows write it, too.
+    fn change<R>(&mut self, f: impl FnOnce(&mut Vec<PathBuf>) -> Option<R>) -> Result<Option<R>> {
+        let file = Self::file()?;
+        let _lock = lock(&file)?;
+        // One that cannot be read is replaced by what is known here.
+        if let Ok(now) = read_json::<Self>(&file) {
+            self.roots = now.unwrap_or_default().roots;
+        }
+        let mut v = self.roots.clone();
+        let Some(r) = f(&mut v) else { return Ok(None) };
+        write_json(&file, &Self { roots: v.clone() })?;
+        self.roots = v;
+        Ok(Some(r))
+    }
+
     pub fn push(&mut self, root: &Path) -> Result<()> {
-        self.roots.retain(|r| r != root);
-        self.roots.insert(0, root.to_path_buf());
-        self.roots.truncate(10);
-        write_json(&Self::file()?, self)
+        self.change(|v| {
+            v.retain(|r| r != root);
+            v.insert(0, root.to_path_buf());
+            Some(())
+        })?;
+        Ok(())
+    }
+
+    /// Takes a project out of the list and nothing else. Returns its place, if it was there.
+    pub fn remove(&mut self, root: &Path) -> Result<Option<usize>> {
+        let at = self.change(|v| {
+            let at = v.iter().position(|r| r == root)?;
+            v.remove(at);
+            Some(at)
+        })?;
+        if at.is_some() {
+            // Its cache may be older than the note in it.
+            crate::home::note_place(&base_roots()?.1, root);
+        }
+        Ok(at)
+    }
+
+    /// Back to where it was.
+    pub fn restore(&mut self, root: &Path, at: usize) -> Result<()> {
+        self.change(|v| (!v.iter().any(|r| r == root)).then(|| v.insert(at.min(v.len()), root.to_path_buf())))?;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_list_of_projects() {
+        let d = tempfile::tempdir().unwrap();
+        use_data_dir(d.path());
+        let p = |i: usize| PathBuf::from(format!("X:/P{i}"));
+        // Written by an older version.
+        std::fs::create_dir_all(d.path().join("Roaming")).unwrap();
+        std::fs::write(d.path().join("Roaming/recent.json"), r#"{"roots":["X:/P0"]}"#).unwrap();
+        let (mut a, mut b) = (Recent::load(), Recent::load());
+        (1..15).for_each(|i| a.push(&p(i)).unwrap());
+        assert_eq!((a.roots.len(), &a.roots[0], &a.roots[14]), (15, &p(14), &p(0)));
+        // Two windows: neither brings back what the other took out, nor loses what it added.
+        assert_eq!(b.news().unwrap().roots, a.roots);
+        assert_eq!(a.remove(&p(12)).unwrap(), Some(2));
+        b.push(&p(20)).unwrap();
+        assert!(!b.roots.contains(&p(12)) && b.roots.len() == 15);
+        assert_eq!((b.remove(&p(12)).unwrap(), b.remove(&p(13)).unwrap()), (None, Some(2)));
+        b.restore(&p(13), 2).unwrap();
+        b.restore(&p(13), 0).unwrap();
+        a.restore(&p(99), 99).unwrap();
+        assert_eq!((&a.roots[..3], a.roots.last()), (&[p(20), p(14), p(13)][..], Some(&p(99))));
+        assert_eq!(Recent::load().roots, a.roots);
+        // Damaged: what is known here stays.
+        std::fs::write(d.path().join("Roaming/recent.json"), "{ broken").unwrap();
+        assert!(a.news().is_none());
+        a.push(&p(1)).unwrap();
+        assert_eq!((Recent::load().roots.len(), &a.roots[0]), (16, &p(1)));
+    }
 
     #[test]
     fn light_in_the_shared_file() {

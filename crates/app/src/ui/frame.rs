@@ -175,7 +175,8 @@ impl Main {
             .id("menu-list")
             .occlude()
             .w(s(width))
-            .max_h(s(420.0))
+            // In a low window with everything enlarged, less.
+            .max_h(s(420.0).min(self.tall - px(12.0)))
             .overflow_y_scroll()
             .py(s(4.0))
             .bg(rgb(t.raised))
@@ -399,6 +400,7 @@ impl Render for Main {
             window.on_next_frame(move |_, _| log(|| format!("result shown after {:.0} ms", t.elapsed().as_secs_f64() * 1e3)));
         }
         self.dots = window.scale_factor();
+        self.tall = window.viewport_size().height;
         let begun = std::time::Instant::now();
         let timed = [Drag::Width, Drag::ShelfEdge, Drag::Column, Drag::Tab, Drag::SideRow].iter().any(|d| self.drag == Some(*d));
         QUIET.set(self.context.is_some() || self.menu != Menu::None || self.carry.is_some() || matches!(self.drag, Some(Drag::Column | Drag::Tab | Drag::Shelf)) || self.help.is_open());

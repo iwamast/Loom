@@ -715,12 +715,6 @@ impl Main {
     }
 
     /// In place of the panes while no project is open.
-    pub(super) fn welcome(&self, cx: &mut Context<Self>) -> Div {
-        let hint = if self.opening > 0 && self.error.is_none() { "開いています…" } else { "プロジェクトのフォルダを選んでください" };
-        div().size_full().flex().flex_col().gap(s(12.0)).items_center().justify_center().bg(rgb(th().pane)).quiet(th().dim).child(hint)
-            .child(button("pick", "フォルダを開く…").on_click(cx.listener(|m, _, w, cx| m.pick_folder(w, cx))))
-    }
-
     pub(super) fn pane(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = th();
         let (w, h) = self.pane_size(i, window);

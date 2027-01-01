@@ -12,7 +12,7 @@ pub use home::{Cache, caches, copy_home, drop_cache_of, first_place, places, tar
 pub use kept::{BAR, Excluded, GAP, ROOT, Seen, View, is_bar, is_program, Collection, Collections, Cond, External, Folders, Kept, Look, MyFilter, MyFilters, Place, Rule, ShelfItem, ShelfTab, Shelves, Space, Spaces, UeFilters, Opened, Visit, Store, shift};
 pub use marks::{Done, Favorite, Marks, Retag, Trail};
 pub use sets::{EndRow, Ends, Holds, Kin, Part, Source, doubled, first_table, read_ends, sources, with_end};
-pub use project::{is_key_of, Layout, PanePref, TabPref, Prefs, Project, ShelfPane, Recent, SavedWindow, Scope, ModelLight, SHARED, SharedConfig, SortKey, ViewMode, save_light, save_ends, save_shared, save_ue_project, change_json, UePref, valid_variable, data_roots, config_dir, load_config, outside, save_config, use_data_dir, Base};
+pub use project::{folder_name, is_key_of, name_at, Layout, PanePref, TabPref, Prefs, Project, ShelfPane, Recent, SavedWindow, Scope, ModelLight, SHARED, SharedConfig, SortKey, ViewMode, save_light, save_ends, save_shared, save_ue_project, change_json, UePref, valid_variable, data_roots, config_dir, load_config, outside, save_config, use_data_dir, Base};
 
 /// Stable across runs and Rust versions, unlike `DefaultHasher`.
 pub(crate) fn fnv1a(parts: &[&[u8]]) -> u64 {

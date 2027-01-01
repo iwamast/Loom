@@ -370,7 +370,7 @@ impl Gpu {
         self.bend[n].get_or_init(|| {
             let module = &self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("bend.wgsl").into()) });
             #[cfg(test)]
-            for m in pollster::block_on(module.get_compilation_info()).messages {
+            if let Some(m) = pollster::block_on(module.get_compilation_info()).messages.first() {
                 panic!("{m:?}");
             }
             self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: None, layout: None, module, entry_point: Some(entry), compilation_options: Default::default(), cache: None })
