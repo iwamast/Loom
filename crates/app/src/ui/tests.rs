@@ -2,7 +2,7 @@
 use super::dialog::{Dialog, Link};
 use super::sidebar::SideRow;
 use super::*;
-use clio_files::Choice;
+use loom_files::Choice;
 use core::prelude::v1::test;
 use std::fs;
 use std::path::Path;
@@ -12,7 +12,7 @@ mod moved;
 mod pack;
 mod waiting;
 
-const PREFIX: &str = "clio-ui-test-";
+const PREFIX: &str = "loom-ui-test-";
 
 struct Ui<'a> {
     dir: tempfile::TempDir,
@@ -48,14 +48,14 @@ fn ui<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> Ui<'a> {
     // For threads other than this one, so that nothing ever gets to the user's own data.
     static DATA: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
     DATA.get_or_init(|| {
-        let d = tempfile::Builder::new().prefix("clio-ui-data-").tempdir().unwrap();
-        unsafe { std::env::set_var("CLIOTHECA_DATA_DIR", d.path()) };
+        let d = tempfile::Builder::new().prefix("loom-ui-data-").tempdir().unwrap();
+        unsafe { std::env::set_var("LOOM_DATA_DIR", d.path()) };
         d
     });
     cx.executor().allow_parking();
     let dir = tempfile::Builder::new().prefix(PREFIX).tempdir().unwrap();
     // Each test has settings of its own: they run side by side.
-    clio_catalog::use_data_dir(&dir.path().join("Data"));
+    loom_catalog::use_data_dir(&dir.path().join("Data"));
     let root = PathBuf::from(dir.path().canonicalize().unwrap().to_string_lossy().trim_start_matches(r"\\?\")).join("Proj");
     for (i, f) in files.iter().enumerate() {
         put(&root.join(f), &format!("{i}"));
@@ -67,7 +67,7 @@ fn ui<'a>(cx: &'a mut TestAppContext, files: &[&str]) -> Ui<'a> {
     u.until("loaded", |m| m.loaded && m.indexed);
     u.main.update(u.cx, |m, cx| {
         // For every folder that nothing else is said about.
-        m.folders.edit(|f| f.set_view(None, clio_catalog::View { view: Some(ViewMode::List), ..Default::default() })).unwrap();
+        m.folders.edit(|f| f.set_view(None, loom_catalog::View { view: Some(ViewMode::List), ..Default::default() })).unwrap();
         m.tabs.cur_mut().p.view = ViewMode::List;
         cx.notify();
     });
@@ -675,7 +675,7 @@ fn search_and_filters_apart(cx: &mut TestAppContext) {
     u.settle();
     assert_eq!(rule(&mut u), (None, false, 0, "tree".into()));
     // An old file knows nothing of it: only the folder.
-    assert!(!serde_json::from_str::<clio_catalog::PanePref>(r#"{"deep":true}"#).unwrap().below);
+    assert!(!serde_json::from_str::<loom_catalog::PanePref>(r#"{"deep":true}"#).unwrap().below);
 }
 
 impl Ui<'_> {
@@ -852,7 +852,7 @@ fn the_shelf_in_parts(cx: &mut TestAppContext) {
     // What the version before has written: all of it is open in one part.
     u.main.update(u.cx, |m, cx| {
         for (n, v) in [("い", ["A", "B"]), ("ろ", ["C", "D"])] {
-            let places: Vec<_> = v.iter().map(|r| clio_catalog::Place::of(&m.entries[*r])).collect();
+            let places: Vec<_> = v.iter().map(|r| loom_catalog::Place::of(&m.entries[*r])).collect();
             m.shelves.edit(|s| {
                 let id = s.add_tab();
                 s.rename_tab(id, n);
@@ -1623,7 +1623,7 @@ fn links_out_of_the_project(cx: &mut TestAppContext) {
     u.listed(&[&rel("Rocks/Deep"), &rel("Rocks/r1.txt")]);
     assert_eq!(u.main.read_with(u.cx, |m, _| m.external.dirs.clone()), [rel("Rocks")]);
     // No such drive.
-    let far = "//clio-no-such-host/share/a.png".to_string();
+    let far = "//loom-no-such-host/share/a.png".to_string();
     u.main.update(u.cx, |m, cx| {
         m.outside.take_seen(vec![(far.clone(), crate::outside::Seen::Away)]);
         cx.notify();
@@ -1917,7 +1917,7 @@ fn changing_a_key(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn folders_remember_how_they_are_shown(cx: &mut TestAppContext) {
-    use clio_catalog::{Seen, SortKey};
+    use loom_catalog::{Seen, SortKey};
     let mut u = ui(cx, &["A/x/a.png", "A/b.png", "B/c.png"]);
     let now = |u: &mut Ui| u.main.read_with(u.cx, |m, _| (m.tabs.cur().p.view, m.tabs.cur().p.sort));
     u.go("A");
@@ -1997,7 +1997,7 @@ fn choosing_columns(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn moving_columns(cx: &mut TestAppContext) {
-    use clio_catalog::SortKey;
+    use loom_catalog::SortKey;
     let mut u = ui(cx, &["a.png", "b.png", "D/c.png"]);
     let now = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.columns_in(&m.tabs.cur().p).join(" "));
     let head = |u: &mut Ui, id: &str| u.main.read_with(u.cx, |m, _| m.head_places(0).into_iter().find(|h| h.0 == id).unwrap().1);
@@ -2088,7 +2088,7 @@ fn moving_columns(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn widths_of_columns(cx: &mut TestAppContext) {
-    use clio_catalog::SortKey;
+    use loom_catalog::SortKey;
     let mut u = ui(cx, &["a.png", "とても長い名前のファイルです、とても長い名前のファイルです.png", "D/c.png"]);
     let head = |u: &mut Ui, id: &str| u.main.read_with(u.cx, |m, _| m.head_places(0).into_iter().find(|h| h.0 == id).unwrap().1);
     let wide = |u: &mut Ui, id: &str| f32::from(head(u, id).size.width);
@@ -2163,7 +2163,7 @@ fn widths_of_columns(cx: &mut TestAppContext) {
     let w = wide(&mut u, "name");
     assert!(w > 200.0 && w < 900.0, "{w}");
     // For all folders alike.
-    u.main.update(u.cx, |m, cx| m.turn_memory(clio_catalog::Seen::Columns, cx));
+    u.main.update(u.cx, |m, cx| m.turn_memory(loom_catalog::Seen::Columns, cx));
     u.go("D");
     assert_eq!((wide(&mut u, "time"), wide(&mut u, "name")), (138.0, w));
     let at = edge(&mut u, "time");
@@ -2194,7 +2194,7 @@ fn widths_of_columns(cx: &mut TestAppContext) {
 #[gpui::test]
 fn paths_with_a_variable(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["Tex/岩 a.png", "Tex/b.png"]);
-    let file = u.root.join("cliotheca.project.json");
+    let file = u.root.join("loom.project.json");
     let clip = |u: &mut Ui| u.cx.read_from_clipboard().and_then(|c| c.text());
     u.go("Tex");
     u.select(&["Tex/b.png", "Tex/岩 a.png"]);
@@ -2413,14 +2413,14 @@ fn moving_the_data(cx: &mut TestAppContext) {
         m.set.look.tint = "navy".into();
         m.save_set(cx);
     });
-    let first = clio_catalog::places().unwrap().1;
+    let first = loom_catalog::places().unwrap().1;
     let new = u.dir.path().join("moved");
     fs::create_dir(&new).unwrap();
     u.main.update_in(u.cx, |m, w, cx| m.offer_home(&new, w, cx));
     assert!(u.main.read_with(u.cx, |m, _| matches!(m.dialogs.front(), Some(Dialog::Home { used: false, .. }))));
     u.main.update_in(u.cx, |m, w, cx| m.move_home(true, w, cx));
     u.until("moved", |m| !m.moving && m.loaded && matches!(m.dialogs.front(), Some(Dialog::Moved { .. })));
-    let now = clio_catalog::places().unwrap().1;
+    let now = loom_catalog::places().unwrap().1;
     assert!(now.starts_with(&new) && now.join("settings.json").is_file() && first.join("settings.json").is_file());
     assert_eq!(u.tags("a.png"), ["x"]);
     assert_eq!(u.main.read_with(u.cx, |m, _| m.set.look.tint.clone()), "navy");
@@ -2651,14 +2651,14 @@ fn root_and_programs_on_the_shelf(cx: &mut TestAppContext) {
     };
     open(&mut u, &exe);
     assert_eq!(u.main.update(u.cx, |m, _| m.launched.pop().unwrap()), (far.join("Tool X.exe"), crate::launch::How::Default));
-    open(&mut u, clio_catalog::ROOT);
+    open(&mut u, loom_catalog::ROOT);
     assert_eq!(u.main.read_with(u.cx, |m, _| m.tabs.cur().p.folder.clone()), "");
     let ids = |u: &mut Ui, p: &str| {
         u.main.update_in(u.cx, |m, w, cx| m.open_context(context::On::Shelf(tab), vec![p.into()], point(px(100.0), px(100.0)), w, cx));
         u.main.read_with(u.cx, |m, _| m.context_ids().into_iter().map(|r| r.0).filter(|r| r != "-").collect::<Vec<_>>().join(" "))
     };
     assert_eq!(ids(&mut u, &exe), "label bar-here gap-here unshelve open copy-path reveal windows");
-    assert_eq!(ids(&mut u, clio_catalog::ROOT), "label bar-here gap-here unshelve open open-tab paste copy-path copy-var reveal windows");
+    assert_eq!(ids(&mut u, loom_catalog::ROOT), "label bar-here gap-here unshelve open open-tab paste copy-path copy-var reveal windows");
     u.keys("escape");
     // Gone, and shown as such.
     fs::remove_file(far.join("Tool X.exe")).unwrap();
@@ -2673,11 +2673,11 @@ fn root_and_programs_on_the_shelf(cx: &mut TestAppContext) {
     u.main.update(u.cx, |m, cx| m.repoint(super::dialog::Link::Shelf(tab), &exe, &far.join("s2.lnk"), cx));
     assert_eq!(on(&mut u), ["Proj", "A", "s2", "s"]);
     // A name of its own, and off again.
-    u.main.update_in(u.cx, |m, w, cx| m.start_naming(SideRow::ShelfItem(tab, clio_catalog::ROOT.into()), w, cx));
+    u.main.update_in(u.cx, |m, w, cx| m.start_naming(SideRow::ShelfItem(tab, loom_catalog::ROOT.into()), w, cx));
     u.cx.simulate_input("根");
     u.keys("enter");
     assert_eq!(on(&mut u)[0], "根");
-    u.main.update(u.cx, |m, cx| m.unshelve(tab, clio_catalog::ROOT, cx));
+    u.main.update(u.cx, |m, cx| m.unshelve(tab, loom_catalog::ROOT, cx));
     assert_eq!(on(&mut u).len(), 3);
 }
 
@@ -2809,7 +2809,7 @@ fn extensions_of_filters(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn columns_in_the_settings(cx: &mut TestAppContext) {
-    use clio_catalog::Seen;
+    use loom_catalog::Seen;
     let mut u = ui(cx, &["A/a.png", "B/b.fbx"]);
     let now = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.columns_in(&m.tabs.cur().p).join(" "));
     // B has columns of its own; everything else follows the settings, also what is open.
@@ -3027,7 +3027,7 @@ fn settings_of_two_windows(cx: &mut TestAppContext) {
     use crate::menu::{Menu, Scene};
     use crate::settings::Settings;
     let u = ui(cx, &["a.txt"]);
-    let mine = clio_catalog::config_dir().unwrap();
+    let mine = loom_catalog::config_dir().unwrap();
     assert!(mine.starts_with(u.dir.path()));
     let gone = |m: &Menu, s: Scene, id: &str| m.hidden(s).contains(&id.to_string());
     // As at the start of the app.
@@ -3116,7 +3116,7 @@ fn press_there(u: &mut Ui, k: &str) {
 
 fn done(u: &mut Ui) {
     let h = u.main.read_with(u.cx, |m, _| m.models[0]);
-    h.update(u.cx, |w, _, _| w.loaded(clio_viewer::Info { triangles: 12, size: Some([1.0, 2.0, 3.0]), ..Default::default() })).unwrap();
+    h.update(u.cx, |w, _, _| w.loaded(loom_viewer::Info { triangles: 12, size: Some([1.0, 2.0, 3.0]), ..Default::default() })).unwrap();
     u.settle();
 }
 
@@ -3213,7 +3213,7 @@ fn models_follow_the_disk(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn looks_of_the_model_window(cx: &mut TestAppContext) {
-    use clio_viewer::{Look, View};
+    use loom_viewer::{Look, View};
     let mut u = ui(cx, &["a.fbx"]);
     u.select(&["a.fbx"]);
     u.keys("enter");
@@ -3269,7 +3269,7 @@ fn hdr(w: u32, h: u32) -> String {
 
 #[gpui::test]
 fn pictures_of_materials(cx: &mut TestAppContext) {
-    use clio_viewer::{Event as E, Info, Paint, Texture};
+    use loom_viewer::{Event as E, Info, Paint, Texture};
     let mut u = ui(cx, &["Mesh/a.fbx", "Mesh/b.fbx", "Tex/A.png", "Tex/deep/a.png", "Tex/c.png"]);
     u.go("Mesh");
     u.until("listed", |m| m.items().len() == 2 && m.entries.contains_key("Tex/c.png"));
@@ -3309,8 +3309,8 @@ fn pictures_of_materials(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn materials_of_a_model(cx: &mut TestAppContext) {
-    use clio_catalog::Holds;
-    use clio_viewer::{Event as E, Info, Slot, Texture};
+    use loom_catalog::Holds;
+    use loom_viewer::{Event as E, Info, Slot, Texture};
     let mut u = ui(cx, &["a.fbx", "b.fbx", "T/w_BaseColor.png", "T/w_Normal.png", "T/w_Normal_GL.png", "T/w_ORM.png", "T/w_AO.png", "T/w_Gloss.png", "T/x_BaseColor.png", "T/other.png"]);
     u.until("listed", |m| m.entries.contains_key("T/other.png"));
     u.select(&["a.fbx"]);
@@ -3397,7 +3397,7 @@ fn has_model(u: &mut Ui, id: &'static str) -> bool {
 
 #[gpui::test]
 fn panel_of_the_model_window(cx: &mut TestAppContext) {
-    use clio_viewer::{Count, Event as E, Info, Look, Paint, Solid, Take};
+    use loom_viewer::{Count, Event as E, Info, Look, Paint, Solid, Take};
     use panel::Tab;
     let mut u = ui(cx, &["a.fbx", "b.fbx", "c.fbx"]);
     u.select(&["a.fbx"]);
@@ -3496,7 +3496,7 @@ fn panel_of_the_model_window(cx: &mut TestAppContext) {
 /// What is above and below the picture has room in every width that a window can have, and nothing changes its place.
 #[gpui::test]
 fn rows_of_the_model_window(cx: &mut TestAppContext) {
-    use clio_viewer::{Event as E, Info, Take};
+    use loom_viewer::{Event as E, Info, Take};
     let mut u = ui(cx, &["a.fbx", "b.fbx"]);
     u.select(&["a.fbx"]);
     u.keys("enter");
@@ -3537,11 +3537,11 @@ fn rows_of_the_model_window(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn light_of_the_model_window(cx: &mut TestAppContext) {
-    use clio_viewer::Event as E;
+    use loom_viewer::Event as E;
     let mut u = ui(cx, &["a.fbx", "T/sky.hdr", "T/square.hdr"]);
     fs::write(u.root.join("T/sky.hdr"), hdr(64, 32)).unwrap();
     fs::write(u.root.join("T/square.hdr"), hdr(64, 64)).unwrap();
-    let shared = u.root.join(clio_catalog::SHARED);
+    let shared = u.root.join(loom_catalog::SHARED);
     fs::write(&shared, r#"{"name":"P","other":5}"#).unwrap();
     u.select(&["a.fbx"]);
     u.keys("enter");
@@ -3581,7 +3581,7 @@ fn light_of_the_model_window(cx: &mut TestAppContext) {
         p.choose(None, cx);
     });
     u.settle();
-    assert_eq!(in_model(&mut u, |w, _, _| w.stage.light.clone()), clio_viewer::Light { turn: 33.04, ev: 2.0, back: true, image: None });
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.light.clone()), loom_viewer::Light { turn: 33.04, ev: 2.0, back: true, image: None });
     click_model(&mut u, "light-revert");
     let file = sky.clone();
     wait_model(&mut u, "back again", move |w, _| w.stage.light.image.as_ref() == Some(&file) && w.stage.light.ev == 0.0 && w.stage.light.turn == 33.0);
@@ -3721,7 +3721,7 @@ fn long_names_of_tiles_go_on_below(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn animations_of_the_model_window(cx: &mut TestAppContext) {
-    use clio_viewer::{Event as E, Info, Take};
+    use loom_viewer::{Event as E, Info, Take};
     let mut u = ui(cx, &["a.fbx", "b.fbx"]);
     u.select(&["a.fbx"]);
     u.keys("enter");
@@ -3795,8 +3795,8 @@ fn unreal(root: &Path) {
         of("/Game/M/Prop", "MI_Leaf", serde_json::json!([color("Leaf", true), color("Tip", false)])),
         of("/Game/M/Bld", "MI_Wall", serde_json::json!([{"parameter": "Base", "texture": "/Game/T/W.W", "mask": false, "initial": true, "selected": true}])),
         of("/Game/M/Bld", "MI_None", serde_json::json!([]))]});
-    put(&root.join("UE/Saved/Cliotheca/all_materials.json"), &list.to_string());
-    put(&root.join("UE/Saved/Cliotheca/all_materials_raw.json"), r#"{"raw_version":1,"textures":{"/Game/T/A.A":{},"/Game/T/Dummy/W.W":{}}}"#);
+    put(&root.join("UE/Saved/Loom/all_materials.json"), &list.to_string());
+    put(&root.join("UE/Saved/Loom/all_materials_raw.json"), r#"{"raw_version":1,"textures":{"/Game/T/A.A":{},"/Game/T/Dummy/W.W":{}}}"#);
 }
 
 fn click(u: &mut Ui, what: &'static str) {
@@ -3814,7 +3814,7 @@ fn materials_of_unreal(cx: &mut TestAppContext) {
     // The only one in the project is found by itself, and nothing is written for that.
     click(&mut u, "open-ue");
     u.until("read", |m| m.ue_front() && m.ue.shown.len() == 4);
-    assert!(!u.root.join(clio_catalog::SHARED).exists());
+    assert!(!u.root.join(loom_catalog::SHARED).exists());
     let names = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.ue.shown.iter().map(|i| m.ue.list.as_ref().unwrap().materials[*i].name.clone()).collect::<Vec<_>>());
     assert_eq!(names(&mut u), ["MI_Leaf", "MI_None", "MI_Wall", "MI_Wood"]);
     for (chip, want) in [("ue-only-1", "MI_Wood"), ("ue-only-2", "MI_Leaf"), ("ue-only-3", "MI_Wall"), ("ue-only-4", "MI_None"), ("ue-only-5", "MI_Leaf")] {
@@ -3858,7 +3858,7 @@ fn materials_of_unreal(cx: &mut TestAppContext) {
     click(&mut u, "open-ue");
     u.main.update(u.cx, |m, cx| m.use_uproject(&q, cx));
     u.until("empty", |m| m.ue.uproject.as_ref() == Some(&q) && m.ue.list.is_none());
-    assert!(fs::read_to_string(u.root.join(clio_catalog::SHARED)).unwrap().contains("Other/Q.uproject"));
+    assert!(fs::read_to_string(u.root.join(loom_catalog::SHARED)).unwrap().contains("Other/Q.uproject"));
 }
 
 fn folders_of_tabs(u: &mut Ui) -> (Vec<String>, usize) {
@@ -3921,8 +3921,8 @@ fn pinned_tabs_and_workspaces(cx: &mut TestAppContext) {
 #[gpui::test]
 fn collections_of_what_was_opened(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["A/a.png", "A/b.txt", "B/c.png"]);
-    let rule = |from: Option<&str>, days, kinds| clio_catalog::Rule { dir: None, deep: true, from: from.map(Into::into), days, filter: serde_json::to_value(crate::filter::Filter { kinds, ..Default::default() }).unwrap() };
-    let found = |u: &mut Ui, r: &clio_catalog::Rule| u.main.read_with(u.cx, |m, _| m.rule_files(r).iter().map(|e| e.rel.clone()).collect::<Vec<_>>());
+    let rule = |from: Option<&str>, days, kinds| loom_catalog::Rule { dir: None, deep: true, from: from.map(Into::into), days, filter: serde_json::to_value(crate::filter::Filter { kinds, ..Default::default() }).unwrap() };
+    let found = |u: &mut Ui, r: &loom_catalog::Rule| u.main.read_with(u.cx, |m, _| m.rule_files(r).iter().map(|e| e.rel.clone()).collect::<Vec<_>>());
     for f in ["A/a.png", "B/c.png", "A/b.txt", "A/a.png"] {
         u.main.update(u.cx, |m, cx| {
             m.launch(f, crate::launch::How::Default, cx);
@@ -3957,7 +3957,7 @@ fn collections_of_what_was_opened(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn own_filters_for_materials(cx: &mut TestAppContext) {
-    use clio_catalog::{Cond, Look, MyFilter};
+    use loom_catalog::{Cond, Look, MyFilter};
     let mut u = ui(cx, &["Tex/a.png", "UE/P.uproject"]);
     unreal(&u.root.clone());
     click(&mut u, "open-ue");
@@ -4230,9 +4230,9 @@ fn quick_look_at_a_texture(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_table_of_ends(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["r_D.png", "r_MRA.png", "s_X.png", "s_Y.png"]);
-    put(&u.root.join("cliotheca.project.json"), r#"{"mine":1}"#);
-    let file = |u: &Ui| fs::read_to_string(u.root.join("cliotheca.project.json")).unwrap();
-    u.listed(&["r_D.png", "r_MRA.png", "s_X.png", "s_Y.png"]);
+    put(&u.root.join("loom.project.json"), r#"{"mine":1}"#);
+    let file = |u: &Ui| fs::read_to_string(u.root.join("loom.project.json")).unwrap();
+    u.listed(&["loom.project.json", "r_D.png", "r_MRA.png", "s_X.png", "s_Y.png"]);
     u.keys("ctrl-,");
     let set = |u: &mut Ui, n: usize, text: &str| {
         u.main.update(u.cx, |m, cx| m.setup.as_ref().unwrap().ends[n].input.clone().update(cx, |i, cx| i.set_text(text, cx)));
@@ -4248,7 +4248,7 @@ fn the_table_of_ends(cx: &mut TestAppContext) {
     assert!(file(&u).contains("_mra") && file(&u).contains("mine"));
     u.main.update(u.cx, |m, cx| { m.leave_setup(); cx.notify() });
     u.settle();
-    u.listed(&["r\u{1}", "s_X.png", "s_Y.png"]);
+    u.listed(&["loom.project.json", "r\u{1}", "s_X.png", "s_Y.png"]);
     // Another project has a table of its own, also in the settings that were open before.
     let other = u.dir.path().join("Other");
     put(&other.join("a.txt"), "");
@@ -4264,10 +4264,10 @@ fn projects_leave_the_list(cx: &mut TestAppContext) {
     let mut u = ui(cx, &["A/a.png", "b.png", "A/m.fbx"]);
     u.tag("b.png", "x");
     u.go("A");
-    let (own, shared) = (u.root.clone(), u.root.join("cliotheca.project.json"));
+    let (own, shared) = (u.root.clone(), u.root.join("loom.project.json"));
     let other = |i: usize| own.with_file_name(format!("P{i}"));
     (0..12).for_each(|i| put(&other(i).join("c.txt"), ""));
-    put(&other(3).join("cliotheca.project.json"), r#"{"name":"Third"}"#);
+    put(&other(3).join("loom.project.json"), r#"{"name":"Third"}"#);
     let mut window2 = Recent::load();
     (0..12).rev().for_each(|i| window2.push(&other(i)).unwrap());
     window2.push(&own).unwrap();

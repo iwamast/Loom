@@ -1,5 +1,5 @@
 //! What the context menus hold, and starting other programs from them. Only data, nothing about drawing.
-use clio_catalog::{Base, Kind, config_dir, load_config, save_config};
+use loom_catalog::{Base, Kind, config_dir, load_config, save_config};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -716,7 +716,7 @@ impl Tool {
         }
         let mut list = |wide: bool| -> std::io::Result<PathBuf> {
             let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
-            let p = std::env::temp_dir().join(format!("cliotheca-list-{t}.txt"));
+            let p = std::env::temp_dir().join(format!("loom-list-{t}.txt"));
             let s: String = files.iter().map(|f| format!("{}\r\n", f.display())).collect();
             let bytes = if wide { std::iter::once(0xfeff).chain(s.encode_utf16()).flat_map(u16::to_le_bytes).collect() } else { s.into_bytes() };
             std::fs::write(&p, bytes)?;

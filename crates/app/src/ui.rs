@@ -59,8 +59,8 @@ use crate::{dragout, log, win};
 use frame::Drag;
 use crate::settings::Settings;
 use crate::shellicon::{self, Icons};
-use clio_catalog::{Collections, External, Folders, MyFilters, Shelves, Store, Trail, outside};
-use clio_catalog::{Entry, Kind, Layout, Marks, Prefs, Project, Recent, SavedWindow, Scope, ThumbState, ViewMode};
+use loom_catalog::{Collections, External, Folders, MyFilters, Shelves, Store, Trail, outside};
+use loom_catalog::{Entry, Kind, Layout, Marks, Prefs, Project, Recent, SavedWindow, Scope, ThumbState, ViewMode};
 use futures::{FutureExt, StreamExt};
 use futures::channel::mpsc::unbounded;
 use gpui::prelude::FluentBuilder;
@@ -119,19 +119,19 @@ pub struct Main {
     panes_at: Rc<Cell<Bounds<Pixels>>>,
     marks: Marks,
     /// What the ends of the names of textures mean in this project.
-    ends: clio_catalog::Ends,
+    ends: loom_catalog::Ends,
     /// The set in the details panel, and which of its pictures is shown there.
     looked_at: Option<(String, String)>,
     shelves: Store<Shelves>,
     colls: Store<Collections>,
     folders: Store<Folders>,
     external: Store<External>,
-    spaces: Store<clio_catalog::Spaces>,
-    opened: Store<clio_catalog::Opened>,
+    spaces: Store<loom_catalog::Spaces>,
+    opened: Store<loom_catalog::Opened>,
     /// What was opened since that was written.
     visits: Vec<(String, i64)>,
     /// The tabs before a workspace took their place, and the one in front.
-    tabs_before: Option<(Vec<clio_catalog::TabPref>, usize)>,
+    tabs_before: Option<(Vec<loom_catalog::TabPref>, usize)>,
     /// The tab that was closed a moment ago.
     tab_gone: Option<tabs::Gone>,
     /// Own filters, for all projects.
@@ -384,9 +384,9 @@ impl Main {
         cx.on_blur(&rename_focus, window, |m, _, cx| {
             m.finish_rename(false, cx);
         }).detach();
-        let homeless = clio_catalog::data_roots().err().map(|e| format!("{e:#}"));
+        let homeless = loom_catalog::data_roots().err().map(|e| format!("{e:#}"));
         let (menu_set, menu_error) = crate::menu::Menu::load();
-        let (mine, mine_error) = clio_catalog::config_dir().map_or_else(|e| (Store::default(), Some(format!("{e:#}"))), |d| Store::load(&d));
+        let (mine, mine_error) = loom_catalog::config_dir().map_or_else(|e| (Store::default(), Some(format!("{e:#}"))), |d| Store::load(&d));
         let (outside_tx, outside_rx) = unbounded();
         let shelf = shelf::Shelf::new(cx);
         let start = arg.or_else(|| recent.roots.first().cloned());
@@ -631,7 +631,7 @@ impl Main {
         let sets = v.p.sets;
         let whole = (sets && f.active()).then(|| seen.clone());
         filter::narrow(&mut seen, &self.marks, f, skip);
-        let own = self.by_opening(&v.p.folder) && v.p.sort == clio_catalog::SortKey::Name && !v.p.descending;
+        let own = self.by_opening(&v.p.folder) && v.p.sort == loom_catalog::SortKey::Name && !v.p.descending;
         let (items, all) = if sets {
             self.gather(seen, whole, (!own).then_some((v.p.sort, v.p.descending)))
         } else {

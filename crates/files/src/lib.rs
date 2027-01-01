@@ -9,7 +9,7 @@ pub mod win;
 
 pub use ops::{Answer, Choice, Clash, Failure, Host, Mode, Outcome, Step, check_name, gather, new_folder, recycle, rename, rename_all, transfer, undo};
 
-/// What `clio-helper menu` reads: where to show Explorer's menu, and for what.
+/// What `loom-helper menu` reads: where to show Explorer's menu, and for what.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct MenuAsk {
     pub x: i32,
@@ -21,10 +21,10 @@ pub struct MenuAsk {
     pub more: bool,
 }
 
-/// Before each line of `clio-helper menu-list`: other programs run in it, and may write there too.
-pub const REPLY: &str = "clio:";
+/// Before each line of `loom-helper menu-list`: other programs run in it, and may write there too.
+pub const REPLY: &str = "loom:";
 
-/// What `clio-helper menu-list` reads after a `MenuAsk`, one in a line.
+/// What `loom-helper menu-list` reads after a `MenuAsk`, one in a line.
 #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum WinAsk {

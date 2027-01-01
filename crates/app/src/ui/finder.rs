@@ -4,7 +4,7 @@ use super::help::Layer;
 use super::frame::{button, choice, icon_button, text, tip};
 use super::*;
 use crate::filter::{KINDS, RES, SIZES, TIMES, TRIS};
-use clio_catalog::Scope;
+use loom_catalog::Scope;
 
 pub(super) struct Finder {
     pub open: bool,

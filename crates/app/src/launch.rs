@@ -205,7 +205,7 @@ mod tests {
     fn programs_for_a_type() {
         let v = apps(Path::new(r"C:\no such folder\x.txt"));
         assert!(!v.is_empty() && v[0].id.is_none() && v[1..].iter().all(|a| a.id.is_some()), "{v:?}");
-        assert!(apps(Path::new(r"C:\x.cliotheca-nothing")).iter().all(|a| a.id.is_some()));
+        assert!(apps(Path::new(r"C:\x.loom-nothing")).iter().all(|a| a.id.is_some()));
         assert!(apps(Path::new(r"C:\x")).is_empty());
         for e in ["png", "fbx", "hip", "blend", "pur", "exe", "glb"] {
             println!("{e}: {:?}", apps(&PathBuf::from(format!("C:\\x.{e}"))).iter().map(|a| a.name.clone()).collect::<Vec<_>>());

@@ -9,7 +9,7 @@ use super::memory::{NAME, column_name};
 use super::widths::LEAST_NAME;
 use super::*;
 use crate::theme::mix;
-use clio_catalog::SortKey;
+use loom_catalog::SortKey;
 
 const PAD: f32 = 8.0;
 pub(super) const GAP: f32 = 6.0;

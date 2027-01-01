@@ -1,5 +1,5 @@
 [package]
-name = "clio-media"
+name = "loom-media"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

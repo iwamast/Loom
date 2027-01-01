@@ -7,7 +7,7 @@ use super::setup::{plain, strong};
 use super::*;
 use crate::filter::Check;
 use crate::ue::{self, Choice, Job, Listing, Material, State};
-use clio_catalog::UeFilters;
+use loom_catalog::UeFilters;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -94,7 +94,7 @@ impl Materials {
         Self {
             open: false, front: false, uproject: None, list: None, known: Default::default(), read: false, asked: 0, chosen: 0, error: None, failed: None, run: None, next: None, only: Only::All, folder: None, search, shown: vec![], counts: [0; 6], at: None,
             scroll: UniformListScrollHandle::new(), slider: Rc::default(), adding: None, asks: vec![],
-            mine: clio_catalog::config_dir().map_or_else(|_| Store::default(), |d| Store::load(&d).0), my: vec![], my_counts: HashMap::new(),
+            mine: loom_catalog::config_dir().map_or_else(|_| Store::default(), |d| Store::load(&d).0), my: vec![], my_counts: HashMap::new(),
         }
     }
 
@@ -432,7 +432,7 @@ impl Main {
             self.error = Some(".uproject のファイルを選んでください".into());
             return cx.notify();
         }
-        match clio_catalog::save_ue_project(&o.project.root, Some(&o.project.rel(p))) {
+        match loom_catalog::save_ue_project(&o.project.root, Some(&o.project.rel(p))) {
             Ok(s) => {
                 o.project.shared = s;
                 self.look_for_materials(cx);

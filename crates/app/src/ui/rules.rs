@@ -5,7 +5,7 @@ use super::places::{COLL, coll_of};
 use super::setup::field;
 use super::*;
 use crate::filter::KINDS;
-use clio_catalog::{Collection, Opened, Place, Rule};
+use loom_catalog::{Collection, Opened, Place, Rule};
 
 /// What they can hold: how the file calls it, and its name.
 const FROM: [(&str, &str); 5] = [

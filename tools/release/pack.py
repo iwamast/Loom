@@ -8,7 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 TARGET = "x86_64-pc-windows-msvc"
-EXES = ["loom.exe", "clio-thumbnailer.exe", "clio-viewer.exe", "clio-helper.exe"]
+EXES = ["loom.exe", "loom-thumbnailer.exe", "loom-viewer.exe", "loom-helper.exe"]
 MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
@@ -26,7 +26,7 @@ def build():
     env = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)}
     # The same folder names for C, which writes them down where something is asserted.
     env["CFLAGS"] = f"/d1trimfile:{Path.home()}\\"
-    subprocess.run(["cargo", "build", "--release", "--locked", "--features", "clio-viewer/plain-person", "--target-dir", "target"], cwd=ROOT, env=env, check=True)
+    subprocess.run(["cargo", "build", "--release", "--locked", "--features", "loom-viewer/plain-person", "--target-dir", "target"], cwd=ROOT, env=env, check=True)
 
 
 def licenses():

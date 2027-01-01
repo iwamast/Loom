@@ -15,7 +15,7 @@ use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, S
 use windows::core::PCWSTR;
 
 /// Half-finished work lives in folders of this name; the catalog does not show them.
-pub const TEMP: &str = ".cliotheca-tmp-";
+pub const TEMP: &str = ".loom-tmp-";
 
 pub const LOCKED: &str = "パスワードが付いているため、展開できません";
 pub const OUTSIDE: &str = "展開先の外に書き込もうとする項目があるため、展開しませんでした";
@@ -337,7 +337,7 @@ fn unpack_apart(helper: &Path, files: &[PathBuf], sjis: bool, dir: &Path, host: 
         .stderr(std::process::Stdio::null())
         .creation_flags(NO_WINDOW)
         .spawn()
-        .map_err(|_| Stop::Why("展開用のプログラム（clio-helper.exe）を起動できません".into()))?;
+        .map_err(|_| Stop::Why("展開用のプログラム（loom-helper.exe）を起動できません".into()))?;
     let out = child.stdout.take().unwrap();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -367,7 +367,7 @@ fn unpack_apart(helper: &Path, files: &[PathBuf], sjis: bool, dir: &Path, host: 
 }
 
 /// Unpacks each archive into a folder of its own name beside it, or with `here` straight beside it.
-/// `helper` is clio-helper.exe.
+/// `helper` is loom-helper.exe.
 pub fn unpack(archives: &[PathBuf], here: bool, helper: &Path, root: Option<&Path>, host: &dyn Host) -> Outcome {
     let mut r = Run::new(host, root);
     // Selecting every part of a split archive means unpacking it once.

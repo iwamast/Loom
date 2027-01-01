@@ -1,9 +1,9 @@
 //! Which pictures can be a light from all around. Nothing here reads more than the first bytes of a file, and nothing at
 //! all of one that would have to be downloaded.
-pub use clio_media::places::{Found, inside};
-pub use clio_media::places::online;
-use clio_media::{model::Named, places};
-use clio_viewer::Texture;
+pub use loom_media::places::{Found, inside};
+pub use loom_media::places::online;
+use loom_media::{model::Named, places};
+use loom_viewer::Texture;
 use std::io::{BufRead, Read};
 use std::path::Path;
 

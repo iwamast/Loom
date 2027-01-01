@@ -1,8 +1,8 @@
 //! A model that moves: its shape is bent on the GPU, into corners that everything else draws as always.
 use crate::gpu::Gpu;
 use anyhow::Result;
-use clio_media::anim::{Deform, Frame, Pose, Rig};
-use clio_viewer::Take;
+use loom_media::anim::{Deform, Frame, Pose, Rig};
+use loom_viewer::Take;
 use glam::{Mat4, Vec3};
 use wgpu::BufferUsages as U;
 
@@ -209,8 +209,8 @@ impl Reel {
 pub(crate) mod tests {
     use super::*;
     use crate::stage::{self, GpuModel};
-    use clio_media::anim::STILL;
-    use clio_media::model::{Corner, Model, load};
+    use loom_media::anim::STILL;
+    use loom_media::model::{Corner, Model, load};
     use std::path::{Path, PathBuf};
 
     fn file(n: &str) -> PathBuf {
@@ -327,19 +327,19 @@ pub(crate) mod tests {
             reel.turn(1, &on.motion.as_ref().unwrap().rig, 0, n).unwrap();
             on.put(&g, &reel.pose);
             if on.rights.get().is_none() {
-                on.lean(&g, &edges(&m.corners).iter().map(|e| clio_media::model::pack(*e, 2)).collect::<Vec<_>>());
+                on.lean(&g, &edges(&m.corners).iter().map(|e| loom_media::model::pack(*e, 2)).collect::<Vec<_>>());
             }
             let (far, bent, all) = same(&on);
             assert!(far * 5 < all && bent * 2 > all, "{far} {bent} {all}");
         }
     }
 
-    /// `CLIO_ANIM`: files, with | between them.
+    /// `LOOM_ANIM`: files, with | between them.
     #[test]
     #[ignore]
     fn real_files_like_ufbx() {
         let g = Gpu::new().unwrap();
-        std::env::var("CLIO_ANIM").unwrap().split('|').for_each(|p| check(&g, Path::new(p), 5));
+        std::env::var("LOOM_ANIM").unwrap().split('|').for_each(|p| check(&g, Path::new(p), 5));
     }
 
     #[test]

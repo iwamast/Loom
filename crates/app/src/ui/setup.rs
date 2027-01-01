@@ -6,7 +6,7 @@ use super::*;
 use crate::keys::{FIXED, GROUPS, Refused, command, written};
 use crate::settings::{Look, Settings};
 use crate::theme::{self, ACCENTS, CORNERS, DENSITIES, FONTS, SCALES, SCENES, TINTS};
-use clio_catalog::{Cache, Excluded, Seen};
+use loom_catalog::{Cache, Excluded, Seen};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Page {
@@ -242,7 +242,7 @@ impl Main {
         x.excluded = e;
         x.list_lost = p.zip(x.excluded.file.as_ref()).is_some_and(|(p, f)| !p.abs(f).is_file());
         (x.caches, x.doomed) = (None, None);
-        let of = |f: fn(&clio_catalog::SharedConfig) -> &Option<String>| p.and_then(|p| f(&p.shared).clone()).unwrap_or_default();
+        let of = |f: fn(&loom_catalog::SharedConfig) -> &Option<String>| p.and_then(|p| f(&p.shared).clone()).unwrap_or_default();
         let (n, v) = (of(|s| &s.name), of(|s| &s.variable));
         x.name.update(cx, |i, cx| i.set_text(&n, cx));
         x.variable.update(cx, |i, cx| i.set_text(&v, cx));
@@ -740,7 +740,7 @@ impl Main {
         }
         let mut v = self.sections();
         let Some(i) = v.iter().position(|o| o.key() == id) else { return };
-        if clio_catalog::shift(&mut v, i, to).is_some() {
+        if loom_catalog::shift(&mut v, i, to).is_some() {
             self.slides.turn();
             self.layout.order = v.iter().map(|x| x.key().to_string()).collect();
             self.build_side();
@@ -806,14 +806,14 @@ impl Main {
     /// Reads everything of the user's again, from where it lies now.
     pub(super) fn reload_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let root = self.open.take().map(|o| o.project.root);
-        self.homeless = clio_catalog::data_roots().err().map(|e| format!("{e:#}"));
+        self.homeless = loom_catalog::data_roots().err().map(|e| format!("{e:#}"));
         self.error = None;
         if self.homeless.is_some() {
             return cx.notify();
         }
         let ((set, a), (menu, b)) = (Settings::load(), crate::menu::Menu::load());
         (self.set, self.menu_set) = (set, menu);
-        let (mine, c) = clio_catalog::config_dir().map_or_else(|e| (Store::default(), Some(format!("{e:#}"))), |d| Store::load(&d));
+        let (mine, c) = loom_catalog::config_dir().map_or_else(|e| (Store::default(), Some(format!("{e:#}"))), |d| Store::load(&d));
         self.mine = mine;
         self.recent = Recent::load();
         self.layout = Layout { window: self.layout.window, model: self.layout.model, pack: self.layout.pack, ..Layout::load() };

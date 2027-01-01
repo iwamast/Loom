@@ -4,7 +4,7 @@ use super::frame::{button, choice, icon_button};
 use super::panel::{joined, segment};
 use super::setup::{field, new_input, plain, say, way};
 use super::*;
-use clio_catalog::{SHARED, EndRow, Holds, doubled, first_table, read_ends};
+use loom_catalog::{SHARED, EndRow, Holds, doubled, first_table, read_ends};
 
 /// Letters of the channels, as in the pictures.
 const LETTERS: [&str; 4] = ["R", "G", "B", "A"];
@@ -62,7 +62,7 @@ impl Main {
 
     pub(super) fn store_ends(&mut self, rows: &[EndRow]) -> anyhow::Result<()> {
         let o = self.open.as_mut().ok_or_else(|| anyhow::anyhow!("no project"))?;
-        o.project.shared = clio_catalog::save_ends(&o.project.root, rows)?;
+        o.project.shared = loom_catalog::save_ends(&o.project.root, rows)?;
         (self.error, self.note) = (None, Some(format!("{SHARED} に保存しました")));
         self.take_ends();
         Ok(())

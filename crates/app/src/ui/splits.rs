@@ -7,7 +7,7 @@ use super::frame::Drag;
 use super::places::TO_SHELF;
 use super::sidebar::SideRow;
 use super::*;
-use clio_catalog::{ShelfPane, shift};
+use loom_catalog::{ShelfPane, shift};
 
 /// At most so many parts, none narrower than this, with this between them.
 pub(super) const PARTS: usize = 3;

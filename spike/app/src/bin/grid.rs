@@ -263,7 +263,7 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                window.set_window_title("Cliotheca spike: grid");
+                window.set_window_title("Loom spike: grid");
                 cx.new(|cx| Grid::new(paths, auto, window, cx))
             },
         )

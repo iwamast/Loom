@@ -202,7 +202,7 @@ impl Skip {
         let rel = rel.to_lowercase();
         let n = rel.rsplit('/').next().unwrap();
         // Our own, half written: files being unpacked (crates/files/src/archive.rs) and the shared settings.
-        n.starts_with(".cliotheca-tmp-") || n.starts_with("cliotheca.project.json.") || self.names.iter().any(|x| fits(x, n)) || self.paths.iter().any(|x| fits_path(x, &rel)) || self.list.hits(&rel, dir)
+        n.starts_with(".loom-tmp-") || n.starts_with("loom.project.json.") || n.starts_with("cliotheca.project.json.") || self.names.iter().any(|x| fits(x, n)) || self.paths.iter().any(|x| fits_path(x, &rel)) || self.list.hits(&rel, dir)
     }
 
     fn unseen(&self, attributes: u32) -> bool {
@@ -748,11 +748,11 @@ mod tests {
         check(&mut t);
     }
 
-    /// `CLIO_WALK=folder cargo test --release walk_time -- --ignored --nocapture`
+    /// `LOOM_WALK=folder cargo test --release walk_time -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn walk_time() {
-        let root = PathBuf::from(std::env::var("CLIO_WALK").unwrap());
+        let root = PathBuf::from(std::env::var("LOOM_WALK").unwrap());
         for hidden in [false, true, false, true] {
             let tmp = tempfile::tempdir().unwrap();
             let mut p = Project::open_in(&root, &tmp.path().join("R"), &tmp.path().join("L")).unwrap();
@@ -940,6 +940,6 @@ mod tests {
         assert_eq!(t.p.display_path("Tex/a.png", false), "/Tex/a.png");
         assert!(t.p.display_path("Tex/a.png", true).ends_with(r"\Proj\Tex\a.png"));
         assert!(t.p.pref_dir.parent().unwrap().file_name().unwrap().to_string_lossy().starts_with("Proj_"));
-        assert!(!t.p.root.join("cliotheca.project.json").exists());
+        assert!(!t.p.root.join("loom.project.json").exists());
     }
 }

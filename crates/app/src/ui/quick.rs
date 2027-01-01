@@ -1,4 +1,4 @@
-//! Quick look: a large view of the selected file, drawn by the `clio-viewer` process into a
+//! Quick look: a large view of the selected file, drawn by the `loom-viewer` process into a
 //! child window. GPUI cannot draw on top of that window, so all controls sit around it.
 use super::details::kind_name;
 use super::frame::{button, icon_button, text};
@@ -6,7 +6,7 @@ use super::light::unread;
 use super::panel::{check, joined, paints, segment};
 use super::skins::{Sought, chart, depth, name_text, path_text, seek, tone_facts, tone_range};
 use super::*;
-use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts, Paint, Stage};
+use loom_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts, Paint, Stage};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -96,7 +96,7 @@ impl Main {
         if self.quick.viewer.is_some() {
             return Ok(());
         }
-        let exe = std::env::current_exe()?.with_file_name("clio-viewer.exe");
+        let exe = std::env::current_exe()?.with_file_name("loom-viewer.exe");
         let (tx, mut rx) = unbounded();
         let v = Client::spawn(&exe, self.hwnd, move |e| drop(tx.unbounded_send(e)))?;
         log(|| format!("viewer started pid={}", v.id()));

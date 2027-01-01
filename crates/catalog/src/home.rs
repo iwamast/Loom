@@ -8,9 +8,11 @@ use std::sync::RwLock;
 /// Always in the first place, and tells where the data went.
 const LOCATION: &str = "location.json";
 /// Lies in every folder that data was moved to: an empty folder where a drive used to be is not taken for it.
-const MARK: &str = "cliotheca-data.json";
-const KNOWN: [&str; 6] = [MARK, "recent.json", "layout.json", "menu.json", "menus.json", "settings.json"];
-const COPYING: &str = ".cliotheca-copy-";
+const MARK: &str = "loom-data.json";
+/// The same in folders that data was moved to by older versions.
+const OLD_MARK: &str = "cliotheca-data.json";
+const KNOWN: [&str; 7] = [MARK, OLD_MARK, "recent.json", "layout.json", "menu.json", "menus.json", "settings.json"];
+const COPYING: &str = ".loom-copy-";
 
 const NAME: &str = "Loom";
 /// What Loom was called until the end of 2026. Its folders had this name a little longer.
@@ -23,7 +25,7 @@ pub(crate) fn renamed(roaming: &Path, local: &Path) -> (PathBuf, PathBuf) {
     let caches = rename(local, |d| is_empty(d).is_ok_and(|e| !e));
     let free = caches == local.join(NAME);
     // Another program may have a folder of this name too. `settings.json` alone does not tell whose it is.
-    let ours = |d: &Path| [LOCATION, MARK, "recent.json", "layout.json", "menu.json", "menus.json"].iter().any(|k| d.join(k).is_file());
+    let ours = |d: &Path| [LOCATION, MARK, OLD_MARK, "recent.json", "layout.json", "menu.json", "menus.json"].iter().any(|k| d.join(k).is_file());
     let old = roaming.join(OLD_NAME);
     let data = if free || ours(&roaming.join(NAME)) || !old.is_dir() { rename(roaming, ours) } else { old };
     (data, caches)
@@ -49,7 +51,7 @@ struct Location {
 static MOVED: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 fn is_home(d: &Path) -> bool {
-    d.join(MARK).is_file()
+    d.join(MARK).is_file() || d.join(OLD_MARK).is_file()
 }
 
 fn moved_to(base: &Path) -> Result<Option<PathBuf>> {
@@ -145,7 +147,7 @@ fn files(dir: &Path) -> Result<Vec<PathBuf>> {
             let (rel, t) = (d.join(e.file_name()), e.file_type()?);
             if t.is_dir() {
                 todo.push(rel);
-            } else if t.is_file() && !(d.as_os_str().is_empty() && [LOCATION, MARK].iter().any(|x| e.file_name() == *x)) {
+            } else if t.is_file() && !(d.as_os_str().is_empty() && [LOCATION, MARK, OLD_MARK].iter().any(|x| e.file_name() == *x)) {
                 out.push(rel);
             }
         }
@@ -385,6 +387,10 @@ mod tests {
         put(d.path().join("Else/Cliotheca/recent.json"), "{}");
         let base = d.path().join("App/Loom");
         assert_eq!(target(&base, &base, &d.path().join("Else")).unwrap(), (d.path().join("Else/Cliotheca"), true));
+        put(base.join(LOCATION), &serde_json::to_string(&Location { dir: Some(d.path().join("Else/Cliotheca")) }).unwrap());
+        assert!(home_in(&base).is_err(), "nothing tells that it is the data");
+        put(d.path().join("Else/Cliotheca").join(OLD_MARK), "{}");
+        assert_eq!(home_in(&base).unwrap(), d.path().join("Else/Cliotheca"));
     }
 
     #[test]

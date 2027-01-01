@@ -6,9 +6,9 @@ use super::setup::{plain, say, strong, way};
 use super::*;
 use crate::listing::fill;
 use crate::pack::{self, Idle, LETTERS, Pic, Pics, Place, Plan, SIZES, Slot, Small, State, Take};
-use clio_catalog::{Ends, Holds};
-use clio_files::fresh::{self, Not, Stamp};
-use clio_media::pack::{Why, make, preview};
+use loom_catalog::{Ends, Holds};
+use loom_files::fresh::{self, Not, Stamp};
+use loom_media::pack::{Why, make, preview};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -254,11 +254,11 @@ static GATE: Gate = Gate { used: Mutex::new(0), free: Condvar::new() };
 fn read(p: &Path, max: u32) -> (Option<Stamp>, Pic) {
     let was = fresh::stamp(p);
     let no = |t: &str| Pic::Failed(t.into());
-    let r = match clio_media::places::online(p) {
+    let r = match loom_media::places::online(p) {
         None => no(words::PACK_GONE),
         Some(true) => no(words::IMAGE_ONLINE),
         Some(false) => {
-            let need = clio_media::tex::decoded_size(p).unwrap_or(0);
+            let need = loom_media::tex::decoded_size(p).unwrap_or(0);
             let mut used = GATE.used.lock().unwrap();
             while *used > 0 && *used + need > ROOM {
                 used = GATE.free.wait(used).unwrap();
@@ -273,7 +273,7 @@ fn read(p: &Path, max: u32) -> (Option<Stamp>, Pic) {
                 Ok(Ok(i)) => Pic::Ready(Arc::new(i)),
                 Ok(Err(e)) => {
                     log(|| format!("pack: {}: {e:#}", p.display()));
-                    no(if clio_media::is_busy(&e) { words::BUSY } else { words::PACK_BROKEN })
+                    no(if loom_media::is_busy(&e) { words::BUSY } else { words::PACK_BROKEN })
                 }
                 Err(_) => no(words::PACK_BROKEN),
             }
@@ -295,7 +295,7 @@ fn work(w: &Work, stop: &AtomicBool) -> Result<PathBuf, String> {
         Not::Made(Why::Shape(n, _)) => of(n, words::PACK_SHAPE),
         Not::Made(Why::NoAlpha(n)) => of(n, words::PACK_TAKE),
         Not::Made(Why::Unwritten(e)) => {
-            let io = e.chain().find_map(|c| c.downcast_ref::<std::io::Error>().map(clio_files::win::why_io));
+            let io = e.chain().find_map(|c| c.downcast_ref::<std::io::Error>().map(loom_files::win::why_io));
             fill(words::PACK_FAILED, &[&io.unwrap_or_else(|| format!("{e:#}"))])
         }
     })
@@ -479,7 +479,7 @@ impl PackWindow {
         self.places.resize_with(to.len(), Default::default);
         let job = cx.background_executor().spawn(async move {
             to.into_iter().map(|p| {
-                let (dir, there) = (p.parent().is_some_and(Path::is_dir), clio_files::win::exists(&p));
+                let (dir, there) = (p.parent().is_some_and(Path::is_dir), loom_files::win::exists(&p));
                 let other = if there { fresh::numbered(&p) } else { p.clone() };
                 let there = there.then(|| fresh::stamp(&p).unwrap_or((0, None)));
                 (p, Place { dir, there, other })

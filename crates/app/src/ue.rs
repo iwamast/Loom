@@ -4,7 +4,7 @@
 //! The list is read by Maya and Arkitekt, too. Only the scripts write it; what is chosen here goes into the settings
 //! beside the `.uproject`.
 use anyhow::{Context, Result, bail};
-use clio_thumbnailer::looks::{Coat, Looks};
+use loom_thumbnailer::looks::{Coat, Looks};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -15,7 +15,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-pub const SETTINGS: &str = "cliotheca_materials.json";
+pub const SETTINGS: &str = "loom_materials.json";
+/// What it and the folder for the lists were called until the end of 2026. The scripts rename the folder.
+const OLD_SETTINGS: &str = "cliotheca_materials.json";
+const OLD_DIR: &str = "Cliotheca";
 const VERSION: u64 = 1;
 
 /// What the base colour can be, as far as the material really uses it.
@@ -234,7 +237,7 @@ impl Listing {
 pub type Stamp = [Option<SystemTime>; 2];
 
 fn out_dir(uproject: &Path) -> PathBuf {
-    uproject.with_file_name("Saved").join("Cliotheca")
+    loom_catalog::named(&uproject.with_file_name("Saved"), "Loom", OLD_DIR)
 }
 
 /// What Unreal wrote in the last `time`. A log of before says nothing about what went wrong now.
@@ -253,7 +256,7 @@ fn raw_file(uproject: &Path) -> PathBuf {
 }
 
 fn settings_file(uproject: &Path) -> PathBuf {
-    uproject.with_file_name(SETTINGS)
+    loom_catalog::named(uproject.parent().unwrap_or(Path::new("")), SETTINGS, OLD_SETTINGS)
 }
 
 fn changed(p: &Path) -> Option<SystemTime> {
@@ -331,7 +334,7 @@ pub fn texture_folders(uproject: &Path) -> Result<Vec<String>> {
 }
 
 fn change(uproject: &Path, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> Result<()> {
-    clio_catalog::change_json(&settings_file(uproject), |all| {
+    loom_catalog::change_named(uproject.parent().context("no parent")?, SETTINGS, OLD_SETTINGS, |all| {
         if all.get("version").is_some_and(|v| v.as_u64() != Some(VERSION)) {
             bail!("{SETTINGS} は対応していない版なので、書き換えませんでした");
         }
@@ -411,7 +414,7 @@ fn without_spaces(p: &Path) -> Result<PathBuf> {
 
 /// The scripts come with the app and are laid down for the programs that run them.
 fn lay_down() -> Result<PathBuf> {
-    let dir = clio_catalog::data_roots()?.1.join("ue_to_maya");
+    let dir = loom_catalog::data_roots()?.1.join("ue_to_maya");
     std::fs::create_dir_all(&dir)?;
     for (name, bytes) in SCRIPTS {
         let p = dir.join(name);
@@ -448,8 +451,8 @@ impl Drop for Family {
 }
 
 /// Paths come by way of variables: no part of them is read as a command. The console would not write Japanese.
-const RUN: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $a = @{ UProject = $env:CLIO_UPROJECT }; if ($env:CLIO_APPLY) { $a.ApplyOnly = $true }; \
-    try { & $env:CLIO_SCRIPT @a | Out-Null } catch { [Console]::Out.WriteLine('CLIO-ERROR ' + ($_.Exception.Message -replace '\\s*[\\r\\n]+\\s*', ' ')); exit 1 }";
+const RUN: &str = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; $a = @{ UProject = $env:LOOM_UPROJECT }; if ($env:LOOM_APPLY) { $a.ApplyOnly = $true }; \
+    try { & $env:LOOM_SCRIPT @a | Out-Null } catch { [Console]::Out.WriteLine('LOOM-ERROR ' + ($_.Exception.Message -replace '\\s*[\\r\\n]+\\s*', ' ')); exit 1 }";
 
 /// Runs to the end, or until `stop` is set. None: it was stopped.
 pub fn run(job: Job, uproject: &Path, stop: &Arc<AtomicBool>) -> Result<Option<()>> {
@@ -457,10 +460,10 @@ pub fn run(job: Job, uproject: &Path, stop: &Arc<AtomicBool>) -> Result<Option<(
     let dir = lay_down()?;
     let mut cmd = Command::new("powershell.exe");
     cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", RUN])
-        .env("CLIO_SCRIPT", dir.join(SCRIPTS[0].0)).env("CLIO_UPROJECT", uproject)
+        .env("LOOM_SCRIPT", dir.join(SCRIPTS[0].0)).env("LOOM_UPROJECT", uproject)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
         .creation_flags(0x0800_0000 /* no window */);
-    if job == Job::Apply { cmd.env("CLIO_APPLY", "1") } else { cmd.env_remove("CLIO_APPLY") };
+    if job == Job::Apply { cmd.env("LOOM_APPLY", "1") } else { cmd.env_remove("LOOM_APPLY") };
     let mut child = cmd.spawn().context("PowerShell を起動できません")?;
     let family = match Family::of(&child) {
         Ok(f) => f,
@@ -494,7 +497,7 @@ pub fn run(job: Job, uproject: &Path, stop: &Arc<AtomicBool>) -> Result<Option<(
     if status.success() {
         return Ok(Some(()));
     }
-    let why = text.lines().rev().find_map(|l| l.trim_start_matches('\u{feff}').strip_prefix("CLIO-ERROR "));
+    let why = text.lines().rev().find_map(|l| l.trim_start_matches('\u{feff}').strip_prefix("LOOM-ERROR "));
     bail!("{}", why.unwrap_or("処理が途中で終わりました"))
 }
 
@@ -597,6 +600,26 @@ mod tests {
         }
     }
 
+    /// Read as they are, and renamed when something is written: the settings here, the folder by the script.
+    #[test]
+    fn files_with_the_old_names() {
+        let d = tempfile::tempdir().unwrap();
+        loom_catalog::use_data_dir(&d.path().join("data"));
+        let up = d.path().join("P.uproject");
+        fs::write(&up, r#"{"EngineAssociation":"0.0-none"}"#).unwrap();
+        let old = d.path().join("Saved").join(OLD_DIR);
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("all_materials.json"), r#"{"catalog_version":1,"materials":[]}"#).unwrap();
+        fs::write(d.path().join(OLD_SETTINGS), r#"{"version":1,"placeholder_folders":["/Game/P/"]}"#).unwrap();
+        assert_eq!(read(&up).unwrap().unwrap().placeholders, ["/Game/P"]);
+        save_choice(&up, "/Game/M", Some(("color", "c"))).unwrap();
+        assert!(!d.path().join(OLD_SETTINGS).exists() && fs::read_to_string(d.path().join(SETTINGS)).unwrap().contains("/Game/P/"));
+        // It goes no further without what Unreal wrote.
+        run(Job::Apply, &up, &Arc::new(AtomicBool::new(false))).unwrap_err();
+        assert!(!old.exists() && read(&up).unwrap().is_some());
+        assert!(d.path().join("Saved/Loom/all_materials.json").is_file());
+    }
+
     #[test]
     fn names_and_folders() {
         let m = |t: &str| ["MI_Bld_Wall", "MI_Prop_Wood", "MI_Prop_Iron"].iter().filter(|n| matches(n, &names(t))).count();
@@ -609,7 +632,7 @@ mod tests {
     #[test]
     fn trouble_is_told() {
         let d = tempfile::tempdir().unwrap();
-        clio_catalog::use_data_dir(&d.path().join("data"));
+        loom_catalog::use_data_dir(&d.path().join("data"));
         let up = d.path().join("名前 と空白.uproject");
         fs::write(&up, r#"{"EngineAssociation":"0.0-none"}"#).unwrap();
         let stop = Arc::new(AtomicBool::new(false));

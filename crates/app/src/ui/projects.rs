@@ -2,7 +2,7 @@
 use super::frame::{button, text, tip};
 use super::setup::{plain, say, way};
 use super::*;
-use clio_catalog::{folder_name, name_at};
+use loom_catalog::{folder_name, name_at};
 use std::path::Path;
 
 /// Rows that are seen at once in the settings; the half one tells that there are more.

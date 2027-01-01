@@ -10,7 +10,7 @@ import re
 from maya import cmds, mel
 
 CATALOG_VERSION = 1
-LAST_PATH_KEY = "cliothecaUeMaterialsJson"
+LAST_PATH_KEY = "loomUeMaterialsJson"
 BUTTON_LABEL = "UE Materials"
 
 # 既存のシェーダーに BaseColor をつなぐときの入力名
@@ -218,7 +218,7 @@ def report(results):
 
 def install(folder):
     """今開いているシェルフにボタンを作る。クリックでウィンドウを開く。"""
-    shelf = cmds.tabLayout(mel.eval("$cliothecaTmp = $gShelfTopLevel"), query=True, selectTab=True)
+    shelf = cmds.tabLayout(mel.eval("$loomTmp = $gShelfTopLevel"), query=True, selectTab=True)
     for child in cmds.shelfLayout(shelf, query=True, childArray=True) or []:
         if cmds.shelfButton(child, exists=True) and cmds.shelfButton(child, query=True, label=True) == BUTTON_LABEL:
             cmds.deleteUI(child)

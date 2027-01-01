@@ -118,7 +118,7 @@ fn main() {
         cx.open_window(
             WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), inactive_frame_interval: None, ..Default::default() },
             move |window, cx| {
-                window.set_window_title("Cliotheca spike: quicklook");
+                window.set_window_title("Loom spike: quicklook");
                 let RawWindowHandle::Win32(raw) = HasWindowHandle::window_handle(window).unwrap().as_raw() else { panic!() };
                 let hwnd = raw.hwnd.get();
                 unsafe { SetWindowSubclass(h(hwnd), Some(follow), 1, 0).unwrap() };

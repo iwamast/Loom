@@ -1,11 +1,11 @@
 //! A person of 1.8 m to compare sizes with. The shape is part of the program (`person.bin`), without a texture.
 //!
 //! To put another one in its place, once, from the folder of this crate:
-//! `CLIO_PERSON=<model.fbx> cargo test -p clio-viewer make_person -- --ignored --nocapture`
+//! `LOOM_PERSON=<model.fbx> cargo test -p loom-viewer make_person -- --ignored --nocapture`
 //! It is scaled to the height below, stands on the ground and looks towards +Z. The model itself is not needed later.
 //!
 //! With the feature `plain-person` a figure of simple shapes stands there instead, and `person.bin` is left out.
-use clio_media::model::Corner;
+use loom_media::model::Corner;
 use std::sync::LazyLock;
 
 pub const HEIGHT: f32 = 1.8;
@@ -78,7 +78,7 @@ pub fn build() -> Vec<Corner> {
         }
     }
     let (lo, hi) = all.iter().fold((f32::MAX, f32::MIN), |(a, b), (p, _)| (a.min(p.y), b.max(p.y)));
-    all.iter().map(|(p, n)| Corner { pos: [p.x, (p.y - lo) / (hi - lo) * HEIGHT, p.z], nrm: clio_media::model::pack(*n, 0) }).collect()
+    all.iter().map(|(p, n)| Corner { pos: [p.x, (p.y - lo) / (hi - lo) * HEIGHT, p.z], nrm: loom_media::model::pack(*n, 0) }).collect()
 }
 
 #[cfg(test)]
@@ -111,7 +111,7 @@ mod tests {
     #[test]
     #[ignore]
     fn make_person() {
-        let m = clio_media::model::load(std::env::var("CLIO_PERSON").unwrap().as_ref()).unwrap();
+        let m = loom_media::model::load(std::env::var("LOOM_PERSON").unwrap().as_ref()).unwrap();
         let k = HEIGHT / (m.max.y - m.min.y);
         println!("{} m high, times {k}; {} triangles", m.max.y - m.min.y, m.triangles);
         let foot = Vec3::new((m.min.x + m.max.x) * 0.5, m.min.y, (m.min.z + m.max.z) * 0.5);

@@ -123,7 +123,7 @@ fn the_user_shows_the_way(cx: &mut TestAppContext) {
     u.main.update_in(u.cx, |m, w, cx| m.close_project(w, cx));
     fs::remove_dir_all(&old).unwrap();
     let pick = |u: &mut Ui, to: &Path| {
-        let (heir, to, old) = (clio_catalog::weigh(to, &old), to.to_path_buf(), old.clone());
+        let (heir, to, old) = (loom_catalog::weigh(to, &old), to.to_path_buf(), old.clone());
         u.main.update_in(u.cx, |m, w, cx| m.picked_moved(heir, to, old, w, cx));
         u.settle();
     };

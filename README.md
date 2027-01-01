@@ -68,7 +68,7 @@ Maya のシェルフのように、フォルダ、アセット、アプリを自
 
 **設定 → プロジェクト** で、ルートを表す環境変数名を設定します。変数名には半角英数字とアンダースコアを使い、数字から始めないでください。
 
-たとえば `PROJECT_ROOT` を設定すると、ファイルを選んで **Ctrl+Shift+E** で変数つきパスをコピーできます。通常のパスは **Ctrl+Shift+C** でコピーします。Maya などにパスを渡す際に利用できます。プロジェクト設定はルートの `cliotheca.project.json` に保存されます。
+たとえば `PROJECT_ROOT` を設定すると、ファイルを選んで **Ctrl+Shift+E** で変数つきパスをコピーできます。通常のパスは **Ctrl+Shift+C** でコピーします。Maya などにパスを渡す際に利用できます。プロジェクト設定はルートの `loom.project.json` に保存されます。
 
 ### よく使うショートカット
 
@@ -89,7 +89,7 @@ Maya のシェルフのように、フォルダ、アセット、アプリを自
 `main` に変更を push すると、GitHub Actions が Windows 向け Release ビルドを作成し、次のファイルを `target/release/` にコミットします。
 
 - `loom.exe` — 起動用
-- `clio-helper.exe`、`clio-thumbnailer.exe`、`clio-viewer.exe` — 同じフォルダーに置く補助プログラム
+- `loom-helper.exe`、`loom-thumbnailer.exe`、`loom-viewer.exe` — 同じフォルダーに置く補助プログラム
 - `THIRD_PARTY_LICENSES.txt`、`RUST_LIBRARY_LICENSES.html` — 使っているライブラリのライセンス。実行ファイルを人に渡すときは一緒に渡す
 
 テスターは GitHub Desktop でリポジトリを一度 Clone します。更新時は **Fetch origin** の後、表示される **Pull origin** を実行してください。ビルド完了後の更新を取り込んでから、リポジトリ内の `target/release/loom.exe` を起動します。更新前にアプリを終了してください。

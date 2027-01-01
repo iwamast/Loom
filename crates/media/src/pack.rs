@@ -612,11 +612,11 @@ mod tests {
         assert_eq!(std::fs::read(d.at("x.png")).unwrap(), b"mine");
     }
 
-    /// `CLIO_SPEED`: a folder to work in. Three pictures of 4096 pixels into one.
+    /// `LOOM_SPEED`: a folder to work in. Three pictures of 4096 pixels into one.
     #[test]
     #[ignore]
     fn speed() {
-        let d = PathBuf::from(std::env::var_os("CLIO_SPEED").unwrap());
+        let d = PathBuf::from(std::env::var_os("LOOM_SPEED").unwrap());
         let noise = |x: u32, y: u32, k: u32| ((((x * 7 + y * 13 + k) as f32 * 0.01).sin() * 60.0 + 128.0) as u32 + (x.wrapping_mul(2654435761) ^ y.wrapping_mul(40503) >> 3) % 17) as u8;
         for (k, n) in ["S_AO.png", "S_Roughness.png", "S_Metallic.png"].into_iter().enumerate() {
             if !d.join(n).exists() {

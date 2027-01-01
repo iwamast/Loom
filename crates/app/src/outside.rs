@@ -1,7 +1,7 @@
 //! Folders outside of the project. They are not catalogued: only folders that are open are read, each in a
 //! thread of its own, since a sleeping disk or a dead network drive may take minutes to answer.
 use crate::listing::Entries;
-use clio_catalog::{Entry, ThumbState, entry_at, look, watch};
+use loom_catalog::{Entry, ThumbState, entry_at, look, watch};
 use futures::channel::mpsc::UnboundedSender;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -73,7 +73,7 @@ pub struct Outside {
     tx: UnboundedSender<News>,
 }
 
-pub use clio_media::places::mute;
+pub use loom_media::places::mute;
 
 /// `D:`, or `//server/share`.
 fn drive(rel: &str) -> &str {
@@ -235,7 +235,7 @@ impl Outside {
             // Watched before it is read, so that nothing can slip in between.
             let (t, d) = (tx.clone(), dir.clone());
             let watch = new.then(|| watch(&path, false, move |_| drop(t.unbounded_send(News::Changed(d.clone())))).ok()).flatten();
-            let found = look(&path, &dir, mute(&path), hidden).map_err(|e| clio_files::win::why_io(&e));
+            let found = look(&path, &dir, mute(&path), hidden).map_err(|e| loom_files::win::why_io(&e));
             let _ = tx.unbounded_send(News::Read { dir, ticket, found, watch });
         });
     }
@@ -287,7 +287,7 @@ impl Outside {
                 // What may not be read is left out.
                 let v = look(&path, &rel, mute, hidden).unwrap_or_default();
                 n += v.len();
-                stack.extend(v.iter().filter(|e| e.kind == clio_catalog::Kind::Dir).map(|e| (path.join(e.name()), e.rel.clone())));
+                stack.extend(v.iter().filter(|e| e.kind == loom_catalog::Kind::Dir).map(|e| (path.join(e.name()), e.rel.clone())));
                 batch.extend(v);
                 // Sorting takes longer the more there is, so it is done less often then.
                 if last.elapsed() > Duration::from_millis(150 + n as u64 / 100) {
@@ -313,7 +313,7 @@ impl Outside {
     fn known(&self, mut e: Entry) -> Entry {
         if e.online && self.fetched.contains(&e.rel) {
             e.online = false;
-            e.thumb = if matches!(e.kind, clio_catalog::Kind::Image | clio_catalog::Kind::Mesh) { ThumbState::Pending } else { ThumbState::None };
+            e.thumb = if matches!(e.kind, loom_catalog::Kind::Image | loom_catalog::Kind::Mesh) { ThumbState::Pending } else { ThumbState::None };
         }
         // Pictures that are there stay on screen while a folder is read again.
         match self.get(&e.rel) {
@@ -435,7 +435,7 @@ mod tests {
         assert_eq!((one("b.png"), one("no/b.png")), (Seen::Gone, Seen::Gone));
         let free = (b'D'..=b'Z').rev().map(|c| format!("{}:", c as char)).find(|r| fs::metadata(format!("{r}\\")).is_err()).unwrap();
         assert_eq!(see_all(vec![(format!("{free}/a"), PathBuf::from(format!("{free}\\a")))]).remove(0).1, Seen::Away);
-        assert!(matches!(&see_all(vec![("C:".into(), PathBuf::from("C:\\"))])[0].1, Seen::Here(e) if e.kind == clio_catalog::Kind::Dir && e.rel == "C:"));
+        assert!(matches!(&see_all(vec![("C:".into(), PathBuf::from("C:\\"))])[0].1, Seen::Here(e) if e.kind == loom_catalog::Kind::Dir && e.rel == "C:"));
         assert_eq!([drive("D:"), drive("D:/a/b"), drive("//s/x/a/b"), drive("//s/x")], ["D:", "D:", "//s/x", "//s/x"]);
         // Only online: known, and never read.
         let e = entry_at("X:/a.png", 0x40_0000, 3, (1, 1), false);

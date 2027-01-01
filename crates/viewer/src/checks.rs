@@ -2,8 +2,8 @@
 //! Made when it is first asked for, so that a window without it costs nothing more.
 use crate::gpu::{DEPTH, Gpu, SAMPLES};
 use crate::stage::{GpuModel, place};
-use clio_media::anim::Pose;
-use clio_viewer::Stage;
+use loom_media::anim::Pose;
+use loom_viewer::Stage;
 
 pub struct Checks {
     pub color: wgpu::RenderPipeline,

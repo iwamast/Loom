@@ -1,4 +1,4 @@
-//! The window of a model: a frame of our own around what the `clio-viewer` process draws. Each window has a process of
+//! The window of a model: a frame of our own around what the `loom-viewer` process draws. Each window has a process of
 //! its own, which ends with it. Nothing can be drawn on top of the picture, so everything else sits around it.
 use super::light::{Changed, LightPanel, unread};
 use super::frame::{button, icon_button, text, window_button};
@@ -9,7 +9,7 @@ use crate::listing::fill;
 use super::kits::{Kit, Mats, bases};
 use super::skins::{Asked, Near, Skin, Sought, seek};
 use crate::pictures::Found;
-use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Paint, Stage, View};
+use loom_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Paint, Stage, View};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -211,7 +211,7 @@ impl Main {
 }
 
 impl ModelWindow {
-    fn new(main: WeakEntity<Main>, home: AnyWindowHandle, item: Item, list: Vec<String>, (look, root, saved): (Stage, PathBuf, clio_catalog::ModelLight), (panel, tab): (bool, Tab), window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(main: WeakEntity<Main>, home: AnyWindowHandle, item: Item, list: Vec<String>, (look, root, saved): (Stage, PathBuf, loom_catalog::ModelLight), (panel, tab): (bool, Tab), window: &mut Window, cx: &mut Context<Self>) -> Self {
         let hwnd = match HasWindowHandle::window_handle(window).map(|h| h.as_raw()) {
             Ok(RawWindowHandle::Win32(h)) => h.hwnd.get(),
             _ => 0,
@@ -268,7 +268,7 @@ impl ModelWindow {
         if self.viewer.is_some() || cfg!(test) {
             return Ok(());
         }
-        let exe = std::env::current_exe()?.with_file_name("clio-viewer.exe");
+        let exe = std::env::current_exe()?.with_file_name("loom-viewer.exe");
         let (tx, mut rx) = unbounded();
         let v = Client::spawn(&exe, self.hwnd, move |e| drop(tx.unbounded_send(e)))?;
         log(|| format!("model viewer started pid={}", v.id()));

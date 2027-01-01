@@ -1,7 +1,7 @@
 //! The endless grid with numbers on its axes, after `core/grid.py` of Arkitekt: which lines there are at a distance, how
 //! strong they are, and where numbers stand. Everything changes smoothly with the distance.
 use crate::orbit::{Orbit, Sight};
-use clio_viewer::View;
+use loom_viewer::View;
 use glam::{Vec2, Vec3};
 
 /// Each step between numbers is this many times the one before: 4 cm, 20 cm, 1 m, 5 m, 25 m, 125 m ...

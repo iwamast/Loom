@@ -3,7 +3,7 @@ use super::files::SHOW_AFTER;
 use super::frame::{band, button, text};
 use super::places::Trouble;
 use super::*;
-use clio_files::{Answer, Choice, Clash, Failure};
+use loom_files::{Answer, Choice, Clash, Failure};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 
@@ -12,9 +12,9 @@ pub(super) enum Dialog {
     Clash { job: usize, clash: Clash, answer: std::sync::mpsc::Sender<Answer>, all: bool },
     Failed { title: String, list: Vec<Failure> },
     /// Whether the project in this folder is the one that was elsewhere, or that it should be.
-    Heir { root: PathBuf, heir: clio_catalog::Heir, asked: bool },
+    Heir { root: PathBuf, heir: loom_catalog::Heir, asked: bool },
     /// Which one the open project takes over.
-    Heirs { root: PathBuf, list: Vec<clio_catalog::Heir> },
+    Heirs { root: PathBuf, list: Vec<loom_catalog::Heir> },
     /// A project of the list that is not there.
     Stray { root: PathBuf },
     /// Closing the window: to wait or to end? `keep`: always so from now on.
@@ -215,7 +215,7 @@ impl Main {
             Dialog::Tool(f) => (if f.id.is_empty() { "外部ツールを追加" } else { "外部ツールを編集" }, 640.0, self.tool_form(f, cx)),
         };
         let help: Option<(&'static str, &[&str])> = match self.dialogs.front()? {
-            Dialog::Variable { .. } => Some(("variable-help", &["変数名は、Maya や Houdini でプロジェクトのルートを表す環境変数の名前です。", "半角の英数字と _ が使えます（先頭は数字以外）。", "保存先の cliotheca.project.json は、プロジェクトを共有する全員が使うファイルです。書き換えるのは、プロジェクト名と変数名の行だけです。"])),
+            Dialog::Variable { .. } => Some(("variable-help", &["変数名は、Maya や Houdini でプロジェクトのルートを表す環境変数の名前です。", "半角の英数字と _ が使えます（先頭は数字以外）。", "保存先の loom.project.json は、プロジェクトを共有する全員が使うファイルです。書き換えるのは、プロジェクト名と変数名の行だけです。"])),
             Dialog::Tool(_) => Some(("tool-help", &super::editor::HELP)),
             _ => None,
         };
@@ -243,7 +243,7 @@ impl Main {
         let t = th();
         let root = self.open.as_ref().map(|o| o.project.root.clone()).unwrap_or_default();
         let place = |p: &Path| match p.parent() {
-            Some(d) if d.to_string_lossy().contains(clio_files::archive::TEMP) => "展開したもの".to_string(),
+            Some(d) if d.to_string_lossy().contains(loom_files::archive::TEMP) => "展開したもの".to_string(),
             Some(d) => files::relative(&root, d).map_or_else(|| if d == root { "/".into() } else { d.display().to_string() }, |r| format!("/{r}")),
             None => String::new(),
         };

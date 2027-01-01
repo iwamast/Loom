@@ -1,5 +1,5 @@
 [package]
-name = "clio-catalog"
+name = "loom-catalog"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

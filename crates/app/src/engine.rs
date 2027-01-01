@@ -1,8 +1,8 @@
 //! Background thread that owns the catalog, the folder watcher and the thumbnail worker process.
 use anyhow::Result;
-use clio_catalog::{Catalog, Delta, Dress, Entry, Kind, Meta, Project, ThumbState, outside, watch};
-use clio_thumbnailer::looks::Looks;
-use clio_thumbnailer::{Client, Event as Worker, Reply, Request, Tell};
+use loom_catalog::{Catalog, Delta, Dress, Entry, Kind, Meta, Project, ThumbState, outside, watch};
+use loom_thumbnailer::looks::Looks;
+use loom_thumbnailer::{Client, Event as Worker, Reply, Request, Tell};
 use futures::channel::mpsc::UnboundedSender;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -508,7 +508,7 @@ impl State {
 
     fn worker(&mut self) -> Result<&mut Client> {
         if self.worker.is_none() {
-            let exe = std::env::current_exe()?.with_file_name("clio-thumbnailer.exe");
+            let exe = std::env::current_exe()?.with_file_name("loom-thumbnailer.exe");
             self.worker_gen += 1;
             let (tx, g) = (self.tx.clone(), self.worker_gen);
             let c = Client::spawn(&exe, move |e| drop(tx.send(Msg::Worker(g, e))))?;

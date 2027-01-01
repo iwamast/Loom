@@ -235,7 +235,7 @@ impl Main {
             Link::Favorite => self.marks.favorites().iter().any(|f| f.path == path && f.is_file()),
             Link::Shelf(t) => self.shelves.tab(t).is_some_and(|t| t.items.iter().any(|i| i.place.path == path && i.place.is_file())),
         };
-        if outside(&path) && clio_catalog::is_program(&path) {
+        if outside(&path) && loom_catalog::is_program(&path) {
             let hwnd = self.hwnd;
             let job = cx.background_executor().spawn(async move { win::pick_files(hwnd, "新しい場所を選ぶ", Some(win::PROGRAMS)) });
             return cx.spawn_in(window, async move |this, cx| {
@@ -259,8 +259,8 @@ impl Main {
     pub(super) fn repoint(&mut self, link: Link, path: &str, to: &std::path::Path, cx: &mut Context<Self>) {
         let new = self.open.as_ref().map_or(String::new(), |o| o.project.rel(to));
         if let Link::Shelf(t) = link {
-            if outside(&new) && clio_catalog::is_program(&new) {
-                let r = self.shelves.edit(|x| x.repoint(t, path, clio_catalog::Place::at(&new)));
+            if outside(&new) && loom_catalog::is_program(&new) {
+                let r = self.shelves.edit(|x| x.repoint(t, path, loom_catalog::Place::at(&new)));
                 self.kept(r, cx);
                 return cx.notify();
             }
@@ -286,7 +286,7 @@ impl Main {
                 self.marked(r, cx);
             }
             Link::Shelf(t) => {
-                let r = self.shelves.edit(|x| x.repoint(t, path, clio_catalog::Place::of(&e)));
+                let r = self.shelves.edit(|x| x.repoint(t, path, loom_catalog::Place::of(&e)));
                 if self.kept(r, cx).is_some() {
                     self.shelf.at = Some(SideRow::ShelfItem(t, e.rel));
                 } else if self.error.is_none() {
@@ -310,10 +310,10 @@ impl Main {
             Link::Shelf(t) => self.shelves.tab(t).is_some_and(|t| t.items.iter().any(|i| i.place.path == path && i.place.is_file())),
         };
         match self.entry(&path).map(|e| e.kind) {
-            _ if path == clio_catalog::ROOT => self.open_place(String::new(), cx),
+            _ if path == loom_catalog::ROOT => self.open_place(String::new(), cx),
             _ if self.trouble(&path).is_some() => self.show_dialog(Dialog::Lost { link, path }, window, cx),
             // Not looked at yet.
-            None if outside(&path) && (file || clio_catalog::is_program(&path)) => self.open_files(&[path], false, window, cx),
+            None if outside(&path) && (file || loom_catalog::is_program(&path)) => self.open_files(&[path], false, window, cx),
             None if outside(&path) => {
                 self.learn(&[path.clone()], cx, move |m, v, cx| if m.external.root_of(&v[0]).is_some() { m.open_place(path, cx) });
             }

@@ -1,6 +1,6 @@
 //! Archives made here or by Windows' own tar, unpacked in folders of their own under the temp directory.
-use clio_files::archive::{decode, is_archive, pack, safe, unpack};
-use clio_files::*;
+use loom_files::archive::{decode, is_archive, pack, safe, unpack};
+use loom_files::*;
 use std::cell::Cell;
 use std::fs;
 use std::io::Write;
@@ -29,10 +29,10 @@ fn say() -> Say {
     Say(Choice::KeepBoth, Cell::new(false))
 }
 fn helper() -> &'static Path {
-    Path::new(env!("CARGO_BIN_EXE_clio-helper"))
+    Path::new(env!("CARGO_BIN_EXE_loom-helper"))
 }
 fn dir() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("clio-test-").tempdir().unwrap()
+    tempfile::Builder::new().prefix("loom-test-").tempdir().unwrap()
 }
 fn put(p: &Path, s: impl AsRef<[u8]>) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -253,7 +253,7 @@ fn broken_ones_leave_nothing() {
         }
     }
     let before = names(d.path());
-    if let Ok(k) = std::env::var("CLIO_KEEP") {
+    if let Ok(k) = std::env::var("LOOM_KEEP") {
         fs::copy(&v[6], k).unwrap();
     }
     let o = unpack(&v, false, helper(), None, &say());
@@ -292,10 +292,10 @@ fn downloaded_programs_stay_marked() {
     assert!(fs::read(mark(&d.path().join("d/a.png"))).is_err());
 }
 
-/// clio-helper on real archives of the user would be: `CLIO_ARCHIVE=<copy> cargo test -- --ignored`.
+/// loom-helper on real archives of the user would be: `LOOM_ARCHIVE=<copy> cargo test -- --ignored`.
 #[test]
 #[ignore]
 fn given_archive() {
-    let p = PathBuf::from(std::env::var("CLIO_ARCHIVE").unwrap());
+    let p = PathBuf::from(std::env::var("LOOM_ARCHIVE").unwrap());
     println!("{:#?}", unpack(&[p], false, helper(), None, &say()).failed);
 }

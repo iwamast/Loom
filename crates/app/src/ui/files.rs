@@ -2,8 +2,8 @@
 use super::dialog::Dialog;
 use super::sidebar::SideRow;
 use super::*;
-use clio_catalog::{Collection, Done, MyFilter, Place, ShelfItem, ShelfTab};
-use clio_files::{Answer, Choice, Clash, Host, Outcome, Step, archive};
+use loom_catalog::{Collection, Done, MyFilter, Place, ShelfItem, ShelfTab};
+use loom_files::{Answer, Choice, Clash, Host, Outcome, Step, archive};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -15,7 +15,7 @@ pub(super) const TREE: usize = 0;
 
 /// The clipboard; tests have one of their own, so that they cannot touch the user's.
 #[cfg(not(test))]
-use clio_files::clip;
+use loom_files::clip;
 #[cfg(test)]
 pub(super) mod clip {
     use std::cell::RefCell;
@@ -133,7 +133,7 @@ pub(super) struct Job {
 
 pub(super) enum Act {
     Files(Vec<Step>),
-    Tag(clio_catalog::Retag),
+    Tag(loom_catalog::Retag),
     Kept(Back),
 }
 
@@ -146,7 +146,7 @@ pub(super) enum Back {
     ShelfTab { at: usize, tab: ShelfTab, open: Vec<(usize, usize)> },
     /// `ue`: one for materials.
     Filter { at: usize, filter: MyFilter, ue: bool },
-    Space { at: usize, space: clio_catalog::Space },
+    Space { at: usize, space: loom_catalog::Space },
 }
 
 struct Undo {
@@ -230,7 +230,7 @@ impl Main {
         let host = shared.clone();
         std::thread::spawn(move || {
             let o = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&*host, &root))).unwrap_or_else(|_| {
-                let failed = vec![clio_files::Failure { path: root, why: "内部の問題で止まりました".into() }];
+                let failed = vec![loom_files::Failure { path: root, why: "内部の問題で止まりました".into() }];
                 Outcome { failed, ..Default::default() }
             });
             let _ = host.tx.unbounded_send(Word::End(id, o));
@@ -399,7 +399,7 @@ impl Main {
             return cx.notify();
         };
         match u.act {
-            Act::Files(steps) => self.start(&u.title, if redo { What::Redo } else { What::Undo }, cx, move |h, _| clio_files::undo(&steps, h)).tried = u.tried,
+            Act::Files(steps) => self.start(&u.title, if redo { What::Redo } else { What::Undo }, cx, move |h, _| loom_files::undo(&steps, h)).tried = u.tried,
             Act::Tag(r) if redo => self.retag(&r.from, &r.to, true, cx),
             Act::Tag(r) => self.untag(u.title, r, cx),
             Act::Kept(b) => self.give_back(u.title, b, redo, cx),
@@ -526,7 +526,7 @@ impl Main {
         self.marked(Ok(true), cx);
     }
 
-    fn untag(&mut self, title: String, r: clio_catalog::Retag, cx: &mut Context<Self>) {
+    fn untag(&mut self, title: String, r: loom_catalog::Retag, cx: &mut Context<Self>) {
         match self.marks.undo_rename_tag(&r) {
             Ok(lost) => {
                 self.note = Some(match lost {
@@ -575,7 +575,7 @@ impl Main {
         // Results are selected in the pane that shows them.
         let view = self.tabs.tab().panes.iter().find(|v| v.p.folder == to).map(|v| v.id);
         let n = paths.len();
-        let j = self.start(&format!("{n} 件の{}", if copy { "コピー" } else { "移動" }), What::New, cx, move |h, root| clio_files::transfer(&paths, &to_abs, copy, Some(root), h));
+        let j = self.start(&format!("{n} 件の{}", if copy { "コピー" } else { "移動" }), What::New, cx, move |h, root| loom_files::transfer(&paths, &to_abs, copy, Some(root), h));
         j.view = view.unwrap_or(j.view);
     }
 
@@ -640,7 +640,7 @@ impl Main {
     pub(super) fn delete(&mut self, rels: &[String], cx: &mut Context<Self>) {
         let v = self.paths(rels);
         if !v.is_empty() {
-            self.start(&format!("{} 件の削除", v.len()), What::New, cx, move |h, root| clio_files::recycle(&v, Some(root), h));
+            self.start(&format!("{} 件の削除", v.len()), What::New, cx, move |h, root| loom_files::recycle(&v, Some(root), h));
         }
     }
 
@@ -650,7 +650,7 @@ impl Main {
         }
         let Some(p) = self.paths(&[parent.to_string()]).pop() else { return };
         let here = self.tabs.cur().p.folder == parent;
-        self.start("フォルダの作成", What::New, cx, move |h, _| clio_files::new_folder(&p, h)).name_it = here;
+        self.start("フォルダの作成", What::New, cx, move |h, _| loom_files::new_folder(&p, h)).name_it = here;
     }
 
     pub(super) fn zip(&mut self, rels: &[String], cx: &mut Context<Self>) {
@@ -714,7 +714,7 @@ impl Main {
             return self.finish_set_name(&rel, &new, stay, cx);
         }
         let same = rel.rsplit('/').next() == Some(&new);
-        if let Err(e) = clio_files::check_name(&new).map_err(|e| format!("名前を変更できません: {e}")) {
+        if let Err(e) = loom_files::check_name(&new).map_err(|e| format!("名前を変更できません: {e}")) {
             if !same {
                 self.error = Some(e);
                 if stay {
@@ -723,7 +723,7 @@ impl Main {
             }
         } else if !same {
             if let Some(p) = self.paths(&[rel]).pop() {
-                self.start("名前の変更", What::New, cx, move |h, root| clio_files::rename(&p, &new, Some(root), h));
+                self.start("名前の変更", What::New, cx, move |h, root| loom_files::rename(&p, &new, Some(root), h));
             }
         }
         self.files.renaming = None;
@@ -740,7 +740,7 @@ impl Main {
                 self.error = Some(words::CANNOT_RENAME.into());
             } else {
                 let v: Vec<_> = v.into_iter().map(|p| (p.from, p.new)).collect();
-                self.start(&listing::fill(words::RENAMING_SET, &[&v.len()]), What::New, cx, move |h, root| clio_files::rename_all(&v, Some(root), h));
+                self.start(&listing::fill(words::RENAMING_SET, &[&v.len()]), What::New, cx, move |h, root| loom_files::rename_all(&v, Some(root), h));
             }
         }
         self.files.renaming = None;
@@ -756,8 +756,8 @@ impl Main {
         let v: Vec<Planned> = x.parts.iter().map(|p| {
             let (from, old) = (o.project.abs(&p.rel), p.rel.rsplit('/').next().unwrap_or(&p.rel));
             let name = format!("{new}{}", &old[p.cut..]);
-            let taken = || (name.to_lowercase() != old.to_lowercase() && clio_files::win::exists(&from.with_file_name(&name))).then(|| words::NAME_TAKEN.to_string());
-            let bad = clio_files::check_name(new).err().or_else(|| clio_files::check_name(&name).err()).or_else(taken);
+            let taken = || (name.to_lowercase() != old.to_lowercase() && loom_files::win::exists(&from.with_file_name(&name))).then(|| words::NAME_TAKEN.to_string());
+            let bad = loom_files::check_name(new).err().or_else(|| loom_files::check_name(&name).err()).or_else(taken);
             Planned { from, new: name, head: new.len(), bad }
         }).collect();
         self.files.plan.replace(Some((new.into(), v.clone())));
@@ -807,7 +807,7 @@ impl Main {
         let Some(o) = &self.open else { return };
         let k = window.scale_factor();
         let (x, y) = win::to_screen(self.hwnd, f32::from(at.x) * k, f32::from(at.y) * k);
-        let ask = clio_files::MenuAsk { x, y, folder: o.project.abs(folder), paths: self.paths(rels), more: window.modifiers().shift };
+        let ask = loom_files::MenuAsk { x, y, folder: o.project.abs(folder), paths: self.paths(rels), more: window.modifiers().shift };
         // Tests must not open windows.
         #[cfg(test)]
         {
@@ -866,7 +866,7 @@ impl Main {
         let parent = up.join("/");
         let Some(to) = self.paths(std::slice::from_ref(&parent)).pop() else { return };
         let here = self.tabs.cur().p.folder == parent && !self.tabs.cur().flat();
-        self.start(&format!("{} 件を新しいフォルダに移動", v.len()), What::New, cx, move |h, root| clio_files::gather(&v, &to, Some(root), h)).name_it = here;
+        self.start(&format!("{} 件を新しいフォルダに移動", v.len()), What::New, cx, move |h, root| loom_files::gather(&v, &to, Some(root), h)).name_it = here;
     }
 
     /// Copies from outside into a folder of the project that the user chooses.
@@ -930,18 +930,18 @@ pub(super) const SHOW_AFTER: Duration = Duration::from_millis(400);
 pub(super) fn helper() -> PathBuf {
     let me = std::env::current_exe().unwrap_or_default();
     // Tests run one or more folders further down.
-    me.ancestors().skip(1).take(6).map(|d| d.join("clio-helper.exe")).find(|p| p.exists()).unwrap_or_else(|| me.with_file_name("clio-helper.exe"))
+    me.ancestors().skip(1).take(6).map(|d| d.join("loom-helper.exe")).find(|p| p.exists()).unwrap_or_else(|| me.with_file_name("loom-helper.exe"))
 }
 
 /// Returns once the menu is on screen, or when it is clear that it will not be.
 #[cfg(not(test))]
-fn ask_helper(what: &str, ask: &clio_files::MenuAsk) -> Result<(), String> {
+fn ask_helper(what: &str, ask: &loom_files::MenuAsk) -> Result<(), String> {
     use std::io::{BufRead, Write};
     use std::os::windows::process::CommandExt;
     use std::process::Stdio;
     use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
     let mut c = std::process::Command::new(helper()).arg(what).creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
-        .map_err(|_| "補助プログラム（clio-helper.exe）を起動できません")?;
+        .map_err(|_| "補助プログラム（loom-helper.exe）を起動できません")?;
     let _ = unsafe { AllowSetForegroundWindow(c.id()) };
     let mut i = c.stdin.take().unwrap();
     let _ = i.write_all(&serde_json::to_vec(ask).unwrap());

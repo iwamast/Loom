@@ -3,7 +3,7 @@
 use super::*;
 use futures::channel::mpsc::UnboundedSender;
 use crate::menu::{STEP, WIN};
-use clio_files::{MenuAsk, WinAsk, WinRow, WinSay};
+use loom_files::{MenuAsk, WinAsk, WinRow, WinSay};
 use std::sync::mpsc;
 
 /// These are in our own menu already.
@@ -146,7 +146,7 @@ fn serve(ask: &MenuAsk, asks: mpsc::Receiver<WinAsk>, say: &UnboundedSender<WinS
     use std::process::Stdio;
     use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
     let mut c = std::process::Command::new(files::helper()).arg("menu-list").creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
-        .map_err(|_| "補助プログラム（clio-helper.exe）を起動できません")?;
+        .map_err(|_| "補助プログラム（loom-helper.exe）を起動できません")?;
     let mut to = c.stdin.take().unwrap();
     let out = c.stdout.take().unwrap();
     let (tell, chosen) = mpsc::channel();
@@ -154,7 +154,7 @@ fn serve(ask: &MenuAsk, asks: mpsc::Receiver<WinAsk>, say: &UnboundedSender<WinS
     std::thread::spawn(move || {
         // Extensions write whatever they like here, so only marked lines count. Reading on keeps them from blocking.
         for l in std::io::BufReader::new(out).split(b'\n').map_while(Result::ok) {
-            let Some(s) = std::str::from_utf8(&l).ok().and_then(|l| l.trim().strip_prefix(clio_files::REPLY)).and_then(|l| serde_json::from_str::<WinSay>(l).ok()) else { continue };
+            let Some(s) = std::str::from_utf8(&l).ok().and_then(|l| l.trim().strip_prefix(loom_files::REPLY)).and_then(|l| serde_json::from_str::<WinSay>(l).ok()) else { continue };
             if !matches!(s, WinSay::Rows(..)) {
                 let _ = tell.send(());
             }

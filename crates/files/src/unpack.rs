@@ -1,6 +1,6 @@
 //! 7z and rar through archiveint.dll, the libarchive that ships with Windows.
-use clio_files::archive::{LINK, LOCKED, OUTSIDE, Sink, Word, decode, safe};
-use clio_files::win::wide;
+use loom_files::archive::{LINK, LOCKED, OUTSIDE, Sink, Word, decode, safe};
+use loom_files::win::wide;
 use std::ffi::{CStr, OsString, c_char, c_int, c_void};
 use std::io::Write;
 use std::path::Path;
@@ -155,7 +155,7 @@ fn go(sjis: bool, dir: &Path, files: &[OsString]) -> Result<(), String> {
                     return if sum.is_some_and(|s| s != crc.clone().finalize()) { Err("書庫が壊れています（チェックサムが合いません）".into()) } else { Ok(()) };
                 }
                 crc.update(&buf[..n as usize]);
-                w.write_all(&buf[..n as usize]).map_err(|e| clio_files::win::why_io(&e))?;
+                w.write_all(&buf[..n as usize]).map_err(|e| loom_files::win::why_io(&e))?;
                 if last.elapsed() > Duration::from_millis(100) {
                     last = Instant::now();
                     say(&Word::At { read: (l.archive_filter_bytes)(a, -1).max(0) as u64, name: name.clone() });

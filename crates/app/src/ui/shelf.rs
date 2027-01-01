@@ -10,7 +10,7 @@ use super::splits::{PARTS, Spot};
 use super::sidebar::SideRow;
 use super::places::Trouble;
 use super::*;
-use clio_catalog::{BAR, Place, ROOT, ShelfItem, is_bar, is_program, outside};
+use loom_catalog::{BAR, Place, ROOT, ShelfItem, is_bar, is_program, outside};
 
 const STRIP: f32 = 27.0;
 /// Where the things are, and one of them: 4 are left free above and below.

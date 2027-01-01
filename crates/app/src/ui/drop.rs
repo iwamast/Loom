@@ -67,7 +67,7 @@ impl Main {
                     aim.bounds = self.shelf_gap(p, c.at).1;
                     aim.line = true;
                 }
-                let fits = |r: String| !outside(&r) || clio_catalog::is_program(&r) || self.can_link(&r);
+                let fits = |r: String| !outside(&r) || loom_catalog::is_program(&r) || self.can_link(&r);
                 aim.no = (c.shelf.is_none() && !c.paths.iter().any(|p| fits(o.project.rel(p)))).then_some(shelf::ONLY);
                 aim.what = Some(if empty { "新しいシェルフを作って置く".into() } else if c.shelf.is_some() { "ここへ移す".into() } else { format!("{n} 件をシェルフに置く（ファイルは動きません）") });
             } else if c.link {
@@ -100,9 +100,9 @@ impl Main {
         let copy = copies(c.paths.first()?, &dir, c.keys);
         let no = if c.shelf.is_some() {
             Some("シェルフの項目はショートカットです。フォルダへは移せません")
-        } else if c.paths.iter().any(|p| clio_files::win::inside(&dir, p)) {
+        } else if c.paths.iter().any(|p| loom_files::win::inside(&dir, p)) {
             Some("自分自身の中には入れられません")
-        } else if !copy && c.paths.iter().all(|p| p.parent().is_some_and(|d| clio_files::win::same(d, &dir))) {
+        } else if !copy && c.paths.iter().all(|p| p.parent().is_some_and(|d| loom_files::win::same(d, &dir))) {
             Some("いまと同じフォルダです")
         } else {
             None

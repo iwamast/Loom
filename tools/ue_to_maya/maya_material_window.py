@@ -13,7 +13,7 @@ from shiboken6 import wrapInstance
 
 importlib.reload(materials)
 
-WINDOW_NAME = "cliothecaUeMaterialWindow"
+WINDOW_NAME = "loomUeMaterialWindow"
 ALL = "すべて"
 COLUMNS = ("マテリアル", "Maya", "BaseColor", "UE のフォルダ")
 COLORS = {materials.INVALID: "#e06c60", materials.CONFLICT: "#e06c60", materials.NO_FILE: "#d9b45b",
