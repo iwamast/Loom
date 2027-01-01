@@ -18,6 +18,14 @@ struct Bend {
     shapes: wgpu::Buffer,
     bind: wgpu::BindGroup,
     groups: (u32, u32),
+    /// Which vertex each corner is of, and what acts on it.
+    acts: [wgpu::Buffer; 3],
+}
+
+/// Where pictures run to the right at each corner, as it is now.
+pub struct Rights {
+    pub now: wgpu::Buffer,
+    lean: Option<wgpu::BindGroup>,
 }
 
 fn rows(m: &Mat4) -> [[f32; 4]; 3] {
@@ -39,12 +47,12 @@ impl Motion {
             let entries: Vec<_> = all.iter().enumerate().map(|(i, b)| wgpu::BindGroupEntry { binding: i as u32, resource: b.as_entire_binding() }).collect();
             let bind = g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &g.bend().get_bind_group_layout(0), entries: &entries });
             let n = d.ids.len().div_ceil(256) as u32;
-            Bend { joints, shapes, bind, groups: (n.min(65535), n.div_ceil(65535)) }
+            Bend { joints, shapes, bind, groups: (n.min(65535), n.div_ceil(65535)), acts: [ids, links, weights] }
         });
         Ok(Self { rig, bend, order })
     }
 
-    pub fn put(&self, g: &Gpu, p: &Pose) {
+    pub fn put(&self, g: &Gpu, p: &Pose, rights: Option<&Rights>) {
         let Some(b) = &self.bend else { return };
         if !p.joints.is_empty() {
             let v: Vec<_> = p.joints.iter().map(rows).collect();
@@ -59,8 +67,39 @@ impl Motion {
             pass.set_pipeline(g.bend());
             pass.set_bind_group(0, &b.bind, &[]);
             pass.dispatch_workgroups(b.groups.0, b.groups.1, 1);
+            b.lean(g, &mut pass, rights);
         }
         g.queue.submit([enc.finish()]);
+    }
+
+    /// Brings them to where everything else is already.
+    pub fn follow(&self, g: &Gpu, rights: &Rights) {
+        let Some(b) = &self.bend else { return };
+        let mut enc = g.device.create_command_encoder(&Default::default());
+        b.lean(g, &mut enc.begin_compute_pass(&Default::default()), Some(rights));
+        g.queue.submit([enc.finish()]);
+    }
+}
+
+impl Bend {
+    fn lean(&self, g: &Gpu, pass: &mut wgpu::ComputePass, rights: Option<&Rights>) {
+        if let Some(l) = rights.and_then(|r| r.lean.as_ref()) {
+            pass.set_pipeline(g.lean());
+            pass.set_bind_group(0, l, &[]);
+            pass.dispatch_workgroups(self.groups.0, self.groups.1, 1);
+        }
+    }
+}
+
+impl Rights {
+    pub fn new(g: &Gpu, v: &[u32], motion: Option<&Motion>) -> Self {
+        let raw: &[u8] = bytemuck::cast_slice(v);
+        let Some(b) = motion.and_then(|m| m.bend.as_ref()) else { return Self { now: g.vertices(raw), lean: None } };
+        let (rest, now) = (g.keep(raw, U::STORAGE), g.keep(raw, U::VERTEX | U::STORAGE));
+        let all = [(2, &b.acts[0]), (3, &b.acts[1]), (4, &b.acts[2]), (6, &b.joints), (8, &rest), (9, &now)];
+        let entries: Vec<_> = all.iter().map(|(i, b)| wgpu::BindGroupEntry { binding: *i, resource: b.as_entire_binding() }).collect();
+        let lean = Some(g.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &g.lean().get_bind_group_layout(0), entries: &entries }));
+        Self { now, lean }
     }
 }
 

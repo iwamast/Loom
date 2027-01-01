@@ -4,6 +4,7 @@ pub mod mesh;
 pub mod model;
 pub mod places;
 pub mod roles;
+pub mod tangent;
 pub mod tex;
 pub mod tones;
 use std::path::Path;

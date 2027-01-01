@@ -125,7 +125,8 @@ pub enum Cmd {
     Opts(Opts),
     /// Pictures for `Info::textures`, those that were found, and after them more for `covers`. The model must have been
     /// shown already. What is not named any more is thrown away.
-    Textures { seq: u64, files: Vec<Option<PathBuf>>, covers: Vec<Option<Cover>> },
+    /// `fabrics`: for each material, what it has besides its colour, taken from the same pictures.
+    Textures { seq: u64, files: Vec<Option<PathBuf>>, covers: Vec<Option<Cover>>, #[serde(default)] fabrics: Vec<Fabric> },
     /// Asks what is in a picture.
     Tones { path: PathBuf },
     /// Fits the content into the window. The window of a model keeps the side it is seen from.
@@ -230,6 +231,32 @@ pub struct Slot {
 pub enum Cover {
     Picture(usize),
     Color([u8; 3]),
+}
+
+/// One channel (0-3) of one of the pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    pub file: usize,
+    pub channel: u8,
+    pub inverted: bool,
+}
+
+/// What a surface has besides its colour. What is not there is as it is without any of this.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Fabric {
+    /// A picture, and whether green points up in it, as in OpenGL.
+    pub normal: Option<(usize, bool)>,
+    pub rough: Option<Channel>,
+    pub metal: Option<Channel>,
+    pub ao: Option<Channel>,
+    pub opacity: Option<Channel>,
+    pub glow: Option<usize>,
+}
+
+impl Fabric {
+    pub fn channels(&self) -> [Option<Channel>; 4] {
+        [self.rough, self.metal, self.ao, self.opacity]
+    }
 }
 
 /// Size of the small picture of a panorama.

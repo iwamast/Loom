@@ -102,7 +102,7 @@ struct Worn {
 impl Sought {
     /// Tells the viewer what to read.
     pub fn textures(&self, seq: u64) -> Cmd {
-        Cmd::Textures { seq, files: self.files(), covers: self.covers.clone() }
+        Cmd::Textures { seq, files: self.files(), covers: self.covers.clone(), fabrics: vec![] }
     }
 
     pub fn files(&self) -> Vec<Option<PathBuf>> {

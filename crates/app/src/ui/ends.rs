@@ -68,18 +68,7 @@ impl Main {
     fn hold(&mut self, n: usize, channel: usize, h: Holds, cx: &mut Context<Self>) {
         self.menu = Menu::None;
         if let Some(r) = self.end_row_of(n) {
-            let was = r.color().is_some();
-            r.channels[channel] = h;
-            if h.is_color() || was && channel == 0 {
-                (r.channels[1], r.channels[2]) = (Holds::Nothing, Holds::Nothing);
-            }
-            if h.is_color() {
-                r.inverted[..3].fill(false);
-            }
-            if h == Holds::Nothing {
-                r.inverted[channel] = false;
-            }
-            r.opengl &= r.color() == Some(Holds::Normal);
+            r.hold(channel, h);
         }
         cx.notify();
     }

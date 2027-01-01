@@ -6,7 +6,7 @@ use std::collections::hash_map::Entry as Slot;
 use std::hash::{Hash, Hasher};
 
 /// What one channel holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Holds {
     BaseColor,
@@ -78,6 +78,37 @@ impl EndRow {
     /// What red, green and blue are together, if they are one thing.
     pub fn color(&self) -> Option<Holds> {
         Some(self.channels[0]).filter(|c| c.is_color())
+    }
+
+    /// For a picture that nothing is said about.
+    pub fn plain() -> Self {
+        Self { ends: vec![], ..Self::new("", &[Holds::BaseColor]) }
+    }
+
+    /// Says what is in a channel. A colour takes three of them, and what goes for the old content does not for the new.
+    pub fn hold(&mut self, channel: usize, h: Holds) {
+        let was = self.color().is_some();
+        self.channels[channel] = h;
+        if h.is_color() || was && channel == 0 {
+            (self.channels[1], self.channels[2]) = (Holds::Nothing, Holds::Nothing);
+        }
+        if h.is_color() {
+            self.inverted[..3].fill(false);
+        }
+        if h == Holds::Nothing {
+            self.inverted[channel] = false;
+        }
+        self.opengl &= self.color() == Some(Holds::Normal);
+    }
+
+    /// The same is in the pictures, whatever the ends are.
+    pub fn says(&self, o: &Self) -> bool {
+        (self.channels, self.inverted, self.opengl) == (o.channels, o.inverted, o.opengl)
+    }
+
+    /// How many channels of a picture are in use.
+    fn width(&self) -> usize {
+        self.channels.iter().map(|c| if c.is_color() { 3 } else { usize::from(*c != Holds::Nothing) }).sum()
     }
 
     /// Several things in one picture.
@@ -161,6 +192,61 @@ pub fn doubled(rows: &[EndRow]) -> Vec<String> {
         }
     }
     out
+}
+
+/// The table with a rule for one end, which leaves the line where it was. The other ends of that line keep their rule.
+pub fn with_end(rows: &[EndRow], end: &str, what: &EndRow) -> Vec<EndRow> {
+    let (mut out, mut place) = (vec![], None);
+    for r in rows {
+        let mut r = r.clone();
+        let n = r.ends.len();
+        r.ends.retain(|e| !e.eq_ignore_ascii_case(end));
+        let had = r.ends.len() < n;
+        if !r.ends.is_empty() {
+            out.push(r);
+        }
+        if had {
+            place = Some(out.len());
+        }
+    }
+    match out.iter_mut().find(|r| r.says(what)) {
+        Some(r) => r.ends.push(end.into()),
+        None => out.insert(place.unwrap_or(out.len()), EndRow { ends: vec![end.into()], ..what.clone() }),
+    }
+    out
+}
+
+/// Where something on a surface comes from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Source {
+    /// Which of the pictures.
+    pub at: usize,
+    pub channel: usize,
+}
+
+/// Which of the pictures of one texture each thing is taken from: the one with the fewest channels in use, as one that is
+/// made for it alone knows best, and of normals that for DirectX. `own`: the one that the material names itself.
+/// `chosen`: somebody has said by hand that this is in it, which decides between equals.
+pub fn sources(rows: &[EndRow], own: Option<usize>, chosen: impl Fn(usize, Holds) -> bool) -> HashMap<Holds, Source> {
+    Holds::ALL.into_iter().filter(|h| *h != Holds::Nothing).filter_map(|h| {
+        let all = rows.iter().enumerate().filter_map(|(at, r)| Some(Source { at, channel: r.channels.iter().position(|c| *c == h)? }));
+        let best = all.min_by_key(|x| {
+            let (r, by_hand) = (&rows[x.at], chosen(x.at, h));
+            match h {
+                Holds::BaseColor => (!by_hand, usize::from(own != Some(x.at)), r.width() == 3, x.at),
+                Holds::Normal => (r.opengl, r.width(), !by_hand, x.at),
+                _ => (false, r.width(), !by_hand, x.at),
+            }
+        })?;
+        Some((h, best))
+    }).collect()
+}
+
+/// The pictures of a texture, and those that seem to belong to it but have an end that the table does not know.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Kin {
+    pub parts: Vec<Part>,
+    pub strays: Vec<Part>,
 }
 
 /// The table, made ready to be asked for thousands of names.
@@ -317,6 +403,43 @@ impl Ends {
         out
     }
 
+    /// Where the end of a name begins and stops, without a resolution behind it, if the table knows that end.
+    pub fn end_of<'a>(&self, name: &'a str) -> Option<&'a str> {
+        let mut low = String::new();
+        let (_, id) = self.split(name, &mut low);
+        let stem = &name[..without_size(&low)];
+        let id = id?.1;
+        stem.char_indices().filter(|(i, c)| *i > 0 && is_sign(*c)).map(|(i, _)| &stem[i..]).find(|e| self.of.get(&e.to_ascii_lowercase()).is_some_and(|x| x.1 == id))
+    }
+
+    /// What is with the picture `own` of a folder. `all`: everything in that folder.
+    pub fn kin(&self, all: &[&Entry], own: usize) -> Kin {
+        let mut low = String::new();
+        let mut look = |e: &Entry| {
+            let (len, end) = self.split(e.name(), &mut low);
+            (e.rel.len() - e.name().len() + len, end.map(|e| e.0))
+        };
+        let sets = self.sets(all);
+        let parts = sets.into_iter().find(|v| v.iter().any(|p| p.at == own)).unwrap_or_else(|| {
+            let (common, row) = look(all[own]);
+            vec![Part { at: own, row, common }]
+        });
+        let base = &all[own].rel[..parts.iter().find(|p| p.at == own).unwrap().common];
+        let seen: Vec<(usize, usize, Option<u16>)> = all.iter().enumerate().filter(|(_, e)| e.kind == Kind::Image).map(|(n, e)| { let (len, row) = look(e); (n, len, row) }).collect();
+        // It begins with that name, and goes on with another word.
+        let under = |rel: &str, base: &str| rel.get(..base.len()).is_some_and(|x| x.eq_ignore_ascii_case(base)) && rel[base.len()..].starts_with(is_sign);
+        let strays = seen.iter().filter(|(n, len, row)| row.is_none() && *n != own && !parts.iter().any(|p| p.at == *n) && under(&all[*n].rel[..*len], base)).filter(|(n, len, _)| {
+            let rel = &all[*n].rel[..*len];
+            // A number makes it another texture, and so does a longer name that others share.
+            let word = rel[base.len()..].trim_start_matches(is_sign).split(is_sign).next().unwrap_or("");
+            word.chars().any(|c| !c.is_ascii_digit()) && !seen.iter().any(|(m, l, r)| r.is_some() && *l > base.len() && {
+                let other = &all[*m].rel[..*l];
+                other.eq_ignore_ascii_case(rel) || under(rel, other)
+            })
+        }).map(|(n, _, _)| Part { at: *n, row: None, common: base.len() }).collect();
+        Kin { parts, strays }
+    }
+
     /// The pictures on top of the pile, the first one in front. Of two that say the same about normals one is enough.
     pub fn pile(&self, parts: impl Iterator<Item = Option<u16>> + Clone) -> Vec<usize> {
         let normal = |p: Option<u16>, gl: bool| self.row(p).is_some_and(|r| r.color() == Some(Holds::Normal) && r.opengl == gl);
@@ -378,6 +501,58 @@ mod tests {
         assert_eq!(doubled(&rows), ["_mra"]);
         assert_eq!(serde_json::from_value::<Vec<EndRow>>(serde_json::to_value(&rows).unwrap()).unwrap(), rows);
         assert!(sets_in(&Ends::new(vec![]), &["a_id.png", "a_MRA.png"]).is_empty());
+    }
+
+    fn kin(names: &[&str]) -> (Vec<String>, Vec<String>) {
+        let all: Vec<Entry> = names.iter().map(|n| Entry { rel: n.to_string(), kind: Kind::Image, size: 1, mtime: 0, key: 0, thumb: ThumbState::None, meta: Meta::default(), added: 0, online: false }).collect();
+        let all: Vec<&Entry> = all.iter().collect();
+        let k = Ends::default().kin(&all, 0);
+        let of = |v: Vec<Part>| v.into_iter().map(|p| all[p.at].rel[p.common..].to_string()).collect();
+        (of(k.parts), of(k.strays))
+    }
+
+    #[test]
+    fn what_seems_to_belong_to_a_texture() {
+        let (p, s) = kin(&["T/R_BaseColor.png", "T/R_ORM.png", "T/r_Nrml_2k.png", "T/Rock_Nrml.png", "T/R_02.png", "T/R_02_x.png", "T/R_Moss.png", "T/R_Moss_Normal.png", "T/R_Moss_x.png", "T/R.png"]);
+        assert_eq!((p, s), (vec!["_BaseColor.png".to_string(), "_ORM.png".into()], vec!["_Nrml_2k.png".to_string()]));
+        // Also with a picture that is no set, and with a name without an end.
+        assert_eq!(kin(&["R_D.png", "R_Bump.png"]), (vec!["_D.png".into()], vec!["_Bump.png".into()]));
+        assert_eq!(kin(&["R.png", "R_Bump.png", "R_N.png", "Q.png"]).1, ["_Bump.png"]);
+        let t = Ends::default();
+        assert_eq!([t.end_of("石_1k_Normal_GL_4K-PNG.png"), t.end_of("a_nrm.tga"), t.end_of("a_x.png")], [Some("_Normal_GL"), Some("_nrm"), None]);
+    }
+
+    #[test]
+    fn where_everything_comes_from() {
+        let t = first_table();
+        let of = |ends: &[&str]| ends.iter().map(|e| t.iter().find(|r| r.ends.iter().any(|x| x == e)).unwrap().clone()).collect::<Vec<_>>();
+        let rows = of(&["_BaseColor", "_Normal_GL", "_Normal", "_ORM", "_AO", "_ORH"]);
+        let s = sources(&rows, Some(0), |_, _| false);
+        let at = |s: &HashMap<Holds, Source>, h| s.get(&h).map(|x: &Source| (x.at, x.channel));
+        assert_eq!([Holds::BaseColor, Holds::Normal, Holds::Ao, Holds::Roughness, Holds::Metallic, Holds::Height, Holds::Opacity].map(|h| at(&s, h)), [Some((0, 0)), Some((2, 0)), Some((4, 0)), Some((3, 1)), Some((3, 2)), Some((5, 2)), None]);
+        // Of two that are alike, the one that somebody chose; of two colours that of the material.
+        let rows = of(&["_BaseColor", "_AO", "_Diff", "_AO"]);
+        assert_eq!(at(&sources(&rows, Some(2), |n, _| n == 3), Holds::Ao), Some((3, 0)));
+        assert_eq!([at(&sources(&rows, Some(2), |_, _| false), Holds::BaseColor), at(&sources(&rows, Some(2), |n, _| n == 0), Holds::BaseColor)], [Some((2, 0)), Some((0, 0))]);
+    }
+
+    #[test]
+    fn a_rule_for_one_end() {
+        let t = first_table();
+        let mut dx = t[2].clone();
+        dx.opengl = false;
+        let v = with_end(&t, "_normal_gl", &dx);
+        assert_eq!((v.len(), v[1].ends.last().unwrap().as_str(), v[2].ends.join(" ")), (t.len(), "_normal_gl", "_NormalGL".into()));
+        // A line that has nothing left goes, and something new comes in its place.
+        let mut what = EndRow::plain();
+        what.hold(0, Holds::Roughness);
+        what.hold(1, Holds::Ao);
+        let v = with_end(&t, "_ORM", &what);
+        assert_eq!((v[3].ends.join(" "), v[4].ends.join(" ")), ("_OcclusionRoughnessMetallic".into(), "_ORM".into()));
+        assert_eq!((v.len(), with_end(&v, "_ORM", &t[3]).len(), doubled(&v).len()), (t.len() + 1, t.len(), 0));
+        assert_eq!(with_end(&t, "_Nrml", &t[1])[1].ends.last().unwrap(), "_Nrml");
+        what.hold(0, Holds::Normal);
+        assert_eq!(what.channels, [Holds::Normal, Holds::Nothing, Holds::Nothing, Holds::Nothing]);
     }
 
     #[test]
