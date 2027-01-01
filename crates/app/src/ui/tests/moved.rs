@@ -33,6 +33,9 @@ fn a_rename_is_followed(cx: &mut TestAppContext) {
     u.go("A");
     u.noted();
     let (old, new) = (u.root.clone(), u.root.with_file_name("Renamed"));
+    // The old place was seen before.
+    u.main.update(u.cx, |m, cx| m.look_for_projects(cx));
+    u.until("seen", |m| m.projects.names.values().any(|n| n.is_some()));
     fs::rename(&old, &new).unwrap();
     u.opened(&new);
     assert_eq!((u.tags("b.png"), u.folder()), (vec!["x".to_string()], "A".to_string()));

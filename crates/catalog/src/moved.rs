@@ -312,10 +312,10 @@ fn relocate_all(dir: &Path, old: &Path, new: &Path) -> Result<()> {
     let (old, new) = (old.to_string_lossy(), new.to_string_lossy());
     for e in std::fs::read_dir(dir)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")) {
         // One that cannot be read is left to who knows more about it.
-        if let Ok(Some(mut v)) = read_json::<Value>(&e) {
-            if relocate_in(&mut v, &old, &new) > 0 {
-                write_json(&e, &v)?;
-            }
+        if let Ok(Some(mut v)) = read_json::<Value>(&e)
+            && relocate_in(&mut v, &old, &new) > 0
+        {
+            write_json(&e, &v)?;
         }
     }
     Ok(())

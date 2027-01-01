@@ -223,7 +223,7 @@ impl Main {
         let hint = if self.projects.opens.is_some() { "開いています…" } else { "プロジェクトのフォルダを選んでください" };
         let rows: Vec<_> = self.recent.roots.iter().enumerate().map(|(i, r)| {
             let (root, old) = (r.clone(), r.clone());
-            let find = self.projects.names.get(r).is_some_and(|n| n.is_none()).then(|| way(button(("known-find", i), words::MOVED_PICK_BUTTON)).flex_none().on_click(cx.listener(move |m, _, w, cx| {
+            let find = self.projects.names.get(r).is_some_and(|n| n.is_none()).then(|| way(button(("known-find", i), words::MOVED_PICK_BUTTON)).flex_none().ml(s(10.0)).on_click(cx.listener(move |m, _, w, cx| {
                 cx.stop_propagation();
                 m.pick_moved(old.clone(), w, cx);
             })));

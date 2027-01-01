@@ -37,7 +37,17 @@ impl Main {
         let (from, listed) = (if let Choice::From(f) = &choice { Some(f.clone()) } else { None }, self.recent.roots.clone());
         // Off the UI thread: a sleeping disk or dead network path can take seconds.
         let at = root.clone();
-        let job = cx.background_executor().spawn(async move { arrive(&at, choice, &listed) });
+        let job = cx.background_executor().spawn(async move {
+            arrive(&at, choice, &listed).map(|a| match a {
+                Arrival::Open { project, was, handed } => {
+                    let old = handed.as_ref().map(|h| h.from.clone()).or(was).or(from).filter(|o| *o != project.root);
+                    // One that is still there, as on a drive that is plugged in again, stays in the list.
+                    let gone = old.as_ref().is_some_and(|o| !o.is_dir());
+                    Ok((project, old, gone, handed))
+                }
+                a => Err(a),
+            })
+        });
         cx.spawn_in(window, async move |this, cx| {
             let r = job.await;
             let _ = this.update_in(cx, |m, window, cx| {
@@ -47,9 +57,9 @@ impl Main {
                 m.projects.opens = None;
                 cx.notify();
                 match r {
-                    Ok(Arrival::Open { project, was, handed }) => m.landed(*project, was.or(from), handed, window, cx),
-                    Ok(Arrival::Ask { root, heir }) => m.show_dialog(Dialog::Heir { root, heir, asked: true }, window, cx),
-                    Ok(Arrival::Missing) => {
+                    Ok(Ok((project, old, gone, handed))) => m.landed(*project, old, gone, handed, window, cx),
+                    Ok(Err(Arrival::Ask { root, heir })) => m.show_dialog(Dialog::Heir { root, heir, asked: true }, window, cx),
+                    Ok(Err(_)) => {
                         m.look_for_projects(cx);
                         if m.open.is_some() { m.show_dialog(Dialog::Stray { root }, window, cx) } else { m.projects.lost = Some(root) }
                     }
@@ -69,7 +79,7 @@ impl Main {
         .detach();
     }
 
-    fn landed(&mut self, project: Project, was: Option<PathBuf>, handed: Option<Handed>, window: &mut Window, cx: &mut Context<Self>) {
+    fn landed(&mut self, project: Project, old: Option<PathBuf>, gone: bool, handed: Option<Handed>, window: &mut Window, cx: &mut Context<Self>) {
         let (root, p) = (project.root.clone(), project.clone());
         self.projects.lost = None;
         self.switch_to(project, window, cx);
@@ -79,13 +89,9 @@ impl Main {
             }
         })
         .detach();
-        let old = handed.as_ref().map(|h| h.from.clone()).or(was).filter(|o| *o != root);
         let Some(old) = old else { return };
-        // One that is still there, as on a drive that is plugged in again, stays in the list.
-        if !self.projects.names.get(&old).is_some_and(|n| n.is_some()) {
-            if let Err(e) = self.recent.push_from(&root, Some(&old)) {
-                self.error = Some(format!("履歴を保存できません: {e:#}"));
-            }
+        if gone && let Err(e) = self.recent.push_from(&root, Some(&old)) {
+            self.error = Some(format!("履歴を保存できません: {e:#}"));
         }
         self.note = Some(match handed {
             Some(Handed { aside: Some(a), .. }) => listing::fill(words::MOVED_ASIDE, &[&old.display(), &a.display()]),
