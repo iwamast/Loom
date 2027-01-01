@@ -1858,8 +1858,12 @@ fn settings_by_keyboard(cx: &mut TestAppContext) {
     u.keys("tab tab tab");
     u.press("enter");
     assert!(u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().page == Page::Look), "{:?}", u.main.read_with(u.cx, |m, _| m.setup.as_ref().unwrap().page));
-    // Behind the six pages comes the first tint; the one after it is taken.
-    u.keys("tab tab tab tab tab");
+    // Behind the six pages come the explanation and the two plain backgrounds; the second one is taken.
+    u.keys("tab tab tab tab tab tab");
+    u.press("space");
+    assert!(u.main.read_with(u.cx, |m, _| m.set.look.gradient));
+    // And behind the scenes the tints.
+    u.keys("tab tab tab tab tab tab tab tab tab");
     u.press("space");
     assert_eq!(u.main.read_with(u.cx, |m, _| m.set.look.tint.clone()), "bluegray");
 }

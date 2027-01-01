@@ -108,7 +108,7 @@ fn chapters(p: Page) -> bool {
 fn chapter(title: &'static str, parts: Div) -> Div {
     let t = th();
     div().mt(s(24.0)).flex().flex_col()
-        .child(div().flex().items_center().gap(s(10.0)).text_size(s(t.size)).font_weight(FontWeight::BOLD).text_color(rgb(t.heading)).child(div().flex_none().child(title)).child(div().flex_1().h(px(1.0)).bg(rgb(t.raised_edge))))
+        .child(div().flex().items_center().gap(s(10.0)).text_size(s(t.size)).font_weight(FontWeight::BOLD).text_color(rgb(t.heading)).child(div().flex_none().child(title)).child(div().flex_1().h(px(1.0)).bg(rgb(t.popup_edge))))
         .child(parts.flex().flex_col().gap(s(8.0)).mt(s(-8.0)))
 }
 
