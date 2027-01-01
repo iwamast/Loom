@@ -17,6 +17,14 @@ struct V { @builtin(position) clip: vec4<f32>, @location(0) n: vec3<f32>, @locat
     return vec4(vec3(0.62, 0.60, 0.57) * (0.12 + 0.18 * sky + 0.75 * key), 1.0);
 }
 
+// Lines in a picture of that many pixels a side. It is made smaller when it is seen.
+@vertex fn curve_vs(@location(0) a: vec3<f32>, @location(1) b: vec3<f32>, @builtin(vertex_index) i: u32) -> S {
+    let c = pow((CURVE + 0.055) / 1.055, vec3(2.4));
+    var o = stick(cam.mvp * vec4(a, 1.0), cam.mvp * vec4(b, 1.0), vec2(cam.eye.w), cam.eye.w * 0.0045, vec4(c, 1.0), i);
+    o.clip.z = max(o.clip.z - 0.0005, 0.0);
+    return o;
+}
+
 // Has a picture; is cut by nothing (0), the alpha channel (1) or the brightness (2) of the other one.
 struct Mat { color: vec4<f32>, has: vec4<f32> };
 @group(1) @binding(0) var<uniform> mat: Mat;

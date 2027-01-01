@@ -91,7 +91,8 @@ fn process(r: &Request, known: &Known, coats: &Wardrobe, gpu: &Mutex<Option<Arc<
         };
         let rgb = gpu.render(&m, &worn, THUMB_SIZE)?;
         save(&r.out, &rgb, &[], THUMB_SIZE, THUMB_SIZE)?;
-        reply.triangles = Some(m.verts.len() as u64 / 3);
+        // Curves alone are not a model with few of them.
+        reply.triangles = Some(m.verts.len() as u64 / 3).filter(|n| *n > 0);
         reply.vertices = Some(m.vertices);
         reply.parts = Some(m.parts);
     } else {

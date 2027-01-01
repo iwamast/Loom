@@ -182,6 +182,7 @@ pub struct Info {
     pub bits: u8,
     pub float: bool,
     pub triangles: u64,
+    pub curves: u32,
     pub vertices: u64,
     pub parts: u32,
     pub materials: u32,

@@ -17,6 +17,10 @@ pub struct Vertex {
 /// Unindexed triangle list.
 pub struct MeshData {
     pub verts: Vec<Vertex>,
+    /// Curves, in straight pieces. They are there without triangles too.
+    pub lines: Vec<[[f32; 3]; 2]>,
+    /// How many they were.
+    pub curves: u32,
     pub min: Vec3,
     pub max: Vec3,
     pub parts: u32,
@@ -48,8 +52,8 @@ pub struct Dress {
 /// Name, first and last frame.
 pub type Clip = (String, i32, i32);
 
-fn finish(mut verts: Vec<Vertex>, parts: usize, vertices: usize, meters: bool) -> Result<MeshData> {
-    if verts.is_empty() {
+fn finish(mut verts: Vec<Vertex>, lines: Vec<[[f32; 3]; 2]>, parts: usize, vertices: usize, meters: bool) -> Result<MeshData> {
+    if verts.is_empty() && lines.is_empty() {
         bail!("no triangles");
     }
     let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
@@ -63,10 +67,13 @@ fn finish(mut verts: Vec<Vertex>, parts: usize, vertices: usize, meters: bool) -
             v.nrm = if n == Vec3::ZERO { flat } else { n }.into();
         }
     }
+    for p in lines.as_flattened() {
+        (min, max) = (min.min(Vec3::from(*p)), max.max(Vec3::from(*p)));
+    }
     if !(min.is_finite() && max.is_finite()) {
         bail!("non-finite positions");
     }
-    Ok(MeshData { verts, min, max, parts: parts as u32, vertices: vertices as u64, meters, uvs: vec![], uv_sets: 0, materials: 0, clips: Default::default(), dress: Default::default() })
+    Ok(MeshData { verts, lines, curves: 0, min, max, parts: parts as u32, vertices: vertices as u64, meters, uvs: vec![], uv_sets: 0, materials: 0, clips: Default::default(), dress: Default::default() })
 }
 
 /// `more` also reads UVs and counts materials.
@@ -193,7 +200,7 @@ fn load_obj(path: &Path, more: bool, dress: bool) -> Result<MeshData> {
         dress.groups = sorted(&mut verts, &mut uvs, &of);
         (dress.materials, dress.textures) = crate::model::obj_looks(path, l);
     }
-    Ok(MeshData { uv_sets: any as u32, uvs, materials, dress, ..finish(verts, parts, vertices, false)? })
+    Ok(MeshData { uv_sets: any as u32, uvs, materials, dress, ..finish(verts, vec![], parts, vertices, false)? })
 }
 
 fn load_geo(path: &Path, more: bool, dress: bool) -> Result<MeshData> {
@@ -211,7 +218,7 @@ fn load_geo(path: &Path, more: bool, dress: bool) -> Result<MeshData> {
         worn.groups = if g.slots.is_empty() { vec![(None, 0..verts.len() as u32)] } else { g.groups().into_iter().map(|(s, r)| (Some(s), r)).collect() };
         worn.materials = crate::model::geo_materials(&g);
     }
-    Ok(MeshData { uv_sets: any as u32, uvs, materials: g.materials.len() as u32, dress: worn, ..finish(verts, g.parts as usize, g.points.len(), true)? })
+    Ok(MeshData { curves: g.curves, uv_sets: any as u32, uvs, materials: g.materials.len() as u32, dress: worn, ..finish(verts, g.lines, g.parts as usize, g.points.len(), true)? })
 }
 
 /// Known without reading any curve. Those that hold none are left out.
@@ -292,7 +299,7 @@ fn load_fbx(path: &Path, more: bool, dress: bool) -> Result<MeshData> {
             }
         }
     }
-    Ok(MeshData { dress: worn, uvs, uv_sets: uv_sets as u32, materials: materials.len() as u32, clips: clips_of(&scene), ..finish(verts, parts, vertices, true)? })
+    Ok(MeshData { dress: worn, uvs, uv_sets: uv_sets as u32, materials: materials.len() as u32, clips: clips_of(&scene), ..finish(verts, vec![], parts, vertices, true)? })
 }
 
 #[cfg(test)]

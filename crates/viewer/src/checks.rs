@@ -19,7 +19,7 @@ const LONGEST: f32 = 0.03;
 impl Checks {
     pub fn new(g: &Gpu) -> Self {
         let d = &g.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(concat!(include_str!("stage.wgsl"), include_str!("checks.wgsl")).into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(concat!(include_str!("../../media/src/lines.wgsl"), include_str!("stage.wgsl"), include_str!("checks.wgsl")).into()) });
         #[cfg(test)]
         if let Some(m) = pollster::block_on(shader.get_compilation_info()).messages.first() {
             panic!("{m:?}");

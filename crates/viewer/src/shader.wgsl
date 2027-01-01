@@ -37,6 +37,13 @@ fn decode(v: vec3<f32>) -> vec3<f32> {
     return vec4(c, 1.0);
 }
 
+@vertex fn curve_vs(@location(0) a: vec3<f32>, @location(1) b: vec3<f32>, @builtin(vertex_index) i: u32) -> S {
+    var o = stick(cam.mvp * vec4(a, 1.0), cam.mvp * vec4(b, 1.0), cam.wire.yz, 0.9, vec4(CURVE, 1.0), i);
+    // Not hidden where it lies on the mesh.
+    o.clip.z = max(o.clip.z - 0.0005, 0.0);
+    return o;
+}
+
 struct UvCam { at: vec2<f32>, view: vec2<f32>, zoom: f32, unit: f32 };
 @group(0) @binding(0) var<uniform> uv_u: UvCam;
 struct U {

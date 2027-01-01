@@ -63,6 +63,7 @@ pub const NO_UNIT: &str = "単位の情報がないので、1 を 1 m として�
 pub const TRIANGLES: &str = "三角形";
 /// LOD があるとき。見ている LOD の番号
 pub const TRIANGLES_LOD: &str = "三角形（LOD {}）";
+pub const CURVES: &str = "カーブ";
 pub const VERTICES: &str = "頂点";
 pub const MATERIALS: &str = "マテリアル";
 pub const UV_SETS: &str = "UV セット";

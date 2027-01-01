@@ -31,6 +31,7 @@ pub struct Pipes {
     grid: wgpu::RenderPipeline,
     text: wgpu::RenderPipeline,
     stick: wgpu::RenderPipeline,
+    curve: wgpu::RenderPipeline,
     uv: wgpu::RenderPipeline,
     /// With mip levels, and blurred less where text lies flat.
     smooth: wgpu::Sampler,
@@ -54,6 +55,8 @@ pub struct GpuModel {
     pub corners: wgpu::Buffer,
     uvs: Option<wgpu::Buffer>,
     places: wgpu::Buffer,
+    /// Curves, in straight pieces: both ends of each, and how many there are.
+    lines: Option<(wgpu::Buffer, u32)>,
     /// Corners and places of each mesh, and the levels of detail with which it is seen.
     pub draws: Vec<(Range<u32>, Range<u32>, Range<u32>)>,
     /// The same for each material, which comes first.
@@ -217,7 +220,7 @@ fn color(c: u32) -> [f32; 3] {
 impl Pipes {
     pub fn new(g: &Gpu) -> Self {
         let d = &g.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("stage.wgsl").into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(concat!(include_str!("../../media/src/lines.wgsl"), include_str!("stage.wgsl")).into()) });
         let corner = wgpu::vertex_attr_array![0 => Float32x3, 1 => Uint32];
         let place = wgpu::vertex_attr_array![2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4];
         let letter = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x4, 4 => Float32];
@@ -228,6 +231,7 @@ impl Pipes {
         let text = [slot(size_of::<Letter>(), Instance, &letter[..])];
         let end = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32, 3 => Unorm8x4];
         let stick = [slot(size_of::<Stick>(), Instance, &end[..])];
+        let curve = [slot(24, Instance, &end[..2])];
         let flat = [slot(size_of::<Corner>(), Vertex, &corner[1..]), slot(8, Vertex, &uv[..])];
         // `depth`: whether it hides what is behind, or only is hidden itself.
         let pipe = &|vs, fs, buffers: &[_], format, blend, depth: Option<bool>, count| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -254,13 +258,14 @@ impl Pipes {
         });
         let over = Some(wgpu::BlendState::ALPHA_BLENDING);
         let v = man::build();
-        let [mesh, pick, grid, text, stick, uv] = std::thread::scope(|s| {
+        let [mesh, pick, grid, text, stick, curve, uv] = std::thread::scope(|s| {
             [
                 ("mesh_vs", "mesh_fs", &mesh[..], g.format, None, Some(true), SAMPLES),
                 ("mesh_vs", "pick_fs", &mesh[..], wgpu::TextureFormat::R32Float, None, Some(true), 1),
                 ("grid_vs", "grid_fs", &[], g.format, over, Some(false), SAMPLES),
                 ("text_vs", "text_fs", &text[..], g.format, over, Some(false), SAMPLES),
                 ("stick_vs", "stick_fs", &stick[..], g.format, over, Some(false), SAMPLES),
+                ("curve_vs", "stick_fs", &curve[..], g.format, over, Some(false), SAMPLES),
                 ("uv_vs", "uv_fs", &flat[..], g.format, over, None, SAMPLES),
             ].map(|(vs, fs, b, f, over, depth, n)| s.spawn(move || pipe(vs, fs, b, f, over, depth, n))).map(|t| t.join().unwrap())
         });
@@ -270,6 +275,7 @@ impl Pipes {
             grid,
             text,
             stick,
+            curve,
             uv,
             smooth: d.create_sampler(&wgpu::SamplerDescriptor {
                 mag_filter: wgpu::FilterMode::Linear,
@@ -292,6 +298,9 @@ pub fn upload(g: &Gpu, m: &Model, rig: Option<Rig>) -> Result<GpuModel> {
     if bytes > limits.max_buffer_size || m.deform.is_some() && bytes > limits.max_storage_buffer_binding_size {
         bail!("三角形が多すぎます ({})", m.triangles);
     }
+    if size_of_val(&m.lines[..]) as u64 > limits.max_buffer_size {
+        bail!("線が多すぎます ({})", m.lines.len());
+    }
     let scope = g.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let raw: &[u8] = bytemuck::cast_slice(&m.corners);
     use wgpu::BufferUsages as U;
@@ -302,6 +311,7 @@ pub fn upload(g: &Gpu, m: &Model, rig: Option<Rig>) -> Result<GpuModel> {
         _ => g.keep(raw, if rest.is_some() { U::VERTEX | U::STORAGE } else { U::VERTEX }),
     };
     let uvs = (!m.uvs.is_empty()).then(|| g.vertices(bytemuck::cast_slice(&m.uvs)));
+    let lines = (!m.lines.is_empty()).then(|| (g.vertices(bytemuck::cast_slice(&m.lines)), m.lines.len() as u32));
     let (mut all, mut order, mut draws, mut by_material) = (vec![], vec![], vec![], vec![]);
     for (i, mesh) in m.meshes.iter().enumerate().filter(|(_, m)| m.count > 0) {
         let first = all.len() as u32;
@@ -348,7 +358,7 @@ pub fn upload(g: &Gpu, m: &Model, rig: Option<Rig>) -> Result<GpuModel> {
     if !m.colors.is_empty() {
         let _ = colors.set(g.vertices(bytemuck::cast_slice(&m.colors)));
     }
-    let mut on = GpuModel { corners, uvs, places, draws, by_material, parts, colors, reading: Default::default(), rights: OnceLock::new(), turning: Default::default(), marks: Default::default(), materials: m.materials.clone(), min: m.min, max: m.max, motion };
+    let mut on = GpuModel { corners, uvs, places, lines, draws, by_material, parts, colors, reading: Default::default(), rights: OnceLock::new(), turning: Default::default(), marks: Default::default(), materials: m.materials.clone(), min: m.min, max: m.max, motion };
     if let Some(p) = first {
         (on.min, on.max) = on.room(0, Some(&p));
     }
@@ -567,6 +577,7 @@ impl Pipes {
         }
         let looked = (s.stage.normals || s.stage.solids).then(|| checks::Looked::new(self.checks(g), g, m, s.pose, s.stage, &look));
         let sticks_b = (!sticks.is_empty()).then(|| (g.buffer(bytemuck::cast_slice(&sticks), wgpu::BufferUsages::VERTEX), bind(&self.stick, &[whole(0, &look)])));
+        let curve = m.lines.as_ref().map(|l| (l, bind(&self.curve, &[whole(0, &look)])));
         let numbers_b = (!numbers.is_empty()).then(|| g.buffer(bytemuck::cast_slice(&numbers), wgpu::BufferUsages::VERTEX));
         {
             let mut pass = gpu::begin(&mut enc, &t.msaa, Some(view), Some((&t.depth, 0.0)), bg);
@@ -641,6 +652,12 @@ impl Pipes {
                 pass.set_vertex_buffer(0, b.slice(..));
                 pass.draw(0..6, 0..numbers.len() as u32);
             }
+            if let Some(((b, n), look)) = &curve {
+                pass.set_pipeline(&self.curve);
+                pass.set_bind_group(0, look, &[]);
+                pass.set_vertex_buffer(0, b.slice(..));
+                pass.draw(0..6, 0..*n);
+            }
             if let Some(l) = &looked {
                 l.solids(&mut pass, m);
             }
@@ -689,7 +706,7 @@ impl Pipes {
 mod tests {
     use super::*;
     use loom_viewer::Cover;
-    use crate::gpu::tests::read;
+    use crate::gpu::tests::{CURVE, read};
 
     const SIZE: (u32, u32) = (640, 400);
     const COLOR: crate::skin::Want = crate::skin::Want { color: true, normal: false, planes: [false; 4] };
@@ -738,6 +755,26 @@ mod tests {
             cam.zoom(400.0, p);
             let near = shot(cam, &bare);
             assert!(near.iter().all(|c| c[0] > 60), "{view:?}");
+        }
+    }
+
+    /// From every side, with the grid and everything else that can be switched on.
+    #[test]
+    fn curves_alone() {
+        let g = Gpu::new().unwrap();
+        let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Segoe UI"));
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.geo");
+        std::fs::write(&p, CURVE).unwrap();
+        let m = upload(&g, &loom_media::model::load(&p).unwrap(), None).unwrap();
+        let bare = Stage { grid: false, person: false, ..Default::default() };
+        for (view, stage) in [(View::Persp, bare.clone()), (View::Front, bare.clone()), (View::Top, bare), (View::Persp, Stage { wire: true, normals: true, solids: true, pivots: true, backs: true, ..Default::default() })] {
+            let mut cam = Orbit { view, ..Default::default() };
+            cam.frame(m.center(), m.radius(), SIZE);
+            let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
+            pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: None, sky: None, pose: None });
+            let n = read(&g, &t).iter().filter(|p| p[2] > 200 && (90..130).contains(&p[0])).count();
+            assert!(n > 100, "{view:?} {n}");
         }
     }
 

@@ -430,6 +430,7 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
             colors: m.parts.iter().any(|p| !p.job.solid && m.meshes[p.mesh as usize].colors),
             blunt: first.blunt,
             triangles: m.triangles,
+            curves: m.curves,
             vertices: m.vertices,
             parts: first.parts,
             materials: m.materials.len() as u32,
@@ -452,6 +453,7 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
         let m = loom_media::mesh::load(path, true)?;
         let info = Info {
             triangles: m.verts.len() as u64 / 3,
+            curves: m.curves,
             vertices: m.vertices,
             parts: m.parts,
             materials: m.materials,

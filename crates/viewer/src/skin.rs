@@ -331,7 +331,7 @@ fn light(v: f32) -> f32 {
 impl Extra {
     pub fn new(g: &Gpu) -> Self {
         let d = &g.device;
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(concat!(include_str!("stage.wgsl"), include_str!("paint.wgsl")).into()) });
+        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(concat!(include_str!("../../media/src/lines.wgsl"), include_str!("stage.wgsl"), include_str!("paint.wgsl")).into()) });
         #[cfg(test)]
         if let Some(m) = pollster::block_on(shader.get_compilation_info()).messages.first() {
             panic!("{m:?}");
@@ -382,7 +382,7 @@ impl Extra {
     pub fn full(&self, g: &Gpu) -> &wgpu::RenderPipeline {
         self.full.get_or_init(|| {
             let d = &g.device;
-            let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(concat!(include_str!("stage.wgsl"), include_str!("paint.wgsl"), include_str!("full.wgsl")).into()) });
+            let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(concat!(include_str!("../../media/src/lines.wgsl"), include_str!("stage.wgsl"), include_str!("paint.wgsl"), include_str!("full.wgsl")).into()) });
             #[cfg(test)]
             if let Some(m) = pollster::block_on(shader.get_compilation_info()).messages.first() {
                 panic!("{m:?}");

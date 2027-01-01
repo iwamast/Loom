@@ -19,6 +19,7 @@ pub struct Gpu {
     pipeline: wgpu::RenderPipeline,
     /// With materials: another group of bindings, and UVs.
     worn: wgpu::RenderPipeline,
+    curve: wgpu::RenderPipeline,
     smooth: wgpu::Sampler,
     white: wgpu::TextureView,
 }
@@ -77,9 +78,10 @@ impl Gpu {
         }))?;
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("../../media/src/lines.wgsl"), include_str!("shader.wgsl")).into()),
         });
-        let pipeline = |vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>]| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // `over`: lines on what is there already.
+        let pipeline = |vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], over: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: None,
             vertex: wgpu::VertexState {
@@ -91,7 +93,7 @@ impl Gpu {
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
-                depth_write_enabled: Some(true),
+                depth_write_enabled: Some(!over),
                 depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -101,7 +103,7 @@ impl Gpu {
                 module: &shader,
                 entry_point: Some(fs),
                 compilation_options: Default::default(),
-                targets: &[Some(COLOR.into())],
+                targets: &[Some(wgpu::ColorTargetState { format: COLOR, blend: over.then_some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: None,
@@ -112,7 +114,8 @@ impl Gpu {
             attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3],
         });
         let uv = Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &wgpu::vertex_attr_array![2 => Float32x2] });
-        let (plain, worn) = (pipeline("vs", "fs", &[corner.clone()]), pipeline("worn_vs", "worn_fs", &[corner, uv]));
+        let ends = Some(wgpu::VertexBufferLayout { array_stride: 24, step_mode: wgpu::VertexStepMode::Instance, attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3] });
+        let (plain, worn, curve) = (pipeline("vs", "fs", &[corner.clone()], false), pipeline("worn_vs", "worn_fs", &[corner, uv], false), pipeline("curve_vs", "stick_fs", &[ends], true));
         let smooth = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -123,7 +126,7 @@ impl Gpu {
             ..Default::default()
         });
         let white = upload(&device, &queue, &[image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]))]);
-        Ok(Self { device, queue, pipeline: plain, worn, smooth, white })
+        Ok(Self { device, queue, pipeline: plain, worn, curve, smooth, white })
     }
 
     fn coat(&self, w: &Worn, seen: &mut Vec<(*const Picture, wgpu::TextureView)>) -> wgpu::BindGroup {
@@ -172,6 +175,7 @@ impl Gpu {
         let mut u = [0f32; 20];
         u[..16].copy_from_slice(&mvp.to_cols_array());
         u[16..19].copy_from_slice(&eye.to_array());
+        u[19] = size as f32;
         let ubuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
             contents: bytemuck::cast_slice(&u),
@@ -179,9 +183,9 @@ impl Gpu {
         });
         let bare = worn.iter().all(|w| w.color.is_none() && w.base.is_none() && w.cut.is_none());
         let pipeline = if bare { &self.pipeline } else { &self.worn };
-        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind = |p: &wgpu::RenderPipeline| self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &pipeline.get_bind_group_layout(0),
+            layout: &p.get_bind_group_layout(0),
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() }],
         });
         let coats = (!bare).then(|| {
@@ -213,10 +217,13 @@ impl Gpu {
             texture(DEPTH, SAMPLES, att).create_view(&Default::default()),
         );
         let last = m.verts.len().div_ceil(step).max(1) - 1;
-        for (n, verts) in m.verts.chunks(step).enumerate() {
+        for n in 0..=last {
+            let (from, to) = (n * step, ((n + 1) * step).min(m.verts.len()));
+            let verts = &m.verts[from..to];
             let mut enc = self.device.create_command_encoder(&Default::default());
             let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(verts), usage });
-            let (from, to) = (n * step, n * step + verts.len());
+            let lines: Vec<_> = m.lines.chunks((step * size_of::<Vertex>() / 24).max(1)).filter(|_| n == last)
+                .map(|l| (self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(l), usage }), l.len() as u32)).collect();
             let uvs = coats.as_ref().map(|c| self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&c.0[from..to]), usage }));
             let store = if n == last { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -240,9 +247,12 @@ impl Gpu {
                 multiview_mask: None,
             });
             pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind, &[]);
-            pass.set_vertex_buffer(0, vbuf.slice(..));
+            pass.set_bind_group(0, &bind(pipeline), &[]);
+            if !verts.is_empty() {
+                pass.set_vertex_buffer(0, vbuf.slice(..));
+            }
             match &coats {
+                _ if verts.is_empty() => {}
                 None => pass.draw(0..verts.len() as u32, 0..1),
                 Some((_, groups)) => {
                     pass.set_vertex_buffer(1, uvs.as_ref().unwrap().slice(..));
@@ -254,6 +264,14 @@ impl Gpu {
                         pass.set_bind_group(1, b, &[]);
                         pass.draw((r.start - from) as u32..(r.end - from) as u32, 0..1);
                     }
+                }
+            }
+            if !lines.is_empty() {
+                pass.set_pipeline(&self.curve);
+                pass.set_bind_group(0, &bind(&self.curve), &[]);
+                for (b, n) in &lines {
+                    pass.set_vertex_buffer(0, b.slice(..));
+                    pass.draw(0..6, 0..*n);
                 }
             }
             drop(pass);
@@ -340,5 +358,23 @@ mod tests {
                 assert!(g.render_in(&m, &worn, 64, n * 3 * size_of::<Vertex>() as u64).unwrap() == whole, "{n}");
             }
         }
+    }
+
+    /// A curve through the middle, alone and behind a wall.
+    #[test]
+    fn curves_are_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.geo");
+        let g = Gpu::new().unwrap();
+        let shot = |wall: &str, z: f32| {
+            let (n, more) = if wall.is_empty() { (1, "") } else { (2, ",") };
+            std::fs::write(&p, format!(r#"["pointcount",6,"vertexcount",6,"primitivecount",{n},"topology",["pointref",["indices",[0,1,2,3,4,5]]],"attributes",["pointattributes",[[["name","P"],["size",3,"values",["size",3,"tuples",[[-1,-1,{z}],[1,1,{z}],[-1,-1,0],[1,-1,0],[1,1,0],[-1,1,0]]]]]]],"primitives",[[["type","PolygonCurve_run"],["startvertex",0,"nprimitives",1,"nvertices",[2]]]{more}{wall}]]"#)).unwrap();
+            let m = loom_media::mesh::dressed(&p).unwrap();
+            let all = g.render(&m, &[], 64).unwrap();
+            all.chunks(3).filter(|p| p[2] > 120 && p[2] as i32 > p[0] as i32 + 40).count()
+        };
+        let wall = r#"[["type","Poly"],["vertex",[2,3,4,5],"closed",true]]"#;
+        let (alone, before, on, behind) = (shot("", 0.0), shot(wall, 0.5), shot(wall, 0.0), shot(wall, -0.5));
+        assert!(alone > 30 && before > 30 && on > 30 && behind < before / 2, "{alone} {before} {on} {behind}");
     }
 }

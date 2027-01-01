@@ -1,7 +1,9 @@
-//! Houdini's geometry: polygons, and the height of landscapes. Other things are only named.
+//! Houdini's geometry: polygons, curves, and the height of landscapes. Other things are only named.
+mod curve;
 mod data;
 
 use anyhow::{Context, Result, bail};
+use curve::Curve;
 use data::Data;
 use glam::Vec3;
 use rayon::prelude::*;
@@ -30,6 +32,9 @@ pub struct Geo {
     /// The material of each face, if there are any. Faces with the same one stand together.
     pub slots: Vec<u32>,
     pub parts: u32,
+    /// Curves, in straight pieces.
+    pub lines: Vec<[[f32; 3]; 2]>,
+    pub curves: u32,
 }
 
 /// Numbers that come in groups of `size`.
@@ -108,6 +113,8 @@ enum Prim<'a> {
     Polygons(usize, Vec<u32>),
     /// The corners of one.
     Polygon(Vec<i32>),
+    Curves(usize, Vec<u32>),
+    Curve(Vec<i32>, Curve),
     Volume(Vec<(&'a str, &'a Data)>),
     Other(String, usize),
 }
@@ -128,6 +135,10 @@ fn sizes(v: &Data, n: usize) -> Option<Vec<u32>> {
 fn prims<'a>(all: &'a Data, count: usize) -> Result<Vec<Prim<'a>>> {
     let pairs = |d: &'a Data| d.list().chunks_exact(2).filter_map(|c| Some((c[0].text()?, &c[1]))).collect::<Vec<_>>();
     let closed = |d: Option<&Data>| d.and_then(Data::int).unwrap_or(1) != 0;
+    let curve = |v: &[(&str, &Data)]| -> Result<Prim<'a>> {
+        let get = |k: &str| v.iter().find(|x| x.0 == k).map(|x| x.1);
+        Ok(Prim::Curve(get("vertex").and_then(Data::ints).context("bad curve")?, Curve::read(get)?))
+    };
     let mut out = vec![];
     for p in all.list() {
         let [head, body] = p.list() else { bail!("bad primitive") };
@@ -136,11 +147,8 @@ fn prims<'a>(all: &'a Data, count: usize) -> Result<Vec<Prim<'a>>> {
             "p_r" | "Polygon_run" | "c_r" | "PolygonCurve_run" => {
                 let n = body.get(&["n_p", "nprimitives"]).and_then(Data::int).filter(|n| (0..=count as i64).contains(n)).context("bad run")? as usize;
                 let s = body.get(&["s_v", "startvertex"]).and_then(Data::int).filter(|n| *n >= 0).context("bad run")? as usize;
-                if kind.starts_with('c') || kind.starts_with("PolygonCurve") {
-                    out.push(Prim::Other("カーブ".into(), n));
-                } else {
-                    out.push(Prim::Polygons(s, sizes(body, n).context("bad run")?));
-                }
+                let sizes = sizes(body, n).context("bad run")?;
+                out.push(if kind.starts_with('P') && kind != "PolygonCurve_run" || kind == "p_r" { Prim::Polygons(s, sizes) } else { Prim::Curves(s, sizes) });
             }
             "run" => {
                 let kind = head.get(&["runtype"]).and_then(Data::text).context("bad run")?;
@@ -155,16 +163,21 @@ fn prims<'a>(all: &'a Data, count: usize) -> Result<Vec<Prim<'a>>> {
                     let at = names.iter().position(|n| *n == "vertex").context("bad run")?;
                     for r in rows {
                         let v = r.list().get(at).or((names.len() == 1).then_some(r)).and_then(Data::ints).context("bad run")?;
-                        out.push(if shut { Prim::Polygon(v) } else { Prim::Other("カーブ".into(), 1) });
+                        out.push(if shut { Prim::Polygon(v) } else { Prim::Curve(v, Curve::Straight) });
+                    }
+                } else if kind == "NURBCurve" || kind == "BezierCurve" {
+                    for r in rows {
+                        out.push(curve(&same.iter().copied().chain(names.iter().copied().zip(r.list())).collect::<Vec<_>>())?);
                     }
                 } else {
                     out.push(Prim::Other(kind.into(), rows.len()));
                 }
             }
             "Volume" => out.push(Prim::Volume(pairs(body))),
+            "NURBCurve" | "BezierCurve" => out.push(curve(&pairs(body))?),
             "Poly" | "Polygon" => match body.get(&["vertex"]).and_then(Data::ints) {
-                Some(v) if closed(body.get(&["closed"])) => out.push(Prim::Polygon(v)),
-                _ => out.push(Prim::Other("カーブ".into(), 1)),
+                Some(v) => out.push(if closed(body.get(&["closed"])) { Prim::Polygon(v) } else { Prim::Curve(v, Curve::Straight) }),
+                None => bail!("bad polygon"),
             },
             _ => out.push(Prim::Other(kind.into(), 1)),
         }
@@ -241,6 +254,12 @@ fn build(d: &Data) -> Result<Geo> {
         numbers_of.push(n as u32);
         Ok(())
     };
+    let (mut lines, mut curves) = (vec![], 0);
+    let mut draw = |v: &mut dyn Iterator<Item = usize>, how: &Curve| -> Result<()> {
+        let hull = v.map(|c| places.at::<3>(*index[..nv].get(c)? as usize)).collect::<Option<Vec<_>>>().context("bad index")?;
+        curves += 1;
+        how.draw(&hull, &mut lines)
+    };
     for p in &all {
         match p {
             Prim::Polygons(s, sizes) => {
@@ -254,6 +273,19 @@ fn build(d: &Data) -> Result<Geo> {
             }
             Prim::Polygon(v) => {
                 add(&mut v.iter().map(|i| *i as usize), at)?;
+                at += 1;
+            }
+            Prim::Curves(s, sizes) => {
+                let mut c = *s;
+                for n in sizes {
+                    let to = c.checked_add(*n as usize).filter(|to| *to <= nv).context("bad run")?;
+                    draw(&mut (c..to), &Curve::Straight)?;
+                    c = to;
+                }
+                at += sizes.len();
+            }
+            Prim::Curve(v, how) => {
+                draw(&mut v.iter().map(|i| *i as usize), how)?;
                 at += 1;
             }
             Prim::Volume(v) => {
@@ -275,12 +307,14 @@ fn build(d: &Data) -> Result<Geo> {
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     let paint = |c: [f32; 3]| [byte(c[0]), byte(c[1]), byte(c[2]), 255];
     let mut g = Geo {
-        points: if from.is_empty() { vec![] } else { (0..np).map(|i| places.at(i).context("座標がありません")).collect::<Result<_>>()? },
+        points: if from.is_empty() && lines.is_empty() { vec![] } else { (0..np).map(|i| places.at(i).context("座標がありません")).collect::<Result<_>>()? },
         at: from.iter().map(|c| index[*c as usize] as u32).collect(),
         uvs: has(&["uv"], 2).map_or(vec![], |a| each(&a, &from, &index, |v| v)),
         colors: has(&["Cd"], 3).map_or(vec![], |a| each(&a, &from, &index, paint)),
         nrm: has(&["N"], 3).map_or(vec![], |a| each(&a, &from, &index, |v| v)),
-        parts: !from.is_empty() as u32,
+        parts: !(from.is_empty() && lines.is_empty()) as u32,
+        lines,
+        curves,
         faces,
         ..Default::default()
     };
@@ -344,12 +378,12 @@ fn build(d: &Data) -> Result<Geo> {
         seen.push(place);
         g.ground(&heights(voxels, size)?, size, center, [Vec3::from_slice(&m[..3]), Vec3::from_slice(&m[3..6]), Vec3::from_slice(&m[6..])]);
     }
-    if g.at.is_empty() {
+    if g.at.is_empty() && g.lines.is_empty() {
         let list: Vec<String> = other.iter().map(|(k, n)| format!("{k} {n}")).collect();
         if list.is_empty() {
-            bail!("ポリゴンもハイトフィールドもありません");
+            bail!("ポリゴン、カーブ、ハイトフィールドのどれもありません");
         }
-        bail!("表示できるのはポリゴンとハイトフィールドだけです（中身: {}）", list.join("、"));
+        bail!("表示できるのはポリゴン、カーブ、ハイトフィールドだけです（中身: {}）", list.join("、"));
     }
     Ok(g)
 }
@@ -471,10 +505,14 @@ mod tests {
     const HEAD: &str = r#"["fileversion","21.0","pointcount",PC,"vertexcount",VC,"primitivecount",FC,"topology",["pointref",["indices",IX]],"attributes",["#;
 
     fn made(points: &str, pc: usize, ix: &str, fc: usize, rest: &str) -> Result<Geo> {
+        build(&data::read(text(points, pc, ix, fc, rest).into_bytes())?)
+    }
+
+    fn text(points: &str, pc: usize, ix: &str, fc: usize, rest: &str) -> String {
         let vc = if ix == "[]" { 0 } else { ix.split(',').count() };
         let head = HEAD.replace("PC", &pc.to_string()).replace("VC", &vc.to_string()).replace("FC", &fc.to_string()).replace("IX", ix);
         let p = format!(r#""pointattributes",[[["scope","public","type","numeric","name","P","options",{{}}],["size",3,"storage","fpreal32","values",["size",3,"storage","fpreal32",{points}]]]"#);
-        build(&data::read(format!("{head}{p}{rest}").into_bytes())?)
+        format!("{head}{p}{rest}")
     }
 
     const SQUARE: &str = r#""tuples",[[0,0,0],[0,0,1],[1,0,1],[1,0,0]]"#;
@@ -520,9 +558,28 @@ mod tests {
     }
 
     #[test]
+    fn curves() {
+        let nurbs = r#"[["type","NURBCurve"],["vertex",[3,2,1],"closed",false,"basis",["type","NURBS","order",3,"endinterpolation",true,"knots",[0,0,0,1,1,1]]]]"#;
+        let g = made(SQUARE, 4, "[0,1,2,3,1,3]", 4, &format!(r#"]],"primitives",[[["type","PolygonCurve_run"],["startvertex",0,"nprimitives",2,"nvertices",[4,2]]],[["type","Poly"],["vertex",[0,1],"closed",false]],{nurbs}]]"#)).unwrap();
+        assert_eq!((g.curves, g.lines.len(), g.at.len(), g.parts), (4, 3 + 1 + 1 + 16, 0, 1));
+        assert_eq!((g.lines[2], g.lines[3]), ([[1.0, 0.0, 1.0], [1.0, 0.0, 0.0]], [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]]));
+        // Beside polygons.
+        let rest = r#"]],"primitives",[[["type","p_r"],["s_v",0,"n_p",1,"n_v",[3]]],[["type","c_r"],["s_v",3,"n_p",1,"n_v",[3]]]]]"#;
+        let g = made(SQUARE, 4, "[0,1,2,3,1,0]", 2, rest).unwrap();
+        assert_eq!((g.curves, g.lines.len(), g.at.len()), (1, 2, 3));
+
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.geo");
+        std::fs::write(&p, text(SQUARE, 4, "[0,1,2]", 1, r#"]],"primitives",[[["type","c_r"],["s_v",0,"n_p",1,"n_v",[3]]]]]"#)).unwrap();
+        let (a, b) = (crate::mesh::dressed(&p).unwrap(), crate::model::load(&p).unwrap());
+        assert_eq!((a.verts.len(), a.curves, a.lines.len(), a.vertices, a.min, a.max), (0, 1, 2, 4, Vec3::ZERO, Vec3::new(1.0, 0.0, 1.0)));
+        assert_eq!((b.triangles, b.curves, b.vertices, b.min, b.max, b.count(0).parts), (0, 1, 4, a.min, a.max, 1));
+    }
+
+    #[test]
     fn what_cannot_be_seen_is_named() {
-        let e = made(SQUARE, 4, "[0,1,2]", 3, r#"]],"primitives",[[["type","c_r"],["s_v",0,"n_p",1,"n_v",[3]]],[["type","VDB"],[]],[["type","VDB"],[]]]]"#).err().unwrap().to_string();
-        assert!(e.contains("VDB 2、カーブ 1"), "{e}");
+        let e = made(SQUARE, 4, "[0,1,2]", 3, r#"]],"primitives",[[["type","Tube"],[]],[["type","VDB"],[]],[["type","VDB"],[]]]]"#).err().unwrap().to_string();
+        assert!(e.contains("Tube 1、VDB 2"), "{e}");
         assert!(made(SQUARE, 4, "[0,1,7]", 1, r#"]],"primitives",[[["type","p_r"],["s_v",0,"n_p",1,"n_v",[3]]]]]"#).is_err());
         assert!(made(SQUARE, 4, "[0,1,2]", 1, r#"]],"primitives",[[["type","p_r"],["s_v",0,"n_p",1,"n_v",[4]]]]]"#).is_err());
         for (n, yes) in [("a.BGEO.sc", true), ("b.geo", true), ("c.bgeo", true), ("d.sc", false), ("geo", false)] {
