@@ -86,6 +86,9 @@ pub fn dressed(path: &Path) -> Result<MeshData> {
 }
 
 fn read(path: &Path, more: bool, dress: bool) -> Result<MeshData> {
+    if crate::geo::is_geo(path) {
+        return load_geo(path, more, dress);
+    }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     match ext.as_str() {
         "fbx" => load_fbx(path, more, dress),
@@ -191,6 +194,24 @@ fn load_obj(path: &Path, more: bool, dress: bool) -> Result<MeshData> {
         (dress.materials, dress.textures) = crate::model::obj_looks(path, l);
     }
     Ok(MeshData { uv_sets: any as u32, uvs, materials, dress, ..finish(verts, parts, vertices, false)? })
+}
+
+fn load_geo(path: &Path, more: bool, dress: bool) -> Result<MeshData> {
+    let g = crate::geo::load(path)?;
+    let any = !g.uvs.is_empty();
+    let (mut verts, mut uvs) = (Vec::with_capacity(g.at.len() * 3 / 2), vec![]);
+    for (tri, edges) in g.triangles() {
+        verts.extend(tri.map(|c| Vertex { pos: g.points[g.at[c] as usize], nrm: g.nrm[c], edges }));
+        if more && any {
+            uvs.extend(tri.map(|c| g.uvs[c]));
+        }
+    }
+    let mut worn = Dress::default();
+    if dress {
+        worn.groups = if g.slots.is_empty() { vec![(None, 0..verts.len() as u32)] } else { g.groups().into_iter().map(|(s, r)| (Some(s), r)).collect() };
+        worn.materials = crate::model::geo_materials(&g);
+    }
+    Ok(MeshData { uv_sets: any as u32, uvs, materials: g.materials.len() as u32, dress: worn, ..finish(verts, g.parts as usize, g.points.len(), true)? })
 }
 
 /// Known without reading any curve. Those that hold none are left out.

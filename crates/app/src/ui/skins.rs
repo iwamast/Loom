@@ -226,7 +226,7 @@ impl Main {
 
     pub(super) fn near(&self, rel: &str, info: &Info) -> Near {
         let names: Vec<String> = info.textures.iter().map(|t| pictures::last(t).to_lowercase()).collect();
-        let stem = Path::new(rel).file_stem().unwrap_or_default().to_string_lossy();
+        let stem = loom_media::stem(Path::new(rel));
         let only = info.slots.len() == 1;
         let k = &self.ue.known;
         Near {

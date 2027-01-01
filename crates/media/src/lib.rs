@@ -1,6 +1,7 @@
 //! Reading textures and meshes, shared by the thumbnail worker and the viewer.
 pub mod anim;
 pub mod film;
+pub mod geo;
 pub mod mesh;
 pub mod model;
 pub mod pack;
@@ -12,8 +13,15 @@ pub mod tex;
 pub mod tones;
 use std::path::Path;
 
+/// The name without its end, of which Houdini's packed files have two.
+pub fn stem(p: &Path) -> String {
+    let s = p.file_stem().unwrap_or_default().to_string_lossy();
+    let n = s.len().saturating_sub(5);
+    if geo::is_geo(p) && s.get(n..).is_some_and(|e| e.eq_ignore_ascii_case(".bgeo")) { s[..n].into() } else { s.into_owned() }
+}
+
 pub fn is_mesh(p: &Path) -> bool {
-    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx") || e.eq_ignore_ascii_case("obj"))
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx") || e.eq_ignore_ascii_case("obj")) || geo::is_geo(p)
 }
 
 /// Sharing violation (32), lock violation (33) or access denied (5) while another program writes.

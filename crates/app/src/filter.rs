@@ -25,7 +25,7 @@ pub const DAY: i64 = 86_400 * 10_000_000;
 /// Extensions of `KINDS`, until the user changes them. The last one is whatever is left.
 ///
 /// This only sorts files. What there can be pictures of is another matter: see `Kind::of`.
-const EXTS: [&[&str]; 4] = [&["fbx", "obj"], &["jpg", "jpeg", "png", "tga", "tif", "tiff", "exr", "hdr", "gif"], &["hda", "hdanc", "hdalc", "otl"], &["sbsar", "sbs"]];
+const EXTS: [&[&str]; 4] = [&["fbx", "obj", "bgeo", "bgeo.sc", "geo"], &["jpg", "jpeg", "png", "tga", "tif", "tiff", "exr", "hdr", "gif"], &["hda", "hdanc", "hdalc", "otl"], &["sbsar", "sbs"]];
 
 /// Lists of extensions that the user changed, by the ids of `KIND_IDS`.
 pub type Exts = BTreeMap<String, Vec<String>>;
@@ -510,8 +510,8 @@ mod tests {
         assert_eq!(["*.GLB", " .bgeo.SC ", "ＧＬＢ", "a b", "", "..", "a.b.c", "x/y"].map(clean_ext), [Some("glb".into()), Some("bgeo.sc".into()), Some("glb".into()), None, None, None, None, None]);
         let mut own = Exts::new();
         let kind = |own: &Exts, n: &str| kind_in(&table(own), n);
-        assert_eq!(["a.FBX", "a.png", "b.hdalc", "c.sbs", "d.glb", "fbx", "x.y.obj", "岩.岩"].map(|n| kind(&own, n)), [0, 1, 2, 3, 4, 4, 0, 4]);
-        assert_eq!((give_ext(&mut own, 0, "glb"), give_ext(&mut own, 0, "glb"), give_ext(&mut own, 0, "bgeo.sc")), (None, Some(0), None));
+        assert_eq!(["a.FBX", "a.png", "b.hdalc", "c.sbs", "d.glb", "fbx", "x.y.obj", "岩.岩", "a.Bgeo.sc", "a.sc"].map(|n| kind(&own, n)), [0, 1, 2, 3, 4, 4, 0, 4, 0, 4]);
+        assert_eq!((give_ext(&mut own, 0, "glb"), give_ext(&mut own, 0, "glb"), give_ext(&mut own, 0, "usd")), (None, Some(0), None));
         assert_eq!(["a.GLB", "a.bgeo.sc", "a.sc", "a.fbx"].map(|n| kind(&own, n)), [0, 0, 4, 0]);
         // It moves, and only what was changed is kept.
         assert_eq!(give_ext(&mut own, 2, "exr"), Some(1));
@@ -525,7 +525,7 @@ mod tests {
         assert!(own.is_empty());
         // Written by hand: a changed list goes before a first one.
         own.insert("sbsar".into(), vec![".FBX".into(), "a b".into()]);
-        assert_eq!((kind(&own, "a.fbx"), kind(&own, "a.sbs"), exts_of(&own)[0].clone()), (3, 4, vec!["obj".to_string()]));
+        assert_eq!((kind(&own, "a.fbx"), kind(&own, "a.sbs"), exts_of(&own)[0].clone()), (3, 4, ["obj", "bgeo", "bgeo.sc", "geo"].map(String::from).to_vec()));
     }
 
     #[test]

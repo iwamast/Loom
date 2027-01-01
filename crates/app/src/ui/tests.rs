@@ -2800,7 +2800,7 @@ fn extensions_of_filters(cx: &mut TestAppContext) {
     // Only what there was a picture of before is tried now.
     assert!(u.main.read_with(u.cx, |m, _| m.entries["A/a.glb"].thumb == ThumbState::None && m.entries["A/a.glb"].kind == Kind::Other && m.entries["A/c.png"].kind == Kind::Image));
     // What is kept: the whole list of the filter that changed.
-    assert_eq!(u.main.read_with(u.cx, |m, _| m.set.kinds["mesh"].clone()), ["fbx", "obj", "glb", "txt", "png"]);
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.set.kinds["mesh"].clone()), ["fbx", "obj", "bgeo", "bgeo.sc", "geo", "glb", "txt", "png"]);
     u.main.update(u.cx, |m, cx| m.change_exts(|own| crate::filter::first_exts(own, 1), cx));
     u.listed(&["A/a.glb", "A/b.fbx", "A/d.txt"]);
     u.main.update(u.cx, |m, cx| m.change_exts(|own| crate::filter::first_exts(own, 0), cx));

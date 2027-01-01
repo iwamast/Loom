@@ -12,9 +12,12 @@ exr = "1.74.3"
 fast_image_resize = "6.2.0"
 gif = "0.14"
 glam = "0.30"
+half = "2"
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "tga", "tiff", "hdr", "exr"] }
+lz4_flex = "0.11"
 rayon = "1.12"
 serde.workspace = true
+serde_json.workspace = true
 tobj = "4.0.5"
 ufbx = "0.11.8"
 

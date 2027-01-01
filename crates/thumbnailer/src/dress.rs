@@ -52,7 +52,7 @@ impl Known {
     /// What to draw each of the groups of the model with, and what that depends on. Unreal comes first, then what the
     /// file says; what cannot be read is as if it were not there.
     pub fn dress(&self, path: &Path, m: &MeshData, coats: &Wardrobe) -> (Vec<Worn>, Dress) {
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let stem = loom_media::stem(path);
         let dir = places::inside(path, &self.root).and_then(|r| r.rsplit_once('/').map(|p| p.0.to_string())).unwrap_or_default();
         let d = &m.dress;
         let file = |i: Option<u32>| d.textures.get(i? as usize).and_then(|t| self.find(path, &dir, t));

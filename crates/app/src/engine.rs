@@ -164,7 +164,7 @@ struct State {
 
 /// The name of a file without its ending.
 fn stem(rel: &str) -> String {
-    Path::new(rel).file_stem().unwrap_or_default().to_string_lossy().into_owned()
+    loom_media::stem(Path::new(rel))
 }
 
 fn model(e: &Entry) -> bool {

@@ -26,7 +26,7 @@ impl Kind {
     pub fn of(name: &str) -> Self {
         match ext(name).as_str() {
             "jpg" | "jpeg" | "png" | "tga" | "tif" | "tiff" | "exr" | "hdr" | "gif" => Self::Image,
-            "fbx" | "obj" => Self::Mesh,
+            "fbx" | "obj" | "bgeo" | "bgeo.sc" | "geo" => Self::Mesh,
             _ => Self::Other,
         }
     }

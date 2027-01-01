@@ -3,7 +3,7 @@
 mod dress;
 mod render;
 
-use loom_media::{is_busy, is_mesh, mesh, tex};
+use loom_media::{geo, is_busy, is_mesh, mesh, tex};
 use loom_thumbnailer::{Reply, Request, THUMB_SIZE, Tell};
 use dress::{Known, Wardrobe};
 use image::ImageEncoder;
@@ -42,6 +42,10 @@ impl Drop for Lease {
 
 fn estimate(p: &Path) -> u64 {
     let len = std::fs::metadata(p).map_or(0, |m| m.len());
+    if geo::is_geo(p) {
+        // Packed, and the ground has far more triangles than numbers.
+        return len * 60;
+    }
     if is_mesh(p) { len * 8 } else { tex::decoded_size(p).unwrap_or(len * 8) }
 }
 

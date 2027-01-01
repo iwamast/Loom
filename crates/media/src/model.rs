@@ -181,6 +181,9 @@ pub fn load(path: &Path) -> Result<Model> {
 
 /// The vertex colours of a model, as `load_with` puts them into it.
 pub fn colors(path: &Path) -> Result<Vec<[u8; 4]>> {
+    if crate::geo::is_geo(path) {
+        return Ok(load_geo(path, true)?.colors);
+    }
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj")) {
         return Ok(load_obj(path, true)?.colors);
     }
@@ -190,6 +193,9 @@ pub fn colors(path: &Path) -> Result<Vec<[u8; 4]>> {
 
 /// The shape alone, with the tangents that are in the file.
 pub(crate) fn with_tangents(path: &Path) -> Result<Model> {
+    if crate::geo::is_geo(path) {
+        return load_geo(path, false);
+    }
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj")) {
         return load_obj(path, false);
     }
@@ -202,6 +208,7 @@ pub fn load_with(path: &Path, colors: bool) -> Result<Model> {
     let mut m = match ext.as_str() {
         "fbx" => load_fbx(path, colors)?,
         "obj" => load_obj(path, colors)?,
+        _ if crate::geo::is_geo(path) => load_geo(path, colors)?,
         _ => bail!("unsupported: {ext}"),
     };
     if m.parts.iter().all(|p| m.meshes[p.mesh as usize].count == 0) {
@@ -501,6 +508,38 @@ fn load_obj(path: &Path, colors: bool) -> Result<Model> {
         }
         (m.materials, m.textures) = obj_looks(path, l);
     }
+    Ok(m)
+}
+
+/// Houdini's names are paths; the last word is what one knows them by.
+pub(crate) fn geo_materials(g: &crate::geo::Geo) -> Vec<Material> {
+    let last = |n: &str| n.rsplit(['/', '.']).next().unwrap_or(n).trim_end_matches('\'').to_string();
+    g.materials.iter().map(|n| Material { name: last(n), ..Default::default() }).collect()
+}
+
+fn load_geo(path: &Path, colors: bool) -> Result<Model> {
+    let g = crate::geo::load(path)?;
+    let mut m = Model {
+        nodes: vec![], meshes: vec![], parts: vec![], corners: vec![], uvs: vec![], colors: vec![], tangents: vec![], levels: vec![], uv_sets: !g.uvs.is_empty() as u32,
+        vertices: 0, triangles: 0, meters: true, min: Vec3::ZERO, max: Vec3::ZERO, materials: geo_materials(&g), textures: vec![], rig: None, deform: None,
+    };
+    m.corners.reserve(g.at.len() * 3 / 2);
+    for (tri, edges) in g.triangles() {
+        m.corners.extend(triangle(tri.map(|c| g.points[g.at[c] as usize].into()), tri.map(|c| g.nrm[c].into()), edges));
+        if m.uv_sets > 0 {
+            m.uvs.extend(tri.map(|c| g.uvs[c]));
+        }
+        if colors && !g.colors.is_empty() {
+            m.colors.extend(tri.map(|c| g.colors[c]));
+        }
+    }
+    limit(m.corners.len())?;
+    let (name, count) = (path.file_name().unwrap_or_default().to_string_lossy().split('.').next().unwrap_or_default().to_string(), m.corners.len() as u32);
+    let groups = if g.slots.is_empty() { vec![Group { slot: 0, first: 0, count }] } else { g.groups().into_iter().map(|(slot, r)| Group { slot, first: r.start, count: r.end - r.start }).collect() };
+    m.nodes.push(Node { name: name.clone(), parent: None, local: Mat4::IDENTITY });
+    m.meshes.push(Mesh { name, first: 0, count, groups, vertices: g.points.len() as u32, uv_sets: m.uv_sets, colors: !g.colors.is_empty(), blunt: 0 });
+    let job = roles::jobs(&[roles::named("")]).0.remove(0);
+    m.parts.push(Part { node: 0, mesh: 0, world: Mat4::IDENTITY, materials: (0..m.materials.len() as u32).collect(), job, min: Vec3::ZERO, max: Vec3::ZERO, pivot: None });
     Ok(m)
 }
 
