@@ -5,6 +5,7 @@
 use super::*;
 use clio_catalog::{EndRow, SortKey};
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 /// From one picture of a pile to the next.
 const SHIFT: f32 = 6.0;
@@ -54,6 +55,74 @@ pub(super) struct Sets {
     pub open: BTreeSet<String>,
     /// The pictures in the list because their set is unfolded: the set, and the place in it.
     pub inner: HashMap<String, (String, usize)>,
+    /// Sets that were just unfolded: since when, and how much of their pictures could be seen then.
+    came: HashMap<String, (Instant, f32)>,
+    /// Pictures on their way back into their set.
+    gone: Vec<Gone>,
+    /// Everything behind this place in the list goes elsewhere since then, by so many places.
+    shift: Option<(Instant, usize, isize)>,
+}
+
+struct Gone {
+    rel: String,
+    id: String,
+    role: String,
+    at: Bounds<Pixels>,
+    since: Instant,
+    full: f32,
+}
+
+impl Gone {
+    /// Seen from where it goes to, and how much of it can be seen.
+    fn now(&self, to: Point<Pixels>) -> (Point<Pixels>, f32) {
+        let k = slides::left(self.since.elapsed());
+        (to + (self.at.origin - to) * k, self.full * k)
+    }
+}
+
+/// By which an item of a pane is known while it glides.
+pub(super) fn item_key(pane: usize, rel: &str) -> String {
+    format!("item {pane} {rel}")
+}
+
+impl Sets {
+    /// Forgets what has arrived. Whether something is still on its way.
+    fn moving(&mut self) -> bool {
+        self.came.retain(|_, c| c.0.elapsed() < slides::TIME);
+        self.gone.retain(|g| g.since.elapsed() < slides::TIME);
+        self.shift.take_if(|x| x.0.elapsed() >= slides::TIME);
+        !self.came.is_empty() || !self.gone.is_empty() || self.shift.is_some()
+    }
+
+    /// How much can be seen of the pictures of a set.
+    pub fn part_light(&self, id: &str) -> f32 {
+        self.came.get(id).map_or(1.0, |(t, from)| 1.0 - (1.0 - from) * slides::left(t.elapsed()))
+    }
+
+    /// The same for the ground behind it. It does not glide, as it may be in several rows: it goes, and comes elsewhere.
+    pub fn ground_light(&self, id: &str, at: usize) -> f32 {
+        let shift = self.shift.filter(|x| at > x.1).map_or(1.0, |x| 1.0 - slides::left(x.0.elapsed()));
+        shift.min(self.part_light(id))
+    }
+
+    /// Since when something is at place `i`, and where it was before, if that is not long ago.
+    pub fn before(&self, i: usize) -> Option<(Instant, usize)> {
+        let (t, at, by) = self.shift?;
+        Some((t, i.checked_add_signed(-by).filter(|old| i > at && *old > at)?))
+    }
+
+    /// Files have other paths now: sets stay unfolded under their new names.
+    pub fn follow(&mut self, place: impl Fn(&mut String)) {
+        let new = |id: &String| {
+            let (old, base) = (self.all.get(id)?.front(), id.trim_end_matches(MARK));
+            let mut now = old.to_string();
+            place(&mut now);
+            (now != old).then(|| now.strip_suffix(old.strip_prefix(base)?).map(|b| format!("{b}{MARK}")))?
+        };
+        let more: Vec<String> = self.open.iter().filter_map(new).collect();
+        // Those that are not there are dropped with the next list.
+        self.open.extend(more);
+    }
 }
 
 impl work::View {
@@ -183,6 +252,7 @@ impl Main {
 
     /// Unfolds a set of pane `p`, or folds it.
     pub(super) fn turn_set(&mut self, p: usize, id: &str, cx: &mut Context<Self>) {
+        self.send_off(p, id);
         let v = self.tabs.pane_mut(p);
         if !v.sets.open.remove(id) {
             v.sets.open.insert(id.to_string());
@@ -198,6 +268,56 @@ impl Main {
         }
         self.list_pane(p);
         cx.notify();
+    }
+
+    /// Before a set is unfolded or folded: its pictures come out of it, or go back, and the others make room.
+    fn send_off(&mut self, p: usize, id: &str) {
+        if !self.slides.on() {
+            return;
+        }
+        let (now, slides, ends) = (Instant::now(), self.slides.clone(), &self.ends);
+        let v = &mut self.tabs.tab_mut().panes[p];
+        let (pane, sets) = (v.id, &mut v.sets);
+        let Some(x) = sets.all.get(id) else { return };
+        let n = x.parts.len() as isize;
+        let by = if sets.open.contains(id) { -n } else { n };
+        let own = slides.seen(&item_key(pane, id)).map(|b| b.origin);
+        if sets.open.contains(id) {
+            let full = sets.part_light(id);
+            let gone = x.parts.iter().filter_map(|m| Some(Gone { at: slides.seen(&item_key(pane, &m.rel))?, rel: m.rel.clone(), id: id.into(), role: ends.role(m.row), since: now, full }));
+            sets.gone.extend(gone);
+            sets.came.remove(id);
+        } else {
+            let mut from = 0.0;
+            for r in x.rels() {
+                // Maybe it is still on its way back.
+                let back = sets.gone.iter().find(|g| g.rel == *r).map(|g| g.now(own.unwrap_or(g.at.origin)));
+                from = back.map_or(from, |b| b.1);
+                if let Some(at) = back.map(|b| b.0).or(own) {
+                    slides.throw(&item_key(pane, r), at);
+                }
+            }
+            sets.gone.retain(|g| g.id != id);
+            sets.came.insert(id.into(), (now, from));
+        }
+        let at = v.items.iter().position(|i| i == id).unwrap_or(0);
+        sets.shift = Some((now, at, by));
+        slides.turn();
+    }
+
+    /// Whether drawings are needed for things on their way in this pane.
+    pub(super) fn sets_moving(&mut self, p: usize) -> bool {
+        self.tabs.pane_mut(p).sets.moving()
+    }
+
+    /// Pictures on their way back into their sets, over the list: each with its role, place and light.
+    pub(super) fn going_back(&self, p: usize) -> Vec<(Entry, String, Bounds<Pixels>, f32)> {
+        let v = self.tabs.pane(p);
+        v.sets.gone.iter().filter_map(|g| {
+            let to = self.slides.place(&item_key(v.id, &g.id)).map_or(g.at.origin, |b| b.origin);
+            let (at, light) = g.now(to);
+            Some((self.entry(&g.rel)?.clone(), g.role.clone(), Bounds::new(point(at.x.round(), at.y.round()), g.at.size), light))
+        }).collect()
     }
 
     /// From the keyboard and the menu: all sets of the selection. A picture of an unfolded one stands for it.
