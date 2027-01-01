@@ -21,10 +21,14 @@ pub(crate) fn base_roots() -> Result<(PathBuf, PathBuf)> {
     if let Some(d) = OWN_DATA.with_borrow(|d| d.clone()).or_else(|| std::env::var_os("CLIOTHECA_DATA_DIR").map(PathBuf::from)) {
         return Ok((d.join("Roaming"), d.join("Local")));
     }
-    let get = |k: &str| {
-        std::env::var_os(k).map(|p| PathBuf::from(p).join("Cliotheca")).with_context(|| format!("{k} is not set"))
-    };
-    Ok((get("APPDATA")?, get("LOCALAPPDATA")?))
+    // Settled once: as long as this runs, everything is read from and written to the same place.
+    static ROOTS: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
+    if let Some(r) = ROOTS.get() {
+        return Ok(r.clone());
+    }
+    let get = |k: &str| std::env::var_os(k).map(PathBuf::from).with_context(|| format!("{k} is not set"));
+    let (roaming, local) = (get("APPDATA")?, get("LOCALAPPDATA")?);
+    Ok(ROOTS.get_or_init(|| crate::home::renamed(&roaming, &local)).clone())
 }
 
 /// (personal data, caches). The first may have been moved elsewhere by the user.
@@ -596,7 +600,7 @@ pub struct SavedWindow {
     pub maximized: bool,
 }
 
-/// How the window is arranged, for all projects (`%APPDATA%\\Cliotheca\\layout.json`).
+/// How the window is arranged, for all projects (`%APPDATA%\\Loom\\layout.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
@@ -653,7 +657,7 @@ impl Layout {
     }
 }
 
-/// Recently opened roots, newest first (`%APPDATA%\Cliotheca\recent.json`).
+/// Recently opened roots, newest first (`%APPDATA%\Loom\recent.json`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Recent {
     pub roots: Vec<PathBuf>,

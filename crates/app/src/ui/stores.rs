@@ -364,7 +364,7 @@ impl Main {
                     .child(strong("home-again", "もう一度確かめる").on_click(cx.listener(|m, _, w, cx| m.reload_settings(w, cx))))
                     .child(plain("home-find", "データのある場所を選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_home(w, cx))))
                     .child(plain("home-first", "既定の場所を使う").on_click(cx.listener(|m, _, w, cx| m.go_home(w, cx)))))
-                .child(say("「既定の場所を使う」では、%APPDATA%\\Cliotheca に残っているデータ（保存先を移す前のもの）で始めます。見つからない場所のデータには触れません。")),
+                .child(say(format!("「既定の場所を使う」では、{} に残っているデータ（保存先を移す前のもの）で始めます。見つからない場所のデータには触れません。", clio_catalog::first_place().unwrap_or_default().display()))),
         )
     }
 

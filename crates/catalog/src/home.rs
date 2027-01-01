@@ -12,6 +12,33 @@ const MARK: &str = "cliotheca-data.json";
 const KNOWN: [&str; 6] = [MARK, "recent.json", "layout.json", "menu.json", "menus.json", "settings.json"];
 const COPYING: &str = ".cliotheca-copy-";
 
+const NAME: &str = "Loom";
+/// What Loom was called until the end of 2026. Its folders had this name a little longer.
+const OLD_NAME: &str = "Cliotheca";
+
+/// The folders for personal data and for caches. Those with the old name get the new one, with all that is in them.
+/// While another Loom has a project open they cannot be renamed, and are used as they are until the next start.
+pub(crate) fn renamed(roaming: &Path, local: &Path) -> (PathBuf, PathBuf) {
+    // Caches first: an open project holds its own. They can be made again, so any that are there already will do.
+    let caches = rename(local, |d| is_empty(d).is_ok_and(|e| !e));
+    let free = caches == local.join(NAME);
+    // Another program may have a folder of this name too. `settings.json` alone does not tell whose it is.
+    let ours = |d: &Path| [LOCATION, MARK, "recent.json", "layout.json", "menu.json", "menus.json"].iter().any(|k| d.join(k).is_file());
+    let old = roaming.join(OLD_NAME);
+    let data = if free || ours(&roaming.join(NAME)) || !old.is_dir() { rename(roaming, ours) } else { old };
+    (data, caches)
+}
+
+fn rename(parent: &Path, ours: impl Fn(&Path) -> bool) -> PathBuf {
+    let (old, new) = (parent.join(OLD_NAME), parent.join(NAME));
+    if !old.is_dir() || ours(&new) {
+        return new;
+    }
+    // Only an empty folder can be removed like this.
+    let _ = std::fs::remove_dir(&new);
+    if std::fs::rename(&old, &new).is_ok() || !old.is_dir() { new } else { old }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Location {
@@ -74,7 +101,7 @@ pub fn use_home(base: &Path, dir: &Path) -> Result<()> {
 }
 
 fn write_mark(d: &Path) -> Result<()> {
-    std::fs::write(d.join(MARK), "{\n  \"about\": \"Cliotheca の個人データ（設定、お気に入り、タグなど）\"\n}\n").with_context(|| d.display().to_string())
+    std::fs::write(d.join(MARK), "{\n  \"about\": \"Loom の個人データ（設定、お気に入り、タグなど）\"\n}\n").with_context(|| d.display().to_string())
 }
 
 fn is_empty(d: &Path) -> std::io::Result<bool> {
@@ -89,7 +116,8 @@ pub fn target(base: &Path, now: &Path, picked: &Path) -> Result<(PathBuf, bool)>
     } else if picked.parent().is_some() && is_empty(picked)? {
         (picked.to_path_buf(), false)
     } else {
-        let d = picked.join("Cliotheca");
+        let (d, old) = (picked.join(NAME), picked.join(OLD_NAME));
+        let d = if !known(&d) && known(&old) { old } else { d };
         let used = known(&d);
         if !used && d.exists() && !is_empty(&d)? {
             bail!("「{}」には別のものが入っています。ほかの場所を選んでください", d.display());
@@ -272,7 +300,7 @@ mod tests {
     #[test]
     fn moving_copies_checks_and_keeps_the_old_data() {
         let d = tempfile::tempdir().unwrap();
-        let (base, new) = (d.path().join("App/Cliotheca"), d.path().join("Else"));
+        let (base, new) = (d.path().join("App/Loom"), d.path().join("Else"));
         put(base.join("recent.json"), "{}");
         put(base.join("P_1/pref/marks.json"), "tags");
         fs::create_dir_all(&new).unwrap();
@@ -280,7 +308,7 @@ mod tests {
         // An empty folder is used itself; in one with other things a folder of its own is made.
         assert_eq!(target(&base, &base, &new).unwrap(), (new.clone(), false));
         put(d.path().join("Full/x.txt"), "x");
-        assert_eq!(target(&base, &base, &d.path().join("Full")).unwrap(), (d.path().join("Full/Cliotheca"), false));
+        assert_eq!(target(&base, &base, &d.path().join("Full")).unwrap(), (d.path().join("Full/Loom"), false));
         assert!(target(&base, &base, &base).is_err() && target(&base, &base, &base.join("P_1")).is_err());
         assert_eq!(copy_home(&base, &new).unwrap(), None);
         assert_eq!(home_in(&base).unwrap(), base, "nothing changes before the switch");
@@ -307,6 +335,56 @@ mod tests {
         assert_eq!(home_in(&base).unwrap(), base);
         assert_eq!((fs::read_to_string(base.join("P_1/pref/marks.json")).unwrap(), fs::read_to_string(old.join("P_1/pref/marks.json")).unwrap()), ("more".into(), "tags".into()));
         assert!(!fs::read_dir(d.path().join("App")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with(COPYING)));
+    }
+
+    #[test]
+    fn folders_with_the_old_name_are_renamed() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, l) = (d.path().join("Roaming"), d.path().join("Local"));
+        let (old, new) = ((r.join(OLD_NAME), l.join(OLD_NAME)), (r.join(NAME), l.join(NAME)));
+        // Nothing yet: the new name, and nothing is made.
+        assert_eq!(renamed(&r, &l), new);
+        assert!(!r.exists() && !l.exists());
+
+        // A project is open elsewhere: both stay until it is closed.
+        put(old.0.join("recent.json"), "mine");
+        put(old.0.join("P_1/pref/marks.json"), "tags");
+        put(old.1.join("P_1/cache/catalog.db"), "db");
+        let open = fs::File::open(old.1.join("P_1/cache/catalog.db")).unwrap();
+        assert_eq!(renamed(&r, &l), old);
+        assert!(!new.0.exists() && !new.1.exists());
+        drop(open);
+        assert_eq!(renamed(&r, &l), new);
+        assert!(!old.0.exists() && !old.1.exists());
+        assert_eq!((fs::read_to_string(new.0.join("P_1/pref/marks.json")).unwrap(), fs::read_to_string(new.1.join("P_1/cache/catalog.db")).unwrap()), ("tags".into(), "db".into()));
+
+        // An old version has run again since: what it left is neither used nor touched.
+        put(old.0.join("recent.json"), "later");
+        put(old.1.join("P_1/cache/catalog.db"), "later");
+        assert_eq!(renamed(&r, &l), new);
+        assert_eq!((fs::read_to_string(new.0.join("recent.json")).unwrap(), fs::read_to_string(old.0.join("recent.json")).unwrap()), ("mine".into(), "later".into()));
+    }
+
+    #[test]
+    fn a_folder_of_another_program_is_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let (r, l) = (d.path().join("Roaming"), d.path().join("Local"));
+        put(r.join(OLD_NAME).join("recent.json"), "mine");
+        put(r.join(NAME).join("settings.json"), "theirs");
+        assert_eq!(renamed(&r, &l), (r.join(OLD_NAME), l.join(NAME)));
+        assert_eq!(fs::read_to_string(r.join(NAME).join("settings.json")).unwrap(), "theirs");
+        // An empty one is in nobody's way.
+        fs::remove_file(r.join(NAME).join("settings.json")).unwrap();
+        assert_eq!(renamed(&r, &l).0, r.join(NAME));
+        assert_eq!(fs::read_to_string(r.join(NAME).join("recent.json")).unwrap(), "mine");
+    }
+
+    #[test]
+    fn data_moved_by_an_older_version_is_found() {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path().join("Else/Cliotheca/recent.json"), "{}");
+        let base = d.path().join("App/Loom");
+        assert_eq!(target(&base, &base, &d.path().join("Else")).unwrap(), (d.path().join("Else/Cliotheca"), true));
     }
 
     #[test]
