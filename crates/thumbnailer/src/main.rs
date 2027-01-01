@@ -107,6 +107,9 @@ fn process(r: &Request, known: &Known, coats: &Wardrobe, gpu: &Mutex<Option<Arc<
 }
 
 fn main() {
+    if loom_media::pdf::serve() {
+        return;
+    }
     let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 3).clamp(1, 6);
     let (tx, rx) = mpsc::channel::<(Request, Arc<Known>)>();
     let rx = Arc::new(Mutex::new(rx));

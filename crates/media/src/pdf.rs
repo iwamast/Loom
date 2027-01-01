@@ -1,7 +1,10 @@
 //! Pages drawn by Windows itself. Illustrator files are PDF inside, as long as nobody turned that off while saving.
-use anyhow::Result;
-use image::DynamicImage;
+use anyhow::{Context, Result, anyhow, bail};
+use image::{DynamicImage, RgbImage};
+use std::io::{Read, Write};
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
 pub struct Page {
     pub img: DynamicImage,
@@ -12,15 +15,82 @@ pub struct Page {
     pub pages: u32,
 }
 
-#[cfg(not(windows))]
-pub fn page(_: &Path, _: u32, _: u32, _: &dyn Fn() -> bool) -> Result<Page> {
-    anyhow::bail!("Windows でだけ表示できます")
+const ASK: &str = "--page";
+
+/// The same as `page`, but in a process of its own, for which a program has to call `serve` first of all. Windows draws
+/// one page after the other, and one that is given up as well: only the end of the process makes room for the next.
+/// That also lets go of the file, over which Illustrator may want to save.
+pub fn page_apart(path: &Path, at: u32, side: u32, gone: &dyn Fn() -> bool) -> Result<Page> {
+    let mut c = Command::new(std::env::current_exe()?);
+    c.arg(ASK).arg(path).args([at, side].map(|n| n.to_string()));
+    let mut c = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let mut out = c.stdout.take().context("no pipe")?;
+    let all = std::thread::spawn(move || {
+        let mut b = vec![];
+        out.read_to_end(&mut b).map(|_| b)
+    });
+    while !all.is_finished() {
+        if gone() {
+            let _ = c.kill();
+            let _ = c.wait();
+            bail!("時間がかかりすぎるため、やめました");
+        }
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    let b = all.join().map_err(|_| anyhow!("no answer"))??;
+    let _ = c.wait();
+    unpack(&b)
 }
 
-/// The last one if there are not so many. `side` is the longer one in pixels. Files of gigabytes take many seconds: `gone` says that nobody waits any more.
+/// Draws the page and returns true if this process was started for that.
+pub fn serve() -> bool {
+    let a: Vec<_> = std::env::args_os().skip(1).collect();
+    let [ask, path, at, side] = &a[..] else { return false };
+    if ask != ASK {
+        return false;
+    }
+    // Nobody waits any more when the other end is closed.
+    std::thread::spawn(|| {
+        let _ = std::io::stdin().read(&mut [0]);
+        std::process::exit(0);
+    });
+    let n = |v: &std::ffi::OsStr| v.to_str().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let _ = std::io::stdout().write_all(&pack(page(Path::new(path), n(at), n(side).max(1))));
+    true
+}
+
+/// A line of text, and the pixels after it.
+fn pack(p: Result<Page>) -> Vec<u8> {
+    match p {
+        Ok(p) => {
+            let i = p.img.into_rgb8();
+            let mut b = format!("{} {} {} {} {} {}\n", p.at, p.pages, p.size[0], p.size[1], i.width(), i.height()).into_bytes();
+            b.extend(i.into_raw());
+            b
+        }
+        Err(e) => format!("!{e:#}").into_bytes(),
+    }
+}
+
+fn unpack(b: &[u8]) -> Result<Page> {
+    if let Some(e) = b.strip_prefix(b"!") {
+        bail!("{}", String::from_utf8_lossy(e));
+    }
+    let end = b.iter().position(|c| *c == b'\n').context("描画の途中で終了しました")?;
+    let v: Vec<f32> = std::str::from_utf8(&b[..end])?.split(' ').map(str::parse).collect::<Result<_, _>>()?;
+    let [at, pages, x, y, w, h] = v[..] else { bail!("bad answer") };
+    let img = RgbImage::from_raw(w as u32, h as u32, b[end + 1..].to_vec()).context("描画の途中で終了しました")?;
+    Ok(Page { img: img.into(), size: [x, y], at: at as u32, pages: pages as u32 })
+}
+
+#[cfg(not(windows))]
+fn page(_: &Path, _: u32, _: u32) -> Result<Page> {
+    bail!("Windows でだけ表示できます")
+}
+
+/// The last one if there are not so many. `side` is the longer one in pixels.
 #[cfg(windows)]
-pub fn page(path: &Path, at: u32, side: u32, gone: &dyn Fn() -> bool) -> Result<Page> {
-    use anyhow::{Context, bail};
+fn page(path: &Path, at: u32, side: u32) -> Result<Page> {
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
     use windows::Graphics::Imaging::BitmapEncoder;
     use windows::Storage::Streams::{DataReader, IRandomAccessStream, InMemoryRandomAccessStream};
@@ -34,11 +104,7 @@ pub fn page(path: &Path, at: u32, side: u32, gone: &dyn Fn() -> bool) -> Result<
             let op = $op;
             // Still going on is 0. Anything else has a result, if only an error.
             while op.Status()?.0 == 0 {
-                if gone() {
-                    let _ = op.Cancel();
-                    bail!("given up");
-                }
-                std::thread::sleep(std::time::Duration::from_millis(3));
+                std::thread::sleep(Duration::from_millis(3));
             }
             op.GetResults()
         }};
@@ -80,35 +146,30 @@ pub fn page(path: &Path, at: u32, side: u32, gone: &dyn Fn() -> bool) -> Result<
     Ok(Page { img: img.into(), size: [size.Width * 0.75, size.Height * 0.75], at, pages })
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
-    /// A page of 144 x 72 points, red on the left.
-    fn simple() -> Vec<u8> {
-        let draw = "1 0 0 rg 0 0 72 72 re f";
-        let all = [
-            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
-            "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(),
-            "<</Type/Page/Parent 2 0 R/MediaBox[0 0 144 72]/Contents 4 0 R/Resources<<>>>>".into(),
-            format!("<</Length {}>>stream\n{draw}\nendstream", draw.len()),
-        ];
-        let (mut s, mut at) = ("%PDF-1.4\n".to_string(), vec![]);
-        for (i, o) in all.iter().enumerate() {
-            at.push(s.len());
-            s += &format!("{} 0 obj\n{o}\nendobj\n", i + 1);
-        }
-        let x = s.len();
-        s += "xref\n0 5\n0000000000 65535 f \n";
-        at.iter().for_each(|a| s += &format!("{a:010} 00000 n \n"));
-        s += &format!("trailer<</Size 5/Root 1 0 R>>\nstartxref\n{x}\n%%EOF");
-        s.into_bytes()
-    }
+    use super::*;
 
     #[test]
-    fn draws_the_first_page() {
+    fn pages_pass_between_processes() {
+        let img = RgbImage::from_fn(3, 2, |x, y| image::Rgb([x as u8, y as u8, b'\n']));
+        let b = pack(Ok(Page { img: img.clone().into(), size: [841.89, 17.0], at: 2, pages: 22 }));
+        let p = unpack(&b).unwrap();
+        assert_eq!((p.img.into_rgb8(), p.size, p.at, p.pages), (img, [841.89, 17.0], 2, 22));
+        assert_eq!(unpack(&pack(Err(anyhow!("だめ")))).err().unwrap().to_string(), "だめ");
+        for broken in [&b[..b.len() - 1], &b[..5], b"1 2\n", b""] {
+            assert!(unpack(broken).is_err());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn draws_a_page() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("絵 a.ai");
-        std::fs::write(&p, simple()).unwrap();
-        let page = super::page(&p, 7, 1000, &|| false).unwrap();
+        std::fs::write(&p, include_bytes!("../tests/page.ai")).unwrap();
+        // Of 144 x 72 points, red on the left.
+        let page = super::page(&p, 7, 1000).unwrap();
         assert_eq!((page.img.width(), page.img.height(), page.at, page.pages), (1000, 500, 0, 1));
         assert!((page.size[0] - 144.0).abs() < 0.1 && (page.size[1] - 72.0).abs() < 0.1, "{:?}", page.size);
         let i = page.img.to_rgb8();
@@ -116,6 +177,6 @@ mod tests {
         // Nothing keeps the file afterwards.
         std::fs::remove_file(&p).unwrap();
         std::fs::write(&p, "no pdf").unwrap();
-        assert!(super::page(&p, 0, 100, &|| false).is_err());
+        assert!(super::page(&p, 0, 100).is_err());
     }
 }

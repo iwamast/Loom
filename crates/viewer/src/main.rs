@@ -405,7 +405,7 @@ const PAGE_SIDE: u32 = 4096;
 
 /// Of an Illustrator or PureRef file.
 fn drawing(path: &Path, at: u32, gone: &dyn Fn() -> bool) -> anyhow::Result<(Info, Decoded)> {
-    let page = if inside::is_ai(path) { pdf::page(path, at, PAGE_SIDE, gone).map_err(Some) } else { Err(None) };
+    let page = if inside::is_ai(path) { pdf::page_apart(path, at, PAGE_SIDE, gone).map_err(Some) } else { Err(None) };
     let (d, info) = match page {
         Ok(p) => (inside::decoded(p.img), Info { page: Some(p.size), at: p.at, pages: p.pages, ..Default::default() }),
         Err(e) => {
@@ -937,6 +937,9 @@ extern "system" fn wndproc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT
 }
 
 fn main() -> anyhow::Result<()> {
+    if pdf::serve() {
+        return Ok(());
+    }
     let parent: isize = std::env::args().nth(1).and_then(|a| a.parse().ok()).ok_or_else(|| anyhow::anyhow!("no parent"))?;
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
