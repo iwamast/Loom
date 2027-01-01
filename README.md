@@ -96,7 +96,7 @@ Maya のシェルフのように、フォルダ、アセット、アプリを自
 
 開発者はソース変更を `main` に push し、Actions のビルドと実行ファイル更新コミットの完了を確認します。ビルドに失敗した場合は前の実行ファイルが残ります。Actions から `main` へのコミットが許可されている必要があります。非公開リポジトリの場合はテスターにアクセス権を付与してください。
 
-自分の PC で試すビルドは `cargo build --release --locked --workspace` です。**この方法で作った実行ファイルは人に渡さず、コミットもしないでください。** 配布してよいか未確認の人型が入り、Visual C++ ランタイムとライセンス表示が付きません。人に渡すものは `python tools/release/pack.py` で作ります（結果は `target/dist`）。GitHub Actions も同じものを使います。
+自分の PC で試すビルドは `cargo build --release --locked --workspace` です。**この方法で作った実行ファイルは人に渡さず、コミットもしないでください。** Visual C++ ランタイムとライセンス表示が付かず、PC のユーザー名が残ります。人に渡すものは `python tools/release/pack.py` で作ります（結果は `target/dist`）。GitHub Actions も同じものを使います。
 
 テスト版の実行ファイルは Git で管理されるため、ローカルビルド後に GitHub Desktop に変更が表示されることがあります。
 
@@ -110,4 +110,4 @@ Maya のシェルフのように、フォルダ、アセット、アプリを自
 
 ## ライセンス
 
-[MIT](LICENSE.txt)。ただし `crates/viewer/src/person.bin`（大きさを比べるための人型）は対象外です。利用条件が分からないため、配布する実行ファイルには入れていません。
+[MIT](LICENSE.txt)。使っているライブラリには、それぞれのライセンスが適用されます。
