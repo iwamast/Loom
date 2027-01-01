@@ -4228,6 +4228,19 @@ fn quick_look_at_a_texture(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quick_look_at_a_photoshop_file(cx: &mut TestAppContext) {
+    use loom_viewer::{Event as E, Info};
+    let mut u = ui(cx, &["a.psd", "b.txt"]);
+    u.select(&["a.psd"]);
+    u.keys("space");
+    u.main.update(u.cx, |m, cx| m.quick_hears(&|seq| E::Loaded { seq, info: Info { width: 8, height: 8, ..Default::default() } }, cx));
+    u.settle();
+    assert!(u.cx.debug_bounds("channels").is_some());
+    u.keys("right");
+    assert!(u.cx.debug_bounds("channels").is_none());
+}
+
+#[gpui::test]
 fn quick_look_at_what_moves(cx: &mut TestAppContext) {
     use loom_viewer::{Event as E, Info, Take};
     let mut u = ui(cx, &["a.gif", "b.png"]);

@@ -11,6 +11,7 @@ const LARGEST: u32 = 300_000;
 const MAX_NOTE: u64 = 16 << 20;
 const THUMBNAIL: u16 = 1036;
 const VERSION: u16 = 1057;
+const PROFILE: u16 = 1039;
 
 pub fn is_psd(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("psd") || e.eq_ignore_ascii_case("psb"))
@@ -53,6 +54,12 @@ fn head(r: &mut impl Read) -> Result<Head> {
     Ok(h)
 }
 
+/// Of the whole picture, also if only a small one can be shown.
+pub fn size(path: &Path) -> Option<(u32, u32)> {
+    let h = head(&mut File::open(path).ok()?).ok()?;
+    Some((h.width, h.height))
+}
+
 /// Rough peak memory needed to decode a file.
 pub fn decoded_size(path: &Path) -> Option<u64> {
     let h = head(&mut File::open(path).ok()?).ok()?;
@@ -66,6 +73,8 @@ struct Notes {
     hollow: bool,
     /// A small JPEG.
     small: Option<Vec<u8>>,
+    /// The colours that are meant.
+    profile: Option<Vec<u8>>,
 }
 
 fn notes(r: &mut (impl Read + Seek), end: u64) -> Result<Notes> {
@@ -85,6 +94,11 @@ fn notes(r: &mut (impl Read + Seek), end: u64) -> Result<Notes> {
         }
         match id {
             VERSION if len >= 5 => n.hollow = bytes::<5>(r)?[4] == 0,
+            PROFILE if len < MAX_NOTE => {
+                let mut v = vec![0; len as usize];
+                r.read_exact(&mut v)?;
+                n.profile = Some(v);
+            }
             THUMBNAIL if (28..MAX_NOTE).contains(&len) => {
                 // 1: JPEG. Its measures are in it, too.
                 let format = u32_of(r)?;
@@ -152,8 +166,9 @@ fn planes(r: &mut impl Read, h: &Head, take: usize) -> Result<Vec<u8>> {
     }
 }
 
-/// Of what is in all channels as shares of `full`, the colour of one pixel. `alpha`: what is transparent was laid on white.
-fn pixel(mode: u16, c: &[f32], alpha: bool) -> [f32; 4] {
+/// Of what is in all channels as shares of `full`, the colour of one pixel. `cut`: what is transparent was laid on white,
+/// and is taken off it.
+fn pixel(mode: u16, c: &[f32], alpha: bool, cut: bool) -> [f32; 4] {
     let a = if alpha { c[c.len() - 1] } else { 1.0 };
     let rgb = match mode {
         3 => [c[0], c[1], c[2]],
@@ -161,11 +176,11 @@ fn pixel(mode: u16, c: &[f32], alpha: bool) -> [f32; 4] {
         4 => [c[0] * c[3], c[1] * c[3], c[2] * c[3]],
         _ => [c[0]; 3],
     };
-    let off = |v: f32| if !alpha { v } else if a > 0.0 { ((v - (1.0 - a)) / a).clamp(0.0, 1.0) } else { 0.0 };
+    let off = |v: f32| if !cut { v } else if a > 0.0 { ((v - (1.0 - a)) / a).clamp(0.0, 1.0) } else { 0.0 };
     [off(rgb[0]), off(rgb[1]), off(rgb[2]), a]
 }
 
-fn merged(r: &mut (impl Read + Seek), h: &Head, palette: &[u8], alpha: bool) -> Result<DynamicImage> {
+fn merged(r: &mut (impl Read + Seek), h: &Head, palette: &[u8], alpha: bool, cut: bool) -> Result<DynamicImage> {
     let colors = match h.mode {
         1 | 2 | 8 => 1,
         3 => 3,
@@ -183,32 +198,50 @@ fn merged(r: &mut (impl Read + Seek), h: &Head, palette: &[u8], alpha: bool) -> 
         let rgb = v.iter().flat_map(|i| [0, 256, 512].map(|c| palette[c + *i as usize])).collect();
         return Ok(ImageBuffer::from_raw(h.width, h.height, rgb).map(DynamicImage::ImageRgb8).context("bad size")?);
     }
+    // Grey stays one channel, and what has no alpha gets none.
+    let put = match (colors, alpha) {
+        (1, false) => 1,
+        (1, true) => 2,
+        (_, false) => 3,
+        (_, true) => 4,
+    };
     macro_rules! build {
-        ($t:ty, $full:expr, $at:expr, $rgb:ident, $rgba:ident) => {{
+        ($t:ty, $full:expr, $at:expr, $($kind:ident),*) => {{
             let at = $at;
-            if h.mode == 3 && !alpha {
-                let all = (0..n).flat_map(|i| [at(i), at(n + i), at(2 * n + i)]).collect::<Vec<$t>>();
-                DynamicImage::$rgb(ImageBuffer::from_raw(h.width, h.height, all).context("bad size")?)
-            } else {
-                let mut c = [0f32; 5];
-                let mut all: Vec<$t> = Vec::with_capacity(n * 4);
-                for i in 0..n {
-                    (0..take).for_each(|k| c[k] = at(k * n + i) as f32 / $full);
-                    all.extend(pixel(h.mode, &c[..take], alpha).map(|v| (v * $full + 0.5) as $t));
+            let mut c = [0f32; 5];
+            let mut all: Vec<$t> = Vec::with_capacity(n * put);
+            // Most often nothing has to be worked out.
+            let plain = h.mode != 4 && !(cut && alpha);
+            for i in 0..n {
+                if plain {
+                    all.extend((0..take).map(|k| at(k * n + i)));
+                    continue;
                 }
-                let all = ImageBuffer::from_raw(h.width, h.height, all).context("bad size")?;
-                DynamicImage::$rgba(all)
+                (0..take).for_each(|k| c[k] = at(k * n + i) as f32 / $full);
+                let p = pixel(h.mode, &c[..take], alpha, cut && alpha).map(|v| (v * $full + 0.5) as $t);
+                match put {
+                    1 | 3 => all.extend(&p[..put]),
+                    2 => all.extend([p[0], p[3]]),
+                    _ => all.extend(p),
+                }
             }
+            let (w, h) = (h.width, h.height);
+            let mut n = 0;
+            let mut all = Some(all);
+            $(n += 1; if n == put { return ImageBuffer::from_raw(w, h, all.take().unwrap()).map(DynamicImage::$kind).context("bad size"); })*
+            unreachable!()
         }};
     }
-    Ok(match h.bits {
-        8 => build!(u8, 255.0, |i: usize| v[i], ImageRgb8, ImageRgba8),
-        _ => build!(u16, 65535.0, |i: usize| u16::from_be_bytes([v[i * 2], v[i * 2 + 1]]), ImageRgb16, ImageRgba16),
-    })
+    match h.bits {
+        8 => build!(u8, 255.0, |i: usize| v[i], ImageLuma8, ImageLumaA8, ImageRgb8, ImageRgba8),
+        _ => build!(u16, 65535.0, |i: usize| u16::from_be_bytes([v[i * 2], v[i * 2 + 1]]), ImageLuma16, ImageLumaA16, ImageRgb16, ImageRgba16),
+    }
 }
 
 /// The picture of all layers, or the small one for lists if there is no such picture. With the size of the file's own.
-pub fn decode(path: &Path) -> Result<(Decoded, (u32, u32))> {
+/// `cut`: colours without the white that is behind them, and alpha is nothing but what can be seen. Else all is as it is
+/// stored, with the first channel after the colours as alpha.
+pub fn decode(path: &Path, cut: bool) -> Result<(Decoded, (u32, u32))> {
     let mut r = BufReader::new(File::open(path)?);
     let h = head(&mut r)?;
     let n = u32_of(&mut r)? as u64;
@@ -226,15 +259,26 @@ pub fn decode(path: &Path) -> Result<(Decoded, (u32, u32))> {
     let n = long(&mut r)?;
     let after = r.stream_position()?.checked_add(n).context("bad length")?;
     // Fewer than no layers: the first channel after the colours is what can be seen of all of them.
-    let alpha = n > 0 && long(&mut r)? > 1 && (u16_of(&mut r)? as i16) < 0;
+    let seen = n > 0 && long(&mut r)? > 1 && (u16_of(&mut r)? as i16) < 0;
     r.seek(SeekFrom::Start(after))?;
-    let full = if notes.hollow { Err(anyhow::anyhow!("「互換性を優先」なしで保存されています")) } else { merged(&mut r, &h, &palette, alpha) };
+    let full = if notes.hollow { Err(anyhow::anyhow!("「互換性を優先」なしで保存されています")) } else { merged(&mut r, &h, &palette, seen || !cut, cut) };
     let img = match (full, notes.small) {
         (Ok(i), _) => i,
         (Err(e), Some(small)) => image::load_from_memory_with_format(&small, image::ImageFormat::Jpeg).map_err(|_| e)?,
         (Err(e), None) => return Err(e),
     };
     Ok((Decoded { img, channels: h.channels as u8, bits: h.bits as u8, float: h.bits == 32 }, (h.width, h.height)))
+}
+
+/// The ICC profile.
+pub fn profile(path: &Path) -> Option<Vec<u8>> {
+    let mut r = BufReader::new(File::open(path).ok()?);
+    head(&mut r).ok()?;
+    let n = u32_of(&mut r).ok()?;
+    r.seek_relative(n as i64).ok()?;
+    let n = u32_of(&mut r).ok()? as u64;
+    let end = r.stream_position().ok()? + n;
+    notes(&mut r, end).ok()?.profile
 }
 
 #[cfg(test)]
@@ -272,6 +316,7 @@ mod tests {
             if data.len() % 2 == 1 { notes.push(0) }
         };
         note(1005, b"abc", &[7; 5]);
+        note(PROFILE, b"", b"icc");
         note(VERSION, b"", &[0, 0, 0, 1, !m.hollow as u8]);
         if m.small {
             let mut d = vec![0; 28];
@@ -307,17 +352,18 @@ mod tests {
     fn colours() {
         for (large, packed) in [(false, false), (false, true), (true, true), (true, false)] {
             let (_d, p) = write(Made { large, packed, layers: Some(3), ..PLAIN }, &RGB);
-            let (x, size) = decode(&p).unwrap();
+            let (x, size) = decode(&p, true).unwrap();
             assert_eq!((x.img.color(), x.channels, x.bits, size), (image::ColorType::Rgb8, 3, 8, (2, 2)));
             assert_eq!(x.img.as_bytes(), [10, 50, 90, 10, 60, 100, 30, 70, 110, 40, 80, 120]);
         }
         let (_d, p) = write(Made { bits: 16, packed: true, ..PLAIN }, &[[1000, 1000, 2, 3], [4; 4], [5; 4]]);
-        assert_eq!(decode(&p).unwrap().0.img.to_rgb16().get_pixel(0, 0).0, [1000, 4, 5]);
+        assert_eq!(decode(&p, true).unwrap().0.img.to_rgb16().get_pixel(0, 0).0, [1000, 4, 5]);
         let (_d, p) = write(Made { mode: 1, ..PLAIN }, &[[9, 20, 30, 40]]);
-        assert_eq!(decode(&p).unwrap().0.img.to_rgb8().get_pixel(0, 0).0, [9; 3]);
+        assert_eq!(decode(&p, true).unwrap().0.img.to_rgb8().get_pixel(0, 0).0, [9; 3]);
+        assert_eq!(decode(&p, false).unwrap().0.img.color(), image::ColorType::L8);
         // No ink at all, and only black.
         let (_d, p) = write(Made { mode: 4, ..PLAIN }, &[[255; 4], [255; 4], [255; 4], [255, 0, 0, 0]]);
-        let i = decode(&p).unwrap().0.img.to_rgb8();
+        let i = decode(&p, true).unwrap().0.img.to_rgb8();
         assert_eq!((i.get_pixel(0, 0).0, i.get_pixel(1, 0).0), ([255; 3], [0; 3]));
     }
 
@@ -326,22 +372,27 @@ mod tests {
         // Half of a red on white, and nothing.
         let all = [[255, 255, 255, 255], [127, 255, 0, 0], [127, 255, 0, 0], [128, 0, 255, 255]];
         let (_d, p) = write(Made { layers: Some(-1), ..PLAIN }, &all);
-        let i = decode(&p).unwrap().0.img.to_rgba8();
+        let i = decode(&p, true).unwrap().0.img.to_rgba8();
         assert_eq!((i.get_pixel(0, 0).0, i.get_pixel(1, 0).0[3]), ([255, 0, 0, 128], 0));
+        // As it is stored.
+        let i = decode(&p, false).unwrap().0.img.to_rgba8();
+        assert_eq!((i.get_pixel(0, 0).0, i.get_pixel(1, 0).0), ([255, 127, 127, 128], [255, 255, 255, 0]));
         // A selection that somebody has kept.
         let (_d, p) = write(Made { layers: Some(1), ..PLAIN }, &all);
-        assert_eq!(decode(&p).unwrap().0.img.color(), image::ColorType::Rgb8);
+        assert_eq!(decode(&p, true).unwrap().0.img.color(), image::ColorType::Rgb8);
+        assert_eq!(decode(&p, false).unwrap().0.img.to_rgba8().get_pixel(0, 0).0, [255, 127, 127, 128]);
+        assert_eq!(profile(&p).unwrap(), b"icc");
     }
 
     #[test]
     fn without_the_picture_of_all() {
         let (_d, p) = write(Made { hollow: true, small: true, ..PLAIN }, &RGB);
-        let (x, size) = decode(&p).unwrap();
+        let (x, size) = decode(&p, true).unwrap();
         assert_eq!((x.img.width(), size), (8, (2, 2)));
         let (_d, p) = write(Made { hollow: true, ..PLAIN }, &RGB);
-        assert!(decode(&p).is_err());
+        assert!(decode(&p, true).is_err());
         let (_d, p) = write(Made { mode: 9, small: true, ..PLAIN }, &RGB);
-        assert_eq!(decode(&p).unwrap().0.img.width(), 8);
+        assert_eq!(decode(&p, true).unwrap().0.img.width(), 8);
     }
 
     #[test]
@@ -350,13 +401,13 @@ mod tests {
         let all = std::fs::read(&p).unwrap();
         for n in 0..all.len() {
             std::fs::write(&p, &all[..n]).unwrap();
-            let _ = decode(&p);
+            let _ = decode(&p, true);
         }
         for n in 0..all.len() {
             let mut v = all.clone();
             v[n] ^= 0xff;
             std::fs::write(&p, v).unwrap();
-            let _ = decode(&p);
+            let _ = decode(&p, true);
         }
     }
 }

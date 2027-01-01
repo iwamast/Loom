@@ -123,6 +123,10 @@ impl Entry {
     pub fn parent(&self) -> &str {
         parent(&self.rel)
     }
+    /// It can be looked at as a picture, also if it is no texture.
+    pub fn is_picture(&self) -> bool {
+        self.kind == Kind::Image || self.kind == Kind::Other && is_psd(self.name())
+    }
     pub fn ext(&self) -> String {
         if self.kind == Kind::Dir { String::new() } else { ext(self.name()) }
     }

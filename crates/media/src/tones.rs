@@ -114,6 +114,9 @@ pub fn space(path: &Path) -> Space {
 }
 
 fn said(path: &Path) -> Option<Space> {
+    if crate::psd::is_psd(path) {
+        return Some(Space::Named(title(&crate::psd::profile(path)?).unwrap_or_else(|| "ICC".into())));
+    }
     let r = tex::reader(path).ok()?;
     match r.format()? {
         ImageFormat::OpenExr => {

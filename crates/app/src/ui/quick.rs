@@ -224,7 +224,7 @@ impl Main {
             self.quick.sought = Sought::default();
         }
         let mut load = Load::Waiting;
-        if !matches!(e.kind, Kind::Image | Kind::Mesh) {
+        if !e.is_picture() && e.kind != Kind::Mesh {
             load = Load::Failed(String::new());
             self.quick.show(false);
             self.quick.send(&Cmd::Close);
@@ -556,7 +556,7 @@ impl Main {
         let stage = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(t.quick)).rounded_l(s(9.0))
             // Other files have no tools.
             .children(self.quick_strip(cx))
-            .when(entry.kind != Kind::Other, |d| d.child(self.quick_tools(&entry, info.as_ref(), self.quick_parts().is_some(), cx)))
+            .when(entry.is_picture() || entry.kind == Kind::Mesh, |d| d.child(self.quick_tools(&entry, info.as_ref(), self.quick_parts().is_some(), cx)))
             .child(div().flex_1().min_h_0().p(s(4.0)).flex().flex_col().child(view));
         let panel = div()
             .w(s(w))
@@ -613,9 +613,9 @@ impl Main {
         let mut bar = div().h(s(TOOLS_H)).flex_none().flex().items_center().gap(s(4.0)).px(s(10.0)).bg(rgb(t.side)).when(!below, |d| d.rounded_tl(s(9.0))).border_b_1().border_color(rgb(t.edge));
         let gap = || div().w(s(8.0)).flex_none();
         let mut help = "";
-        if e.kind == Kind::Image {
+        if e.is_picture() {
             for (n, label) in ["RGB", "R", "G", "B", "A"].into_iter().enumerate() {
-                let b = button(("channel", n), label).on_click(cx.listener(move |m, _, _, cx| m.set_opts(|o| o.channel = n as u8, cx)));
+                let b = button(("channel", n), label).when(n == 0, |d| d.debug_selector(|| "channels".into())).on_click(cx.listener(move |m, _, _, cx| m.set_opts(|o| o.channel = n as u8, cx)));
                 bar = bar.child(on(b, o.channel == n as u8));
             }
             let ev = format!("明るさ {:+.1}", o.ev);
@@ -677,7 +677,7 @@ impl Main {
             width: e.meta.width.unwrap_or(0), height: e.meta.height.unwrap_or(0), bits: e.meta.bits.unwrap_or(0) as _, channels: e.meta.channels.unwrap_or(0) as _, float: e.meta.float,
             triangles: e.meta.triangles.unwrap_or(0), vertices: e.meta.vertices.unwrap_or(0), parts: e.meta.parts.unwrap_or(0), materials: u32::MAX, ..Default::default()
         });
-        if e.kind == Kind::Image && i.width > 0 {
+        if e.is_picture() && i.width > 0 {
             let mut v = match &i.tones {
                 Some(t) => tone_facts(t),
                 None => vec![(words::RESOLUTION, format!("{} × {}", i.width, i.height)), (words::BIT_DEPTH, depth(i.bits, i.float, i.channels)), (words::SPACE, "…".into())],
@@ -720,7 +720,7 @@ impl Main {
         let names = i.slots.iter().map(|x| name_text(if x.name.is_empty() { words::NO_NAME } else { &x.name }).text_size(s(t.size_small)).text_color(rgb(t.item)));
         rows.extend((!i.slots.is_empty()).then(|| group().child(title(words::MATERIALS)).children(names)));
         let help: &[&str] = match e.kind {
-            Kind::Image => &["ドラッグ　移動", "ホイール　拡大・縮小", "R G B A　チャンネル", "T　タイル表示", "[ ]　明るさ", "F　全体　　1　等倍"],
+            _ if e.is_picture() => &["ドラッグ　移動", "ホイール　拡大・縮小", "R G B A　チャンネル", "T　タイル表示", "[ ]　明るさ", "F　全体　　1　等倍"],
             Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　T　テクスチャ　　U　UV", "W　ワイヤー", "F　視点を戻す", "Enter　3D ビューアで開く"],
             _ => &[],
         };

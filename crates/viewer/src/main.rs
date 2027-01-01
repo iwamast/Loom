@@ -28,6 +28,7 @@ use std::io::{BufRead, Write};
 use std::num::NonZeroIsize;
 use std::path::{Path, PathBuf};
 use loom_media::film::{self, Film};
+use loom_media::psd;
 use loom_media::tex::Decoded;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
@@ -464,9 +465,9 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
         return Ok((info, Content::Mesh(ready()?.upload_mesh(&m)?), vec![], None));
     }
     let d = loom_media::tex::decode(path, true)?;
-    let (width, height) = (d.img.width(), d.img.height());
+    let (width, height) = Some(path).filter(|p| psd::is_psd(p)).and_then(psd::size).unwrap_or((d.img.width(), d.img.height()));
     let data = loom_media::tex::is_data(path);
-    let tones = loom_media::tones::count(&d, data, loom_media::tones::space(path));
+    let tones = loom_media::tones::Tones { width, height, ..loom_media::tones::count(&d, data, loom_media::tones::space(path)) };
     let film = Film::open(path);
     let takes = film.iter().map(|f| Take { start: 1, end: f.frames() as i32, moves: (1, f.frames() as i32), ..Default::default() }).collect();
     let fps = film.as_ref().map_or(0.0, |f| f.frames() as f64 / f.seconds());

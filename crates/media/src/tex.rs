@@ -49,6 +49,9 @@ pub struct Decoded {
 
 /// Full-size pixels. `alpha` keeps the alpha channel of EXR files, which costs a third more memory.
 pub fn decode(path: &Path, alpha: bool) -> Result<Decoded> {
+    if psd::is_psd(path) {
+        return Ok(psd::decode(path, false)?.0);
+    }
     let r = reader(path)?;
     if r.format() == Some(ImageFormat::OpenExr) {
         return decode_exr(path, alpha);
@@ -232,7 +235,7 @@ fn has_holes<T: Copy + Into<u32>>(pixels: &[T], n: usize, full: u32) -> bool {
 /// to different programs.
 pub fn thumbnail(path: &Path, max: u32, cut: bool) -> Result<Thumb> {
     let (Decoded { img, channels, bits, float }, size) = if psd::is_psd(path) {
-        let (d, size) = psd::decode(path)?;
+        let (d, size) = psd::decode(path, true)?;
         (d, Some(size))
     } else {
         (decode(path, false)?, None)
