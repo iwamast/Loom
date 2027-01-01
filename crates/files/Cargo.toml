@@ -1,11 +1,11 @@
 [package]
-name = "clio-files"
+name = "loom-files"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "clio-helper"
+name = "loom-helper"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,6 +1,6 @@
 //! What is open: browser tabs, each with one or two panes. Only data, nothing about drawing.
 use super::*;
-use clio_catalog::{PanePref, Scope, TabPref};
+use loom_catalog::{PanePref, Scope, TabPref};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const HISTORY: usize = 100;

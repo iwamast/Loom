@@ -1,10 +1,10 @@
 //! Finds and reads what the materials of a model look like.
-use clio_media::mesh::MeshData;
-use clio_media::model::Named;
-use clio_media::places::{self, Found};
-use clio_media::tex;
-use clio_thumbnailer::Dress;
-use clio_thumbnailer::looks::{Coat, Looks};
+use loom_media::mesh::MeshData;
+use loom_media::model::Named;
+use loom_media::places::{self, Found};
+use loom_media::tex;
+use loom_thumbnailer::Dress;
+use loom_thumbnailer::looks::{Coat, Looks};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -142,7 +142,7 @@ impl Wardrobe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clio_media::mesh;
+    use loom_media::mesh;
     use std::fs;
 
     #[test]

@@ -1,5 +1,5 @@
 //! Everything here happens in a folder of its own under the temp directory.
-use clio_files::*;
+use loom_files::*;
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -42,7 +42,7 @@ fn get(p: &Path) -> String {
     fs::read_to_string(p).unwrap()
 }
 fn dir() -> tempfile::TempDir {
-    tempfile::Builder::new().prefix("clio-test-").tempdir().unwrap()
+    tempfile::Builder::new().prefix("loom-test-").tempdir().unwrap()
 }
 
 /// Only what a test itself threw away leaves the bin.
@@ -51,7 +51,7 @@ impl Sweep {
     fn add(&self, o: &Outcome) {
         for s in &o.steps {
             if let Step::Binned { path, bin } = s {
-                assert!(path.to_string_lossy().contains("clio-test-"));
+                assert!(path.to_string_lossy().contains("loom-test-"));
                 self.0.borrow_mut().push(bin.clone());
             }
         }

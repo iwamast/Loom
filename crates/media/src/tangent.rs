@@ -134,7 +134,7 @@ mod tests {
         assert!(unpack(v[0]).dot(unpack(m.corners[1].nrm)).abs() < 2e-3);
     }
 
-    /// `CLIO_MODELS`: a folder of real models that are only read. How far what is worked out is from what the files say.
+    /// `LOOM_MODELS`: a folder of real models that are only read. How far what is worked out is from what the files say.
     #[test]
     #[ignore]
     fn real_tangents() {
@@ -145,7 +145,7 @@ mod tests {
             }
         }
         let mut v = vec![];
-        walk(Path::new(&std::env::var("CLIO_MODELS").unwrap()), &mut v);
+        walk(Path::new(&std::env::var("LOOM_MODELS").unwrap()), &mut v);
         let (mut files, mut none, mut near, mut all, mut signs) = (0, 0, 0usize, 0usize, 0usize);
         for p in v {
             let Ok(m) = crate::model::load(&p) else { continue };

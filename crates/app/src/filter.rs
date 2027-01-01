@@ -1,6 +1,6 @@
 //! Searching, filtering and sorting the catalog.
 use crate::listing::{self, Entries, natural};
-use clio_catalog::{Cond, Entry, Kind, Look, Marks, MyFilter, Scope, SortKey};
+use loom_catalog::{Cond, Entry, Kind, Look, Marks, MyFilter, Scope, SortKey};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -480,7 +480,7 @@ pub fn order(mut v: Vec<&Entry>, sort: SortKey, descending: bool) -> Vec<String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clio_catalog::{Meta, ThumbState};
+    use loom_catalog::{Meta, ThumbState};
 
     fn all() -> Entries {
         use Kind::*;

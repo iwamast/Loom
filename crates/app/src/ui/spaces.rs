@@ -5,7 +5,7 @@ use super::files::Back;
 use super::frame::{button, icon_button};
 use super::setup::field;
 use super::*;
-use clio_catalog::{Space, TabPref};
+use loom_catalog::{Space, TabPref};
 
 /// What gets a name.
 #[derive(Clone, Copy, PartialEq, Debug)]

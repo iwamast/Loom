@@ -5,7 +5,7 @@ use super::light::column_width;
 use super::model::ModelWindow;
 use super::*;
 use crate::listing::{fill, thousands};
-use clio_viewer::{Cmd, Count, Look, Paint, Stage, View};
+use loom_viewer::{Cmd, Count, Look, Paint, Stage, View};
 
 const HELP_W: f32 = 272.0;
 

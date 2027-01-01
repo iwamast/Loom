@@ -16,15 +16,19 @@ pub fn use_data_dir(d: &Path) {
     OWN_DATA.set(Some(d.into()));
 }
 
-/// (roaming, local) folders as Windows gives them. `CLIOTHECA_DATA_DIR` redirects both, for tests.
+/// (roaming, local) folders as Windows gives them. `LOOM_DATA_DIR` redirects both, for tests.
 pub(crate) fn base_roots() -> Result<(PathBuf, PathBuf)> {
-    if let Some(d) = OWN_DATA.with_borrow(|d| d.clone()).or_else(|| std::env::var_os("CLIOTHECA_DATA_DIR").map(PathBuf::from)) {
+    if let Some(d) = OWN_DATA.with_borrow(|d| d.clone()).or_else(|| std::env::var_os("LOOM_DATA_DIR").map(PathBuf::from)) {
         return Ok((d.join("Roaming"), d.join("Local")));
     }
-    let get = |k: &str| {
-        std::env::var_os(k).map(|p| PathBuf::from(p).join("Cliotheca")).with_context(|| format!("{k} is not set"))
-    };
-    Ok((get("APPDATA")?, get("LOCALAPPDATA")?))
+    // Settled once: as long as this runs, everything is read from and written to the same place.
+    static ROOTS: std::sync::OnceLock<(PathBuf, PathBuf)> = std::sync::OnceLock::new();
+    if let Some(r) = ROOTS.get() {
+        return Ok(r.clone());
+    }
+    let get = |k: &str| std::env::var_os(k).map(PathBuf::from).with_context(|| format!("{k} is not set"));
+    let (roaming, local) = (get("APPDATA")?, get("LOCALAPPDATA")?);
+    Ok(ROOTS.get_or_init(|| crate::home::renamed(&roaming, &local)).clone())
 }
 
 /// (personal data, caches). The first may have been moved elsewhere by the user.
@@ -34,7 +38,7 @@ fn mark(root: &Path) -> String {
 
 /// What the project at `root` is called. Nothing if the folder is not there. Can take long.
 pub fn name_at(root: &Path) -> Option<String> {
-    root.is_dir().then(|| read_json::<SharedConfig>(&root.join(SHARED)).ok().flatten().and_then(|c| c.name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| folder_name(root)))
+    root.is_dir().then(|| read_json::<SharedConfig>(&shared_file(root)).ok().flatten().and_then(|c| c.name).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| folder_name(root)))
 }
 
 pub fn folder_name(root: &Path) -> String {
@@ -51,9 +55,22 @@ pub fn data_roots() -> Result<(PathBuf, PathBuf)> {
     Ok((crate::home::home_in(&roaming)?, local))
 }
 
-pub const SHARED: &str = "cliotheca.project.json";
+pub const SHARED: &str = "loom.project.json";
+/// What it was called until the end of 2026.
+const OLD_SHARED: &str = "cliotheca.project.json";
 
-/// Optional, team-shared settings at `<root>/cliotheca.project.json`. Written only when the user says so.
+/// The file `name` in `dir`, or the one with the old name as long as there is no other.
+pub fn named(dir: &Path, name: &str, old: &str) -> PathBuf {
+    let (new, old) = (dir.join(name), dir.join(old));
+    if !new.exists() && old.exists() { old } else { new }
+}
+
+/// The shared settings of the project at `root` are here, or will be.
+pub fn shared_file(root: &Path) -> PathBuf {
+    named(root, SHARED, OLD_SHARED)
+}
+
+/// Optional, team-shared settings at `<root>/loom.project.json`. Written only when the user says so.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SharedConfig {
@@ -139,7 +156,7 @@ pub fn save_ue_project(root: &Path, path: Option<&str>) -> Result<SharedConfig> 
 
 fn change_shared<const N: usize>(root: &Path, what: [(&str, Option<serde_json::Value>); N]) -> Result<SharedConfig> {
     let file = root.join(SHARED);
-    change_json(&file, |all| {
+    change_named(root, SHARED, OLD_SHARED, |all| {
         for (key, v) in what {
             match v {
                 Some(v) => drop(all.insert(key.into(), v)),
@@ -149,6 +166,16 @@ fn change_shared<const N: usize>(root: &Path, what: [(&str, Option<serde_json::V
         Ok(())
     })?;
     Ok(read_json(&file)?.unwrap_or_default())
+}
+
+/// The same as `change_json` for the file `name` in `dir`. One with the old name gets the new one, unless it cannot be written.
+pub fn change_named(dir: &Path, name: &str, old: &str, f: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>) -> Result<()> {
+    let (new, now) = (dir.join(name), named(dir, name, old));
+    change_json(&now, f)?;
+    if now != new {
+        std::fs::rename(&now, &new).with_context(|| format!("保存しましたが、{} の名前を {name} に変えられません", now.display()))?;
+    }
+    Ok(())
 }
 
 /// Changes something in a file that others write, too, making it if need be. Everything else in it stays.
@@ -507,7 +534,7 @@ pub(crate) fn key_of(root: &Path) -> String {
 impl Project {
     pub fn open_in(root: &Path, roaming: &Path, local: &Path) -> Result<Self> {
         let root = canonical(root)?;
-        let shared: SharedConfig = read_json(&root.join(SHARED))?.unwrap_or_default();
+        let shared: SharedConfig = read_json(&shared_file(&root))?.unwrap_or_default();
         let (folder, key) = (plain_name(&root), key_of(&root));
         let excluded = read_json::<crate::Excluded>(&roaming.join(&key).join("pref").join("excluded.json")).ok().flatten().unwrap_or_default();
         let p = Self {
@@ -596,7 +623,7 @@ pub struct SavedWindow {
     pub maximized: bool,
 }
 
-/// How the window is arranged, for all projects (`%APPDATA%\\Cliotheca\\layout.json`).
+/// How the window is arranged, for all projects (`%APPDATA%\\Loom\\layout.json`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
@@ -653,7 +680,7 @@ impl Layout {
     }
 }
 
-/// Recently opened roots, newest first (`%APPDATA%\Cliotheca\recent.json`).
+/// Recently opened roots, newest first (`%APPDATA%\Loom\recent.json`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Recent {
     pub roots: Vec<PathBuf>,
@@ -772,6 +799,29 @@ mod tests {
         assert!(!std::fs::read_to_string(&f).unwrap().contains("viewer_light") && read().name.as_deref() == Some("Q"));
         std::fs::write(&f, r#"{"viewer_light":{"turn":-20,"brightness":99,"image":"","new":1}}"#).unwrap();
         assert_eq!(read().viewer_light, Some(ModelLight { brightness: 4.0, ..Default::default() }));
+    }
+
+    #[test]
+    fn a_shared_file_with_the_old_name() {
+        let d = tempfile::tempdir().unwrap();
+        let (new, old) = (d.path().join(SHARED), d.path().join(OLD_SHARED));
+        std::fs::write(&old, r#"{"name":"P","mine":1}"#).unwrap();
+        assert_eq!((name_at(d.path()).as_deref(), shared_file(d.path())), (Some("P"), old.clone()));
+        // What cannot be written keeps its name, too.
+        let lock = |on| {
+            let mut p = std::fs::metadata(&old).unwrap().permissions();
+            p.set_readonly(on);
+            std::fs::set_permissions(&old, p).unwrap();
+        };
+        lock(true);
+        assert!(save_shared(d.path(), Some("Q"), None).is_err() && !new.exists());
+        lock(false);
+        assert_eq!(save_shared(d.path(), Some("Q"), None).unwrap().name.as_deref(), Some("Q"));
+        assert!(!old.exists() && std::fs::read_to_string(&new).unwrap().contains("\"mine\""));
+        // Both: the new one counts, and the other is left alone.
+        std::fs::write(&old, r#"{"name":"Old"}"#).unwrap();
+        save_shared(d.path(), Some("R"), None).unwrap();
+        assert_eq!((name_at(d.path()).as_deref(), std::fs::read_to_string(&old).unwrap().as_str()), (Some("R"), r#"{"name":"Old"}"#));
     }
 
     #[test]

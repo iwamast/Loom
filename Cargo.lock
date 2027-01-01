@@ -747,87 +747,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
-name = "clio-catalog"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "notify",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "clio-files"
-version = "0.1.0"
-dependencies = [
- "crc32fast",
- "serde",
- "serde_json",
- "tempfile",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "zip",
-]
-
-[[package]]
-name = "clio-media"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "exr",
- "fast_image_resize",
- "glam",
- "image",
- "rayon",
- "serde",
- "tempfile",
- "tobj",
- "ufbx",
- "windows 0.62.2",
-]
-
-[[package]]
-name = "clio-thumbnailer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "clio-media",
- "glam",
- "image",
- "pollster 0.4.0",
- "serde",
- "serde_json",
- "tempfile",
- "wgpu",
-]
-
-[[package]]
-name = "clio-viewer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bytemuck",
- "clio-media",
- "glam",
- "half",
- "image",
- "pollster 0.4.0",
- "raw-window-handle",
- "rayon",
- "serde",
- "serde_json",
- "tempfile",
- "ufbx",
- "wgpu",
- "windows 0.62.2",
-]
-
-[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2955,15 +2874,15 @@ name = "loom"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "clio-catalog",
- "clio-files",
- "clio-media",
- "clio-thumbnailer",
- "clio-viewer",
  "futures",
  "gpui",
  "gpui_platform",
  "image",
+ "loom-catalog",
+ "loom-files",
+ "loom-media",
+ "loom-thumbnailer",
+ "loom-viewer",
  "raw-window-handle",
  "serde",
  "serde_json",
@@ -2971,6 +2890,87 @@ dependencies = [
  "tempfile",
  "unicode-normalization",
  "unicode-segmentation",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "loom-catalog"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "notify",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "loom-files"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "zip",
+]
+
+[[package]]
+name = "loom-media"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "exr",
+ "fast_image_resize",
+ "glam",
+ "image",
+ "rayon",
+ "serde",
+ "tempfile",
+ "tobj",
+ "ufbx",
+ "windows 0.62.2",
+]
+
+[[package]]
+name = "loom-thumbnailer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam",
+ "image",
+ "loom-media",
+ "pollster 0.4.0",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "wgpu",
+]
+
+[[package]]
+name = "loom-viewer"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "glam",
+ "half",
+ "image",
+ "loom-media",
+ "pollster 0.4.0",
+ "raw-window-handle",
+ "rayon",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ufbx",
+ "wgpu",
  "windows 0.62.2",
 ]
 

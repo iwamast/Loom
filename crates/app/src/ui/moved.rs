@@ -3,7 +3,7 @@ use super::dialog::{Dialog, main_button};
 use super::frame::{button, text, tip};
 use super::setup::{say, way};
 use super::*;
-use clio_catalog::{Arrival, Choice, Handed, Heir, arrive, heirs, moved_to, note, weigh};
+use loom_catalog::{Arrival, Choice, Handed, Heir, arrive, heirs, moved_to, note, weigh};
 use std::path::Path;
 
 impl Main {

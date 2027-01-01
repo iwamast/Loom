@@ -3,7 +3,7 @@ use super::details::kind_name;
 use super::frame::Drag;
 use super::memory::{NAME, column_name, column_width};
 use super::*;
-use clio_catalog::{PanePref, Seen};
+use loom_catalog::{PanePref, Seen};
 use std::collections::BTreeMap;
 
 /// Width of the part of a border that can be grabbed, and how far an arrow key moves it.

@@ -65,7 +65,7 @@ fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
 /// The same only for the same program with the same data.
 pub fn mark() -> String {
     let exe = std::env::current_exe().and_then(std::fs::canonicalize).unwrap_or_default();
-    let data = clio_catalog::config_dir().unwrap_or_default();
+    let data = loom_catalog::config_dir().unwrap_or_default();
     format!("{}|{}", exe.display(), data.display()).to_lowercase()
 }
 

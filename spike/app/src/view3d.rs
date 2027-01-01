@@ -87,7 +87,7 @@ pub struct View3d {
     pub shared: Arc<Shared>,
 }
 
-const CLASS: PCWSTR = w!("ClioSpikeView3d");
+const CLASS: PCWSTR = w!("LoomSpikeView3d");
 
 impl View3d {
     pub fn new(gpu: Arc<Gpu>, kind: Kind, parent: Option<HWND>, r: RECT, on_key: KeyFn) -> windows::core::Result<Self> {
@@ -116,7 +116,7 @@ impl View3d {
         });
         unsafe {
             let hwnd = CreateWindowExW(
-                ex, CLASS, w!("Cliotheca spike: 3D viewer"), style,
+                ex, CLASS, w!("Loom spike: 3D viewer"), style,
                 r.left, r.top, r.right - r.left, r.bottom - r.top, parent, None, Some(hinst), None,
             )?;
             let mut c = RECT::default();

@@ -6,8 +6,8 @@ use super::*;
 use crate::listing::fill;
 use crate::pictures::{self, Found, inside};
 use std::path::Path;
-use clio_thumbnailer::looks::{Coat, Looks};
-use clio_viewer::{Cmd, Cover, Fabric, Info, Paint, Space, Tones};
+use loom_thumbnailer::looks::{Coat, Looks};
+use loom_viewer::{Cmd, Cover, Fabric, Info, Paint, Space, Tones};
 
 /// A picture that the viewer may be told to read.
 #[derive(Clone)]
@@ -355,7 +355,7 @@ pub(super) fn chart(x: &Tones, channel: u8) -> Div {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clio_viewer::{Slot, Texture};
+    use loom_viewer::{Slot, Texture};
     use core::prelude::v1::test;
 
     #[test]

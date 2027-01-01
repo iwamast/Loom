@@ -1,4 +1,4 @@
-//! Protocol and client for the `clio-thumbnailer` worker process (JSON lines over stdin/stdout).
+//! Protocol and client for the `loom-thumbnailer` worker process (JSON lines over stdin/stdout).
 //! Decoding happens in a separate process so that huge images and damaged files cannot
 //! take memory from, or crash, the main window.
 pub mod looks;

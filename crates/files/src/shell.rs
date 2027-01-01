@@ -1,5 +1,5 @@
 //! Explorer's own context menu. It loads extensions of other programs, so it runs in this process.
-use clio_files::{MenuAsk, REPLY, WinAsk, WinRow, WinSay};
+use loom_files::{MenuAsk, REPLY, WinAsk, WinRow, WinSay};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::io::{BufRead, Read, Write};
@@ -99,9 +99,9 @@ unsafe fn owner(ask: &MenuAsk) -> Result<HWND> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         OleInitialize(None)?;
         let app = GetModuleHandleW(None)?;
-        let class = WNDCLASSW { lpfnWndProc: Some(window), hInstance: app.into(), lpszClassName: w!("ClioShellMenu"), ..Default::default() };
+        let class = WNDCLASSW { lpfnWndProc: Some(window), hInstance: app.into(), lpszClassName: w!("LoomShellMenu"), ..Default::default() };
         RegisterClassW(&class);
-        CreateWindowExW(WS_EX_TOOLWINDOW, w!("ClioShellMenu"), w!("Loom"), WS_POPUP, ask.x, ask.y, 0, 0, None, None, Some(app.into()), None)
+        CreateWindowExW(WS_EX_TOOLWINDOW, w!("LoomShellMenu"), w!("Loom"), WS_POPUP, ask.x, ask.y, 0, 0, None, None, Some(app.into()), None)
     }
 }
 

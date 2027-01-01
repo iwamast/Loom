@@ -3,7 +3,7 @@ use super::context::On;
 use super::frame::{button, choice, icon_button, text, tip};
 use super::*;
 use crate::filter::{Check, KIND_IDS, KINDS};
-use clio_catalog::{Cond, Look, MyFilter, MyFilters};
+use loom_catalog::{Cond, Look, MyFilter, MyFilters};
 
 const LOOKS: [(Look, &str); 7] = [
     (Look::Name, "名前"),
@@ -226,7 +226,7 @@ impl Main {
             let i = m.list.iter().position(|f| f.id == id)?;
             let new = m.put(MyFilter { id: 0, name: format!("{} のコピー", m.list[i].name), ..m.list[i].clone() });
             let last = m.list.len() - 1;
-            clio_catalog::shift(&mut m.list, last, i + 1);
+            loom_catalog::shift(&mut m.list, last, i + 1);
             Some(new)
         });
         let Some(new) = self.kept(r, cx) else { return };

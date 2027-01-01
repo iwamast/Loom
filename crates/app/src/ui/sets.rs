@@ -3,7 +3,7 @@
 //! Such an item has a path that no file can have. `Main::selection` puts the pictures in its place, so that whatever is
 //! done to it is done to all of them.
 use super::*;
-use clio_catalog::{EndRow, SortKey};
+use loom_catalog::{EndRow, SortKey};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -177,7 +177,7 @@ impl Main {
     /// The table of the project that is open.
     pub(super) fn take_ends(&mut self) {
         let own = self.open.as_ref().and_then(|o| o.project.shared.texture_ends.clone());
-        self.ends = own.map_or_else(Default::default, clio_catalog::Ends::new);
+        self.ends = own.map_or_else(Default::default, loom_catalog::Ends::new);
     }
 
     /// Puts files in order, with sets in place of their pictures. `whole`: what there was before the search or the filter,
@@ -348,7 +348,7 @@ impl Main {
         let (on, chosen) = (!v.p.sets, v.chosen());
         let anchor = v.anchor.take().map(|a| v.sets.all.get(&a).map_or(a, |x| x.front().to_string()));
         v.p.sets = on;
-        self.keep_view(clio_catalog::Seen::View, cx);
+        self.keep_view(loom_catalog::Seen::View, cx);
         // They are listed again before what they stand for now can be told.
         self.tabs.cur_mut().selected.clear();
         self.relist();

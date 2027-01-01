@@ -9,7 +9,7 @@ Maya 側では見た目の確認用に BaseColor だけをつなぐ。
 1. プラグインの Python Editor Script Plugin を有効にする
 2. コンテンツブラウザで、マテリアルかマテリアルインスタンスを選ぶ（複数可）
 3. 「ファイル > Python スクリプトを実行」で `ue_export_materials.py` を選ぶ
-4. `<UE プロジェクト>/Saved/Cliotheca/materials.json` ができる
+4. `<UE プロジェクト>/Saved/Loom/materials.json` ができる
 
 ### 2. Maya
 Maya 2025 以降（PySide6）で動く。
@@ -28,13 +28,14 @@ Maya 2025 以降（PySide6）で動く。
 ボタンの右クリックメニューからは、ウィンドウを開かずに JSON のマテリアルをすべて作成・更新できる。
 
 ## UE を開かずに全マテリアルを書き出す（試作）
-UE を画面なしで裏で動かし、`/Game` 以下のマテリアルをすべて書き出す。Cliotheca に組み込む前に、かかる時間を測るためのもの。
+UE を画面なしで裏で動かし、`/Game` 以下のマテリアルをすべて書き出す。Loom に組み込む前に、かかる時間を測るためのもの。
 
 1. Python Editor Script Plugin を有効にしたプロジェクトで使う。このフォルダのファイルをすべて、パスに空白を含まないフォルダに置く
 2. `.uproject` を `ue_export_all.bat` にドラッグする
 3. 終わると、マテリアルの数とかかった時間が表示される
 
-出力は `<UE プロジェクト>/Saved/Cliotheca/all_materials.json`、ログは同じ場所の `export_all.log`。
+出力は `<UE プロジェクト>/Saved/Loom/all_materials.json`、ログは同じ場所の `export_all.log`。
+前の名前の `Saved/Cliotheca` と `cliotheca_materials.json` があれば、書き出すときに `Saved/Loom` と `loom_materials.json` に名前を変える。場所を覚えている Maya と Arkitekt では、JSON を選び直す。
 取ったままの情報は `all_materials_raw.json` に入る。プロジェクトのアセットは変更しない。UE が見つからないときは、PowerShell から `-Engine` で UE のフォルダを指定する。
 
 `all_materials.json` を Maya のウィンドウで開けば、必要なものだけを選んで作れる。
@@ -51,8 +52,8 @@ UE を画面なしで裏で動かし、`/Game` 以下のマテリアルをすべ
 
 それで合わない親マテリアルだけ、設定ファイルに書く。設定は自動より優先する。親マテリアルに書けば、そのインスタンスすべてに効く。
 
-1. 一度 `ue_export_all.bat` で書き出す。`Saved/Cliotheca/parents.txt` に、親マテリアルのパスと、使えるパラメータ名の一覧ができる
-2. `.uproject` と同じ場所に `cliotheca_materials.json` を作る（文字コードは UTF-8）
+1. 一度 `ue_export_all.bat` で書き出す。`Saved/Loom/parents.txt` に、親マテリアルのパスと、使えるパラメータ名の一覧ができる
+2. `.uproject` と同じ場所に `loom_materials.json` を作る（文字コードは UTF-8）
 
 ```json
 {

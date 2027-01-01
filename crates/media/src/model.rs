@@ -691,7 +691,7 @@ mod tests {
         assert!(m.materials.len() == 3 && m.textures.is_empty() && m.meshes[0].groups.len() == 2);
     }
 
-    /// `CLIO_MODELS`: a folder of real models that are only read.
+    /// `LOOM_MODELS`: a folder of real models that are only read.
     #[test]
     #[ignore]
     fn real_models_like_the_flat_reader() {
@@ -702,7 +702,7 @@ mod tests {
             }
         }
         let mut v = vec![];
-        walk(Path::new(&std::env::var("CLIO_MODELS").unwrap()), &mut v);
+        walk(Path::new(&std::env::var("LOOM_MODELS").unwrap()), &mut v);
         let bad: Vec<_> = v.par_iter().filter_map(|p| {
             let t = std::time::Instant::now();
             let a = load(p);
@@ -727,11 +727,11 @@ mod tests {
         eprintln!("{} models", v.len());
     }
 
-    /// `CLIO_ABOUT`: a model. What is in it.
+    /// `LOOM_ABOUT`: a model. What is in it.
     #[test]
     #[ignore]
     fn about() {
-        let path = std::env::var("CLIO_ABOUT").unwrap();
+        let path = std::env::var("LOOM_ABOUT").unwrap();
         let s = ufbx::load_memory(&std::fs::read(&path).unwrap(), ufbx::LoadOpts { target_axes: ufbx::CoordinateAxes::right_handed_y_up(), target_unit_meters: 1.0, ..Default::default() }).unwrap();
         let m = &s.metadata;
         println!("creator {:?}\nversion {} original {:?} {:?} {:?} latest {:?} {:?} {:?}", &*m.creator, m.version, &*m.original_application.vendor, &*m.original_application.name, &*m.original_application.version, &*m.latest_application.vendor, &*m.latest_application.name, &*m.latest_application.version);

@@ -24,11 +24,11 @@ use gpui::*;
 use std::io::Write;
 use std::path::PathBuf;
 
-/// Appends a timestamped line to the file named by `CLIOTHECA_LOG` (used for measurements).
+/// Appends a timestamped line to the file named by `LOOM_LOG` (used for measurements).
 pub fn log(msg: impl FnOnce() -> String) {
     static FILE: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
     let f = FILE.get_or_init(|| {
-        let p = std::env::var_os("CLIOTHECA_LOG")?;
+        let p = std::env::var_os("LOOM_LOG")?;
         std::fs::OpenOptions::new().create(true).append(true).open(p).ok().map(Into::into)
     });
     if let Some(f) = f {
@@ -38,7 +38,7 @@ pub fn log(msg: impl FnOnce() -> String) {
 }
 
 /// A remembered place counts only while a screen still shows the title bar there. Or else in the middle, this large.
-pub fn place(old: Option<clio_catalog::SavedWindow>, new: (f32, f32), cx: &App) -> WindowBounds {
+pub fn place(old: Option<loom_catalog::SavedWindow>, new: (f32, f32), cx: &App) -> WindowBounds {
     let old = old.map(|w| (Bounds::new(point(px(w.x), px(w.y)), size(px(w.width), px(w.height))), w.maximized));
     let seen = |b: &Bounds<Pixels>| {
         let bar = Bounds::new(b.origin + point(px(80.0), px(10.0)), size((b.size.width - px(260.0)).max(px(1.0)), px(20.0)));
@@ -60,7 +60,7 @@ fn main() {
     gpui_platform::application().with_assets(icons::Icons).with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
         let settings = settings::Settings::load();
         theme::init(&settings.0.look, cx);
-        let layout = clio_catalog::Layout::load();
+        let layout = loom_catalog::Layout::load();
         let bounds = place(layout.window, (1440.0, 900.0), cx);
         cx.open_window(
             WindowOptions {

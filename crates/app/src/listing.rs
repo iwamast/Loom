@@ -1,5 +1,5 @@
 //! Turning the flat catalog into what the panes show.
-use clio_catalog::{Entry, Kind};
+use loom_catalog::{Entry, Kind};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
@@ -125,7 +125,7 @@ pub fn thousands(n: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clio_catalog::{Meta, ThumbState};
+    use loom_catalog::{Meta, ThumbState};
 
     fn all(rels: &[(&str, Kind)]) -> Entries {
         let e = |r: &str, kind| Entry {
@@ -142,7 +142,7 @@ mod tests {
             ("a", Dir), ("a b", Dir), ("a b/x", Other), ("a-b", Other), ("a/f10", Other), ("a/F2", Other),
             ("a/sub", Dir), ("a/sub/deep", Dir), ("a/sub/deep/z", Other), ("b", Other),
         ]);
-        let folder = |dir| crate::filter::list(&m, &Default::default(), dir, &Default::default(), clio_catalog::Scope::Below, Default::default(), false);
+        let folder = |dir| crate::filter::list(&m, &Default::default(), dir, &Default::default(), loom_catalog::Scope::Below, Default::default(), false);
         assert_eq!(folder(""), ["a", "a b", "a-b", "b"]);
         assert_eq!(folder("a"), ["a/sub", "a/F2", "a/f10"]);
         assert_eq!(folder("a/sub/deep"), ["a/sub/deep/z"]);

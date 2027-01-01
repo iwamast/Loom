@@ -212,7 +212,7 @@ fn make((of, px): &Key) -> Option<image::RgbaImage> {
             Of::Image(p) => return from_image(p, *px),
             Of::File(p, _) => SHCreateItemFromParsingName(&HSTRING::from(p.as_path()), None).ok()?,
             Of::Ext(e) => {
-                let id = SHSimpleIDListFromPath(&HSTRING::from(if e.is_empty() { r"C:\cliotheca-icon\file".to_string() } else { format!(r"C:\cliotheca-icon\file.{e}") }));
+                let id = SHSimpleIDListFromPath(&HSTRING::from(if e.is_empty() { r"C:\loom-icon\file".to_string() } else { format!(r"C:\loom-icon\file.{e}") }));
                 if id.is_null() {
                     return None;
                 }
@@ -306,7 +306,7 @@ mod tests {
         assert!(make(&(Of::Stock("shell32.dll", 99999), 48)).is_none() && make(&(Of::Image("none.png".into()), 48)).is_none());
     }
 
-    /// `CLIO_ICONS=folder cargo test shellicon -- --ignored`: writes some to look at.
+    /// `LOOM_ICONS=folder cargo test shellicon -- --ignored`: writes some to look at.
     #[test]
     #[ignore]
     fn sheet() {
@@ -322,6 +322,6 @@ mod tests {
                 println!("{e} {px}: {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
             }
         }
-        out.save(PathBuf::from(std::env::var("CLIO_ICONS").unwrap()).join("icons.png")).unwrap();
+        out.save(PathBuf::from(std::env::var("LOOM_ICONS").unwrap()).join("icons.png")).unwrap();
     }
 }

@@ -3,8 +3,8 @@
 mod dress;
 mod render;
 
-use clio_media::{is_busy, is_mesh, mesh, tex};
-use clio_thumbnailer::{Reply, Request, THUMB_SIZE, Tell};
+use loom_media::{is_busy, is_mesh, mesh, tex};
+use loom_thumbnailer::{Reply, Request, THUMB_SIZE, Tell};
 use dress::{Known, Wardrobe};
 use std::io::{BufRead, Write};
 use std::path::Path;

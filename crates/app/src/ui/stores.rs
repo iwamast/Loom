@@ -4,7 +4,7 @@ use super::frame::{band, button, icon_button, text};
 use super::places::coll_of;
 use super::setup::{field, plain, say, strong};
 use super::*;
-use clio_catalog::{SHARED, copy_home, drop_cache_of, target, use_home, valid_variable};
+use loom_catalog::{SHARED, copy_home, drop_cache_of, target, use_home, valid_variable};
 use std::path::Path;
 
 /// The line that names the root in another program.
@@ -52,7 +52,7 @@ impl Main {
 
     fn write_shared(&mut self, name: Option<String>, variable: Option<String>, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let Some(o) = &mut self.open else { return Ok(()) };
-        o.project.shared = clio_catalog::save_shared(&o.project.root, name.as_deref(), variable.as_deref())?;
+        o.project.shared = loom_catalog::save_shared(&o.project.root, name.as_deref(), variable.as_deref())?;
         o.project.name = name.unwrap_or_else(|| o.project.root.file_name().map_or_else(|| o.project.root.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned()));
         self.name_icon();
         self.fill_setup(cx);
@@ -83,7 +83,8 @@ impl Main {
     /// Says what will happen in the project before it does.
     fn shared_note(&self) -> Div {
         let Some(o) = &self.open else { return div() };
-        say(if o.project.root.join(SHARED).exists() { format!("保存すると、プロジェクト直下の {SHARED} を書き換えます") } else { format!("保存すると、プロジェクト直下に {SHARED} ができます") })
+        let now = loom_catalog::shared_file(&o.project.root);
+        say(if now.exists() && !now.ends_with(SHARED) { format!("保存すると、プロジェクト直下の {} を書き換え、名前を {SHARED} に変えます", now.file_name().unwrap_or_default().to_string_lossy()) } else if now.exists() { format!("保存すると、プロジェクト直下の {SHARED} を書き換えます") } else { format!("保存すると、プロジェクト直下に {SHARED} ができます") })
     }
 
     pub(super) fn variable_body(&self, input: &Entity<input::TextInput>, error: Option<&str>, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -131,7 +132,7 @@ impl Main {
             .child(self.head_help("名前と変数", "project-help", &[
                 "プロジェクト名を空にすると、フォルダの名前を使います。",
                 "変数名は、Maya や Houdini でルートを表す環境変数の名前です。半角の英数字と _ が使えます（先頭は数字以外）。",
-                "cliotheca.project.json は、プロジェクトを共有する全員が使うファイルです。保存を押したときだけ、プロジェクト名と変数名の行を書き換え、ほかの内容は残します。バージョン管理を使っている場合は、ほかのファイルと同じように登録してください。",
+                "loom.project.json は、プロジェクトを共有する全員が使うファイルです。保存を押したときだけ、プロジェクト名と変数名の行を書き換え、ほかの内容は残します。バージョン管理を使っている場合は、ほかのファイルと同じように登録してください。",
             ], cx))
             .child(row("ルート").child(mono(root)).child(plain("copy-root", "コピー").on_click(cx.listener(move |m, _, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
@@ -180,7 +181,7 @@ impl Main {
             self.note = Some("ファイルの処理が終わってから変えてください".into());
             return cx.notify();
         }
-        match clio_catalog::places().and_then(|(base, now)| target(&base, &now, picked)) {
+        match loom_catalog::places().and_then(|(base, now)| target(&base, &now, picked)) {
             // Lost data can only be found again, not copied.
             Ok((_, false)) if self.homeless.is_some() => self.error = Some("そこには Loom の個人データがありません".into()),
             Ok((to, used)) => self.show_dialog(Dialog::Home { to, used, error: None }, window, cx),
@@ -200,7 +201,7 @@ impl Main {
         self.save_prefs();
         self.moving = true;
         let job = cx.background_executor().spawn(async move {
-            let (base, now) = clio_catalog::places()?;
+            let (base, now) = loom_catalog::places()?;
             let aside = if copy { copy_home(&now, &to)? } else { None };
             use_home(&base, &to)?;
             anyhow::Ok((now, to, aside))
@@ -232,7 +233,7 @@ impl Main {
 
     pub(super) fn home_body(&self, to: &Path, used: bool, error: Option<&str>, cx: &mut Context<Self>) -> Div {
         let t = th();
-        let now = clio_catalog::places().map_or(String::new(), |p| p.1.to_string_lossy().into_owned());
+        let now = loom_catalog::places().map_or(String::new(), |p| p.1.to_string_lossy().into_owned());
         let line = |a: &'static str, b: String| div().flex().flex_wrap().items_center().gap(s(8.0)).child(div().w(s(70.0)).flex_none().quiet(t.dim).child(a)).child(mono(b));
         let lost = self.homeless.is_some();
         let what = match (lost, used) {
@@ -338,7 +339,7 @@ impl Main {
     }
 
     fn part_home(&self, cx: &mut Context<Self>) -> Div {
-        let (base, now) = clio_catalog::places().unwrap_or_default();
+        let (base, now) = loom_catalog::places().unwrap_or_default();
         let (open, back) = (now.clone(), base.clone());
         div()
             .child(self.head_help("個人データの保存先", "home-help", &[
@@ -364,12 +365,12 @@ impl Main {
                     .child(strong("home-again", "もう一度確かめる").on_click(cx.listener(|m, _, w, cx| m.reload_settings(w, cx))))
                     .child(plain("home-find", "データのある場所を選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_home(w, cx))))
                     .child(plain("home-first", "既定の場所を使う").on_click(cx.listener(|m, _, w, cx| m.go_home(w, cx)))))
-                .child(say("「既定の場所を使う」では、%APPDATA%\\Cliotheca に残っているデータ（保存先を移す前のもの）で始めます。見つからない場所のデータには触れません。")),
+                .child(say(format!("「既定の場所を使う」では、{} に残っているデータ（保存先を移す前のもの）で始めます。見つからない場所のデータには触れません。", loom_catalog::first_place().unwrap_or_default().display()))),
         )
     }
 
     pub(super) fn go_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match clio_catalog::first_place().and_then(|b| use_home(&b, &b)) {
+        match loom_catalog::first_place().and_then(|b| use_home(&b, &b)) {
             Ok(()) => self.reload_settings(window, cx),
             Err(e) => self.error = Some(format!("{e:#}")),
         }
@@ -379,7 +380,7 @@ impl Main {
     // ---- index ----
 
     pub(super) fn weigh_caches(&mut self, cx: &mut Context<Self>) {
-        let job = cx.background_executor().spawn(async { clio_catalog::caches() });
+        let job = cx.background_executor().spawn(async { loom_catalog::caches() });
         cx.spawn(async move |this, cx| {
             let r = job.await;
             let _ = this.update(cx, |m, cx| {
@@ -408,7 +409,7 @@ impl Main {
         let r = x.excluded.edit(|e| {
             let n = e.names.len();
             for v in new.into_iter().map(|v| v.replace('\\', "/")).filter(|v| !v.trim_matches(['/', ' ']).is_empty()) {
-                if clio_catalog::hides_all(&v) {
+                if loom_catalog::hides_all(&v) {
                     all = true;
                 } else if !e.names.iter().any(|o| o.to_lowercase() == v.to_lowercase()) {
                     e.names.push(v);
@@ -604,7 +605,7 @@ impl Main {
             let (here, sure) = (c.key == own, x.doomed.as_ref() == Some(&c.key));
             // The end is a number that keeps projects of the same name apart.
             let name = c.key.rsplit_once('_').map_or(c.key.as_str(), |k| k.0).to_string();
-            let place = self.recent.roots.iter().find(|r| clio_catalog::is_key_of(&c.key, r)).or(c.place.as_ref()).map_or_else(|| format!("場所は不明（番号 {}）", c.key.rsplit_once('_').map_or("", |k| k.1)), |r| r.display().to_string());
+            let place = self.recent.roots.iter().find(|r| loom_catalog::is_key_of(&c.key, r)).or(c.place.as_ref()).map_or_else(|| format!("場所は不明（番号 {}）", c.key.rsplit_once('_').map_or("", |k| k.1)), |r| r.display().to_string());
             let (ask, drop) = (c.key.clone(), c.key.clone());
             div().min_h(s(32.0)).px(s(8.0)).flex().flex_wrap().items_center().gap(s(8.0)).child(div().flex_1().min_w(s(160.0)).child(text(name)).child(say(place))).when(here, |d| d.child(div().flex_none().text_size(s(t.size_small)).text_color(rgb(t.heading)).child("いま開いています")))
                 .child(div().flex_none().font(t.mono.clone()).text_size(s(t.size_small)).quiet(t.dim).child(listing::file_size(c.size)))

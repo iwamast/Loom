@@ -8,11 +8,11 @@ publish.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-clio-catalog = { path = "../catalog" }
-clio-files = { path = "../files" }
-clio-media = { path = "../media" }
-clio-thumbnailer = { path = "../thumbnailer" }
-clio-viewer = { path = "../viewer" }
+loom-catalog = { path = "../catalog" }
+loom-files = { path = "../files" }
+loom-media = { path = "../media" }
+loom-thumbnailer = { path = "../thumbnailer" }
+loom-viewer = { path = "../viewer" }
 futures = "0.3"
 gpui = "0.3.0"
 gpui_platform = "0.3.0"

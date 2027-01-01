@@ -20,12 +20,21 @@ if ([IO.Path]::GetExtension($UProject) -ne '.uproject') { throw ".uproject を�
 if (-not $Engine) {
     $Engine = Find-Engine (Get-Content -LiteralPath $UProject -Raw -Encoding UTF8 | ConvertFrom-Json).EngineAssociation
 }
-$out = [IO.Path]::Combine((Split-Path -Parent $UProject), 'Saved', 'Cliotheca', 'all_materials.json')
+# 2026 年末までの名前のものがあれば、今の名前に変える。変えられなければ、そのまま使う
+function Use-Name([string]$Dir, [string]$Name, [string]$Old) {
+    $new = Join-Path $Dir $Name
+    $was = Join-Path $Dir $Old
+    if ((Test-Path -LiteralPath $new) -or -not (Test-Path -LiteralPath $was)) { return $new }
+    if ((Get-Item -LiteralPath $was) -is [IO.FileInfo] -and (Get-Item -LiteralPath $was).IsReadOnly) { return $was }
+    try { Rename-Item -LiteralPath $was -NewName $Name; return $new } catch { return $was }
+}
+
+$out = Join-Path (Use-Name (Join-Path (Split-Path -Parent $UProject) 'Saved') 'Loom' 'Cliotheca') 'all_materials.json'
 $log = [IO.Path]::Combine((Split-Path -Parent $out), 'export_all.log')
 New-Item -ItemType Directory -Force (Split-Path -Parent $out) | Out-Null
 $before = if (Test-Path -LiteralPath $out) { (Get-Item -LiteralPath $out).LastWriteTimeUtc } else { [datetime]::MinValue }
 
-$settings = Join-Path (Split-Path -Parent $UProject) 'cliotheca_materials.json'
+$settings = Use-Name (Split-Path -Parent $UProject) 'loom_materials.json' 'cliotheca_materials.json'
 if (Test-Path -LiteralPath $settings) {
     try { Get-Content -LiteralPath $settings -Raw -Encoding UTF8 | ConvertFrom-Json | Out-Null }
     catch { throw "設定ファイルの書き方に間違いがあります: $settings`n$($_.Exception.Message)" }
@@ -47,15 +56,15 @@ if ($ApplyOnly) {
 
     Write-Host "UE を画面なしで動かしています。終わるまで待ってください..."
     $script = Join-Path $PSScriptRoot 'ue_export_materials.py'
-    $env:CLIOTHECA_EXPORT_ALL = '1'
-    $env:CLIOTHECA_TOOL_DIR = $PSScriptRoot
+    $env:LOOM_EXPORT_ALL = '1'
+    $env:LOOM_TOOL_DIR = $PSScriptRoot
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try {
         # UE は引数を文字列のまま解釈するので、引用符の位置を Epic のドキュメントの書き方に合わせる
         $ueArgs = '"{0}" -run=pythonscript -script="{1}" -unattended' -f $UProject, $script.Replace('\', '/')
         $process = Start-Process -FilePath $exe -ArgumentList $ueArgs -NoNewWindow -Wait -PassThru -RedirectStandardOutput $log
     } finally {
-        Remove-Item Env:CLIOTHECA_EXPORT_ALL, Env:CLIOTHECA_TOOL_DIR
+        Remove-Item Env:LOOM_EXPORT_ALL, Env:LOOM_TOOL_DIR
     }
     $total = $timer.Elapsed.TotalSeconds
 

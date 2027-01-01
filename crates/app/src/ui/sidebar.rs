@@ -6,7 +6,7 @@ use super::frame::{band, icon_button, text, tip};
 use super::places::{AUTO, COLL, TO_COLL, TO_OUTSIDE, coll_of};
 use super::places::Trouble;
 use super::*;
-use clio_catalog::outside;
+use loom_catalog::outside;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(super) enum Section {
@@ -114,7 +114,7 @@ impl Main {
         let all = self.sections();
         let mut seen: Vec<_> = all.iter().copied().filter(|x| self.is_shown(*x)).collect();
         let Some(from) = seen.iter().position(|x| *x == sec) else { return };
-        if clio_catalog::shift(&mut seen, from, to).is_some() {
+        if loom_catalog::shift(&mut seen, from, to).is_some() {
             self.slides.turn();
             // Hidden ones keep their places.
             let mut seen = seen.into_iter();
@@ -217,7 +217,7 @@ impl Main {
         let of = parent(rel);
         let mut v: Vec<String> = self.tree.iter().map(|r| &r.rel).filter(|r| !r.is_empty() && !outside(r) && parent(r) == of).cloned().collect();
         let Some(from) = v.iter().position(|r| r == rel) else { return };
-        if clio_catalog::shift(&mut v, from, to).is_some() {
+        if loom_catalog::shift(&mut v, from, to).is_some() {
             self.slides.turn();
             let r = self.folders.edit(|f| f.set_order(&v));
             self.kept(r, cx);

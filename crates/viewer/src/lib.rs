@@ -1,9 +1,9 @@
-//! Protocol and client for the `clio-viewer` process (JSON lines over stdin/stdout).
+//! Protocol and client for the `loom-viewer` process (JSON lines over stdin/stdout).
 //! It draws into a child window of the main window. Being a separate process, it can take
 //! gigabytes for an 8K texture, or crash on a damaged file, without affecting the main window,
 //! and all of its memory is returned when it exits.
 use anyhow::{Context, Result};
-pub use clio_media::tones::{Space, Tones};
+pub use loom_media::tones::{Space, Tones};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};

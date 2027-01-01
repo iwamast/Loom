@@ -610,11 +610,11 @@ mod tests {
         }
     }
 
-    /// `CLIO_MAYA`: a list of what Maya says, one to a line: file|frame|"box", or the name of a joint|numbers in metres.
+    /// `LOOM_MAYA`: a list of what Maya says, one to a line: file|frame|"box", or the name of a joint|numbers in metres.
     #[test]
     #[ignore]
     fn like_maya() {
-        let text = std::fs::read_to_string(std::env::var("CLIO_MAYA").unwrap()).unwrap();
+        let text = std::fs::read_to_string(std::env::var("LOOM_MAYA").unwrap()).unwrap();
         let mut last: Option<(String, Model)> = None;
         let mut far: std::collections::BTreeMap<(String, String), (f32, f32, usize)> = Default::default();
         for line in text.lines() {
@@ -656,11 +656,11 @@ mod tests {
         b
     }
 
-    /// `CLIO_ANIM`: files, with | between them.
+    /// `LOOM_ANIM`: files, with | between them.
     #[test]
     #[ignore]
     fn real_files() {
-        for p in std::env::var("CLIO_ANIM").unwrap().split('|') {
+        for p in std::env::var("LOOM_ANIM").unwrap().split('|') {
             let t = std::time::Instant::now();
             let m = model::load(Path::new(p)).unwrap();
             let ms = t.elapsed().as_secs_f32() * 1e3;

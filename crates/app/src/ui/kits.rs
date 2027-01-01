@@ -7,8 +7,8 @@ use super::panel::{dot, joined, segment};
 use super::skins::{name_text, path_text};
 use super::*;
 use crate::listing::fill;
-use clio_catalog::{EndRow, Ends, Holds, Source, sources, with_end};
-use clio_viewer::{Channel, Cover, Fabric, Info, Look, Paint};
+use loom_catalog::{EndRow, Ends, Holds, Source, sources, with_end};
+use loom_viewer::{Channel, Cover, Fabric, Info, Look, Paint};
 
 const LETTERS: [&str; 4] = ["R", "G", "B", "A"];
 /// A surface without a picture: about what it has in "Lit".
@@ -114,7 +114,7 @@ impl Main {
         let own = all.iter().position(|x| x.rel == e.rel)?;
         let kin = self.ends.kin(&all, own);
         let project = &self.open.as_ref()?.project;
-        let sheet = |p: &clio_catalog::Part, stray: bool| {
+        let sheet = |p: &loom_catalog::Part, stray: bool| {
             let e = all[p.at];
             let row = self.ends.row(p.row).cloned().or((!stray).then(EndRow::plain));
             // What the material shows is its colour, whatever it is called.
@@ -415,7 +415,7 @@ mod tests {
 
     #[test]
     fn rules_that_fit() {
-        let t = clio_catalog::first_table();
+        let t = loom_catalog::first_table();
         let mut what = EndRow::default();
         what.hold(0, Holds::Roughness);
         assert!(fits(&t, "_Gloss", "a_Gloss_2k.png", &what) && fits(&t, "_gloss", "a_Gloss.png", &what));
@@ -423,12 +423,12 @@ mod tests {
         assert!(!fits(&t, "_Glos", "a_Gloss.png", &what) && !fits(&t, "", "a_Gloss.png", &what) && !fits(&t, "_GL", "a_Normal_GL.png", &what));
     }
 
-    /// `CLIO_MODELS`: a folder that is only read. Which models have more than a base color, as their files say it.
+    /// `LOOM_MODELS`: a folder that is only read. Which models have more than a base color, as their files say it.
     #[test]
     #[ignore]
     fn real_models() {
-        use clio_catalog::{Entry, Kind, Meta, ThumbState};
-        let root = PathBuf::from(std::env::var("CLIO_MODELS").unwrap());
+        use loom_catalog::{Entry, Kind, Meta, ThumbState};
+        let root = PathBuf::from(std::env::var("LOOM_MODELS").unwrap());
         fn walk(root: &std::path::Path, d: &std::path::Path, out: &mut Vec<Entry>) {
             for e in std::fs::read_dir(d).unwrap().flatten() {
                 let p = e.path();
@@ -446,12 +446,12 @@ mod tests {
         let (mut models, mut with, mut slots, mut odd) = (0, 0, 0, 0);
         for e in all.iter().filter(|e| e.kind == Kind::Mesh) {
             let path = root.join(&e.rel);
-            let Ok(m) = clio_media::model::load(&path) else { continue };
+            let Ok(m) = loom_media::model::load(&path) else { continue };
             models += 1;
             let mut said = vec![];
             for x in &m.materials {
                 let Some(n) = x.base.map(|b| &m.textures[b as usize]) else { continue };
-                let n = &clio_viewer::Texture { rel: n.rel.clone(), abs: n.abs.clone() };
+                let n = &loom_viewer::Texture { rel: n.rel.clone(), abs: n.abs.clone() };
                 let name = crate::pictures::last(n).to_ascii_lowercase();
                 let same: Vec<String> = all.iter().filter(|f| f.name().eq_ignore_ascii_case(&name)).map(|f| f.rel.clone()).collect();
                 let crate::pictures::Found::Here(p) = crate::pictures::find(&root, &path, e.parent(), n, &same) else { continue };

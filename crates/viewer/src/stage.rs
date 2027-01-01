@@ -8,9 +8,9 @@ use crate::motion::{self, Motion, Rights, Stick};
 use crate::orbit::{FOV, Orbit, Sight};
 use crate::skin::{Dress, EnvU, Extra, Panorama};
 use anyhow::{Result, bail};
-use clio_media::anim::{Pose, Rig, wider};
-use clio_media::model::{Corner, Material, Model};
-use clio_viewer::{Look, Paint, Stage, View};
+use loom_media::anim::{Pose, Rig, wider};
+use loom_media::model::{Corner, Material, Model};
+use loom_viewer::{Look, Paint, Stage, View};
 use glam::{Mat4, Vec2, Vec3};
 use std::ops::Range;
 use std::sync::{Mutex, OnceLock};
@@ -688,7 +688,7 @@ impl Pipes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clio_viewer::Cover;
+    use loom_viewer::Cover;
     use crate::gpu::tests::read;
 
     const SIZE: (u32, u32) = (640, 400);
@@ -703,7 +703,7 @@ mod tests {
         s += "f 1 3 4 2\nf 5 6 8 7\nf 1 2 6 5\nf 3 7 8 4\nf 1 5 7 3\nf 2 4 8 6\n";
         let p = dir.join("c.obj");
         std::fs::write(&p, s).unwrap();
-        clio_media::model::load(&p).unwrap()
+        loom_media::model::load(&p).unwrap()
     }
 
     #[test]
@@ -812,7 +812,7 @@ mod tests {
         assert!(px(384) > 200 && px(128) < 60 && px(256) < 60, "{} {} {}", px(384), px(128), px(256));
         let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &[], &[], &[], false, Paint::Clay);
         let shot = |yaw: f32, turn: f32, ev: f32, back: bool| {
-            let stage = Stage { grid: false, person: false, light: clio_viewer::Light { image: Some(f.clone()), turn, ev, back }, ..Default::default() };
+            let stage = Stage { grid: false, person: false, light: loom_viewer::Light { image: Some(f.clone()), turn, ev, back }, ..Default::default() };
             let mut cam = Orbit { yaw, pitch: 0.0, ..Default::default() };
             cam.frame(Vec3::ZERO, 1.2, SIZE);
             let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
@@ -855,7 +855,7 @@ mod tests {
         let mut f = std::io::BufWriter::new(std::fs::File::create(d.path().join("a.png")).unwrap());
         image::ImageEncoder::write_image(image::codecs::png::PngEncoder::new(&mut f), &img, 64, 64, image::ExtendedColorType::Rgba8).unwrap();
         drop(f);
-        let model = clio_media::model::load(&p).unwrap();
+        let model = loom_media::model::load(&p).unwrap();
         let m = upload(&g, &model, None).unwrap();
         let skin = || vec![Some(std::sync::Arc::new(crate::skin::load(&g, &d.path().join("a.png"), COLOR).unwrap()))];
         let shot = |paint: Paint, skins: &[Option<std::sync::Arc<crate::skin::Skin>>], covers: &[Option<Cover>]| {
@@ -914,23 +914,23 @@ mod tests {
         picture("gl.png", true);
         let want = crate::skin::Want { normal: true, ..Default::default() };
         let skins: Vec<_> = ["dx.png", "gl.png"].iter().map(|n| Some(std::sync::Arc::new(crate::skin::load(&g, &d.path().join(n), want).unwrap()))).collect();
-        let m = upload(&g, &clio_media::model::load(&p).unwrap(), None).unwrap();
-        m.lean(&g, &clio_media::tangent::read(&p).unwrap());
+        let m = upload(&g, &loom_media::model::load(&p).unwrap(), None).unwrap();
+        m.lean(&g, &loom_media::tangent::read(&p).unwrap());
         let f = d.path().join("s.hdr");
         spot(&f, 0.75, 0.5, [60.0, 60.0, 60.0]);
         let sky = crate::skin::panorama(&g, &f).unwrap().0;
         // How much brighter each bump is above than below, and right than left.
         let shot = |file: usize, gl: bool, sky: Option<&crate::skin::Panorama>| {
-            let stage = Stage { grid: false, person: false, paint: Paint::Materials, view: View::Front, light: clio_viewer::Light { image: sky.map(|_| f.clone()), ..Default::default() }, ..Default::default() };
+            let stage = Stage { grid: false, person: false, paint: Paint::Materials, view: View::Front, light: loom_viewer::Light { image: sky.map(|_| f.clone()), ..Default::default() }, ..Default::default() };
             let mut cam = Orbit { view: View::Front, ..Default::default() };
             cam.frame(m.center(), m.radius(), SIZE);
-            let fabric = clio_viewer::Fabric { normal: Some((file, gl)), ..Default::default() };
+            let fabric = loom_viewer::Fabric { normal: Some((file, gl)), ..Default::default() };
             let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &skins, &[], &[fabric], true, Paint::Materials);
             assert!(dress.is_full());
             let t = g.texture(SIZE, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
             pipes.draw(&g, &t.create_view(&Default::default()), SIZE, &mut None, &Scene { model: &m, letters: &letters, cam, uv: Default::default(), stage: &stage, dress: Some(&dress), sky, pose: None });
             let p = read(&g, &t);
-            if let Ok(to) = std::env::var("CLIO_BUMPS") {
+            if let Ok(to) = std::env::var("LOOM_BUMPS") {
                 save(&g, &t, format!("{to}/bump-{file}-{gl}-{}.bmp", sky.is_some()));
             }
             // One metre is so many pixels wide.
@@ -956,7 +956,7 @@ mod tests {
     }
 
     fn moving(g: &Gpu, p: &std::path::Path) -> (Model, GpuModel) {
-        let mut m = clio_media::model::load(p).unwrap();
+        let mut m = loom_media::model::load(p).unwrap();
         let rig = m.rig.take();
         let on = upload(g, &m, rig).unwrap();
         (m, on)
@@ -986,11 +986,11 @@ mod tests {
         assert!(shot(&m, 9.0, &Stage { bones: true, ..bare.clone() }) > 200);
     }
 
-    /// `CLIO_MOVES`: a model, frames with commas between them, and a folder for pictures of it, with | between them.
+    /// `LOOM_MOVES`: a model, frames with commas between them, and a folder for pictures of it, with | between them.
     #[test]
     #[ignore]
     fn moved() {
-        let v = std::env::var("CLIO_MOVES").unwrap();
+        let v = std::env::var("LOOM_MOVES").unwrap();
         let [file, frames, out] = v.split('|').collect::<Vec<_>>()[..] else { panic!() };
         let g = Gpu::new().unwrap();
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Inter"));
@@ -1066,14 +1066,14 @@ mod tests {
         assert!(blue(shot(&m, &bare)) == 0 && blue(shot(&m, &Stage { normals: true, ..bare.clone() })) > 30);
 
         // Colours as they are, then one channel.
-        let m = upload(&g, &clio_media::model::load_with(&check("painted.fbx"), true).unwrap(), None).unwrap();
+        let m = upload(&g, &loom_media::model::load_with(&check("painted.fbx"), true).unwrap(), None).unwrap();
         let shot_of = |channel| shot(&m, &Stage { paint: Paint::Colors, channel, ..bare.clone() });
         let (all, green, alpha) = (shot_of(0), shot_of(2), shot_of(4));
         // Of the first box: how high one is, is in the second and (turned around) in the fourth.
         let rows: Vec<usize> = (0..SIZE.0 as usize * SIZE.1 as usize).filter(|&i| all[i][2] == 255 && green[i][0] == all[i][1] && green[i][0] == green[i][2] && alpha[i][0].abs_diff(255 - green[i][0]) < 3).collect();
         assert!(rows.len() > 5000, "{}", rows.len());
         // Without any they are those of clay.
-        let none = upload(&g, &clio_media::model::load(&check("sides.fbx")).unwrap(), None).unwrap();
+        let none = upload(&g, &loom_media::model::load(&check("sides.fbx")).unwrap(), None).unwrap();
         assert!(none.colors.get().is_none() && shot(&none, &Stage { paint: Paint::Colors, ..bare.clone() }) == shot(&none, &bare));
 
         // Levels take each other's place, and what only stops things is there on request.
@@ -1101,15 +1101,15 @@ mod tests {
         assert!((50..20000).contains(&a.iter().zip(&b).filter(|(a, b)| a != b).count()));
     }
 
-    /// `CLIO_CHECKS`: a model and a folder for pictures of it, with | between them, and maybe an angle and how much nearer.
+    /// `LOOM_CHECKS`: a model and a folder for pictures of it, with | between them, and maybe an angle and how much nearer.
     #[test]
     #[ignore]
     fn checked() {
-        let v = std::env::var("CLIO_CHECKS").unwrap();
+        let v = std::env::var("LOOM_CHECKS").unwrap();
         let v: Vec<&str> = v.split('|').collect();
         let g = Gpu::new().unwrap();
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Inter"));
-        let model = clio_media::model::load_with(v[0].as_ref(), true).unwrap();
+        let model = loom_media::model::load_with(v[0].as_ref(), true).unwrap();
         let mut model = model;
         let rig = model.rig.take();
         let levels = model.levels.clone();
@@ -1119,7 +1119,7 @@ mod tests {
             let s = &model.meshes[p.mesh as usize];
             let c: Vec<Vec3> = model.corners[s.first as usize..(s.first + s.count) as usize].iter().map(|c| c.pos.into()).collect();
             let t = std::time::Instant::now();
-            let f = clio_media::roles::flaws(&c);
+            let f = loom_media::roles::flaws(&c);
             println!("{} {} triangles: open {} dented {} in {:.1} ms", model.nodes[p.node as usize].name, s.count / 3, f.0, f.1, t.elapsed().as_secs_f32() * 1000.0);
             marks.push(f.0 || f.1);
         }
@@ -1156,11 +1156,11 @@ mod tests {
         }
     }
 
-    /// `CLIO_SKINS`: a model, a folder in which to look for its pictures by name, a panorama, and a folder for pictures of it, with | between them.
+    /// `LOOM_SKINS`: a model, a folder in which to look for its pictures by name, a panorama, and a folder for pictures of it, with | between them.
     #[test]
     #[ignore]
     fn painted() {
-        let v = std::env::var("CLIO_SKINS").unwrap();
+        let v = std::env::var("LOOM_SKINS").unwrap();
         let [file, root, pano, out] = v.split('|').collect::<Vec<_>>()[..] else { panic!() };
         fn walk(d: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for e in std::fs::read_dir(d).unwrap().flatten() {
@@ -1172,7 +1172,7 @@ mod tests {
         walk(root.as_ref(), &mut all);
         let g = Gpu::new().unwrap();
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Inter"));
-        let model = clio_media::model::load(file.as_ref()).unwrap();
+        let model = loom_media::model::load(file.as_ref()).unwrap();
         let t = std::time::Instant::now();
         let skins: Vec<_> = model.textures.iter().map(|n| {
             let name = n.abs.rsplit(['/', '\\']).next().unwrap().to_lowercase();
@@ -1192,7 +1192,7 @@ mod tests {
             let mut cam = Orbit::default();
             cam.frame(m.center(), m.radius(), size);
             cam.zoom(1.3, m.center());
-            let stage = Stage { paint, wire, light: clio_viewer::Light { image: light.then(|| pano.into()), turn, ev: 0.0, back: true }, ..Default::default() };
+            let stage = Stage { paint, wire, light: loom_viewer::Light { image: light.then(|| pano.into()), turn, ev: 0.0, back: true }, ..Default::default() };
             let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &skins, &[], &[], false, paint);
             let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
             let (mut targets, mut v) = (None, vec![]);
@@ -1208,17 +1208,17 @@ mod tests {
         }
     }
 
-    /// `CLIO_FULL`: a model, and a base color, a normal map and an ORM for all of it, with | between them. Times of one
+    /// `LOOM_FULL`: a model, and a base color, a normal map and an ORM for all of it, with | between them. Times of one
     /// picture with the base color alone and with everything, without a panorama and with one.
     #[test]
     #[ignore]
     fn times_of_surfaces() {
-        let v = std::env::var("CLIO_FULL").unwrap();
+        let v = std::env::var("LOOM_FULL").unwrap();
         let v: Vec<&std::path::Path> = v.split('|').map(AsRef::as_ref).collect();
         let g = Gpu::new().unwrap();
         let (pipes, letters, size) = (Pipes::new(&g), Letters::new(&g, "Inter"), (1920, 1080));
-        let m = upload(&g, &clio_media::model::load(v[0]).unwrap(), None).unwrap();
-        m.lean(&g, &clio_media::tangent::read(v[0]).unwrap());
+        let m = upload(&g, &loom_media::model::load(v[0]).unwrap(), None).unwrap();
+        m.lean(&g, &loom_media::tangent::read(v[0]).unwrap());
         let wants = [crate::skin::Want { color: true, ..Default::default() }, crate::skin::Want { normal: true, ..Default::default() }, crate::skin::Want { planes: [true, true, true, false], ..Default::default() }];
         let skins: Vec<_> = v[1..4].iter().zip(wants).map(|(p, w)| {
             let t = std::time::Instant::now();
@@ -1231,13 +1231,13 @@ mod tests {
         spot(&f, 0.75, 0.5, [60.0, 60.0, 60.0]);
         let sky = crate::skin::panorama(&g, &f).unwrap().0;
         let n = m.materials.len();
-        let ch = |channel| Some(clio_viewer::Channel { file: 2, channel, inverted: false });
-        let full = clio_viewer::Fabric { normal: Some((1, false)), ao: ch(0), rough: ch(1), metal: ch(2), ..Default::default() };
+        let ch = |channel| Some(loom_viewer::Channel { file: 2, channel, inverted: false });
+        let full = loom_viewer::Fabric { normal: Some((1, false)), ao: ch(0), rough: ch(1), metal: ch(2), ..Default::default() };
         let to = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT);
         for sky in [None, Some(&sky)] {
             for fabric in [Default::default(), full.clone()] {
-                let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &skins, &vec![Some(clio_viewer::Cover::Picture(0)); n], &vec![fabric; n], true, Paint::Materials);
-                let stage = Stage { paint: Paint::Materials, light: clio_viewer::Light { image: sky.map(|_| f.clone()), ..Default::default() }, ..Default::default() };
+                let dress = pipes.extra(&g).dress(&g, &m.materials, m.has_uvs(), &skins, &vec![Some(loom_viewer::Cover::Picture(0)); n], &vec![fabric; n], true, Paint::Materials);
+                let stage = Stage { paint: Paint::Materials, light: loom_viewer::Light { image: sky.map(|_| f.clone()), ..Default::default() }, ..Default::default() };
                 let (mut targets, mut cam, mut v) = (None, Orbit::default(), vec![]);
                 cam.frame(m.center(), m.radius() * 0.6, size);
                 for _ in 0..200 {
@@ -1253,7 +1253,7 @@ mod tests {
         }
     }
 
-    /// `CLIO_TIMES`: models, with | between them. Times to read, to hand over and to draw one picture.
+    /// `LOOM_TIMES`: models, with | between them. Times to read, to hand over and to draw one picture.
     #[test]
     #[ignore]
     fn times() {
@@ -1281,9 +1281,9 @@ mod tests {
             println!("grid from {dist} m: {:.2} ms (95 of 100 under {:.2})", v[150], v[285]);
         }
         println!("GPU ready after {a} ms, pipelines after {b} ms, letters after {} ms", t.elapsed().as_millis());
-        for file in std::env::var("CLIO_TIMES").unwrap().split('|') {
+        for file in std::env::var("LOOM_TIMES").unwrap().split('|') {
             let t = std::time::Instant::now();
-            let m = clio_media::model::load(file.as_ref()).unwrap();
+            let m = loom_media::model::load(file.as_ref()).unwrap();
             let (n, read_ms) = (m.triangles, t.elapsed().as_millis());
             let m = upload(&g, &m, None).unwrap();
             let all_ms = t.elapsed().as_millis();
@@ -1310,17 +1310,17 @@ mod tests {
         }
     }
 
-    /// `CLIO_SHOTS`: a model, and the folder for pictures of it. `CLIO_DISTANCES`: 0.5,2 for the grid from there in each view instead.
+    /// `LOOM_SHOTS`: a model, and the folder for pictures of it. `LOOM_DISTANCES`: 0.5,2 for the grid from there in each view instead.
     #[test]
     #[ignore]
     fn pictures() {
-        let v = std::env::var("CLIO_SHOTS").unwrap();
+        let v = std::env::var("LOOM_SHOTS").unwrap();
         let (file, out) = v.split_once('|').unwrap();
         let g = Gpu::new().unwrap();
         let (pipes, letters) = (Pipes::new(&g), Letters::new(&g, "Inter"));
-        let m = upload(&g, &clio_media::model::load(file.as_ref()).unwrap(), None).unwrap();
+        let m = upload(&g, &loom_media::model::load(file.as_ref()).unwrap(), None).unwrap();
         let size = (1280, 800);
-        for (i, dist) in std::env::var("CLIO_DISTANCES").iter().flat_map(|v| v.split(',')).enumerate() {
+        for (i, dist) in std::env::var("LOOM_DISTANCES").iter().flat_map(|v| v.split(',')).enumerate() {
             for (j, view) in [View::Persp, View::Top, View::Front, View::Side].into_iter().enumerate() {
                 let cam = Orbit { view, dist: dist.parse().unwrap(), ..Default::default() };
                 let t = g.texture(size, g.format, 1, 1, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC);
@@ -1328,7 +1328,7 @@ mod tests {
                 save(&g, &t, format!("{out}/{}.bmp", i * 4 + j));
             }
         }
-        if std::env::var("CLIO_DISTANCES").is_ok() {
+        if std::env::var("LOOM_DISTANCES").is_ok() {
             return;
         }
         for (i, (view, zoom, look, pitch)) in [(View::Persp, 0.8, Look::Lit, 0.32), (View::Persp, 4.0, Look::Lit, 0.32), (View::Persp, 0.05, Look::Lit, 0.5), (View::Persp, 30.0, Look::Lit, 0.6), (View::Front, 0.7, Look::Lit, 0.0), (View::Side, 0.7, Look::Lit, 0.0), (View::Top, 0.7, Look::Lit, 0.0), (View::Persp, 1.0, Look::Uv, 0.0)].into_iter().enumerate() {

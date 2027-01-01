@@ -8,9 +8,9 @@ use crate::launch::How;
 use crate::menu::{Item, LINE, Scene, WIN, icon_of, shown, win_parts};
 use super::winmenu::{WinMenu, wanted};
 use super::shelf::real;
-use clio_catalog::{BAR, GAP, ROOT, is_bar, is_program};
-use clio_files::{MenuAsk, WinAsk};
-use clio_files::archive::is_archive;
+use loom_catalog::{BAR, GAP, ROOT, is_bar, is_program};
+use loom_files::{MenuAsk, WinAsk};
+use loom_files::archive::is_archive;
 use std::time::Instant;
 
 const BAR_HERE: &str = "ここに区切り棒を入れる";

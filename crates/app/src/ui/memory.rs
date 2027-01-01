@@ -4,7 +4,7 @@
 //! So two panes, or two tabs, can show one folder in different ways.
 use super::*;
 use crate::settings::ListLook;
-use clio_catalog::{PanePref, Seen, SortKey, View};
+use loom_catalog::{PanePref, Seen, SortKey, View};
 
 /// The column that is always there, and gets the width that is left.
 pub(super) const NAME: &str = "name";
@@ -196,7 +196,7 @@ impl Main {
     pub(super) fn order_list(&mut self, id: &str, to: usize, cx: &mut Context<Self>) {
         let mut v = all_columns(&self.set.list);
         let Some(i) = v.iter().position(|c| c.0 == id) else { return };
-        if clio_catalog::shift(&mut v, i, to).is_some() {
+        if loom_catalog::shift(&mut v, i, to).is_some() {
             self.slides.turn();
             self.write_list(v, cx);
         }

@@ -4,7 +4,7 @@
 元ファイルがこの PC にない BaseColor は、JSON の隣の textures/ に PNG で書き出す。
 
 - UE の「ファイル > Python スクリプトを実行」：コンテンツブラウザで選んだものを materials.json に書き出す
-- 環境変数 CLIOTHECA_EXPORT_ALL=1（ue_export_all.ps1 が設定する）：/Game 以下のすべてを
+- 環境変数 LOOM_EXPORT_ALL=1（ue_export_all.ps1 が設定する）：/Game 以下のすべてを
   all_materials.json に書き出す。UE の画面なしで動く
 """
 import importlib
@@ -15,7 +15,7 @@ import time
 
 import unreal
 
-_folder = os.environ.get("CLIOTHECA_TOOL_DIR") or os.path.dirname(os.path.abspath(__file__))
+_folder = os.environ.get("LOOM_TOOL_DIR") or os.path.dirname(os.path.abspath(__file__))
 if _folder not in sys.path:
     sys.path.insert(0, _folder)
 import material_graph  # noqa: E402
@@ -163,7 +163,7 @@ def export(path, materials, started, with_meshes=False):
 
     write_raw()  # 設定に間違いがあっても、直したあとに UE を動かし直さなくて済むように、先に書いておく
     project = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_dir())
-    settings_path = os.path.join(project, resolve_materials.SETTINGS_NAME)
+    settings_path = resolve_materials.use_name(project, resolve_materials.SETTINGS_NAME, resolve_materials.OLD_SETTINGS_NAME)
     settings = resolve_materials.load_settings(settings_path)
     results = resolve_materials.resolve(raw, settings)
     needed = {r["texture"] for r in results} | {o.get("texture") for r in results for o in r["options"]}
@@ -185,7 +185,7 @@ def export(path, materials, started, with_meshes=False):
 
 def output_path(filename):
     saved = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir())
-    return os.path.join(saved, "Cliotheca", filename).replace("\\", "/")
+    return os.path.join(resolve_materials.use_name(saved, "Loom", "Cliotheca"), filename).replace("\\", "/")
 
 
 def selected_materials():
@@ -211,7 +211,7 @@ def load_assets(*class_names):
 
 def main():
     started = time.time()
-    if os.environ.get("CLIOTHECA_EXPORT_ALL") == "1":
+    if os.environ.get("LOOM_EXPORT_ALL") == "1":
         materials = (asset for _, asset in load_assets("Material", "MaterialInstanceConstant"))
         return export(output_path("all_materials.json"), materials, started, with_meshes=True)
     materials = selected_materials()

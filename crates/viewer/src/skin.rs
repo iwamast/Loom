@@ -2,8 +2,8 @@
 //! made when it is first asked for, so that a window without it costs nothing more.
 use crate::gpu::{DEPTH, Gpu, SAMPLES};
 use anyhow::{Result, bail};
-use clio_media::model::Material;
-use clio_viewer::{Channel, Cover, Fabric, Paint, STRIP};
+use loom_media::model::Material;
+use loom_viewer::{Channel, Cover, Fabric, Paint, STRIP};
 use glam::Vec3;
 use rayon::prelude::*;
 use std::path::Path;
@@ -129,7 +129,7 @@ fn tex(g: &Gpu, (width, height): (u32, u32), format: wgpu::TextureFormat, views:
 }
 
 pub fn load(g: &Gpu, path: &Path, want: Want) -> Result<Skin> {
-    let (color, data) = clio_media::tex::surface(path, LONGEST, want.color, want.normal || want.planes.contains(&true))?;
+    let (color, data) = loom_media::tex::surface(path, LONGEST, want.color, want.normal || want.planes.contains(&true))?;
     let (color, holes) = color.map(|i| color_of(g, i)).transpose()?.map_or((None, false), |c| (Some(c.0), c.1));
     let scope = g.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let of = |on: bool, channels: &[usize]| data.as_ref().filter(|_| on).map(|i| crate::blocks::upload(g, i, channels));
@@ -238,7 +238,7 @@ fn share(c: [f32; 3]) -> u32 {
 
 /// Also what the strip shows of it.
 pub fn panorama(g: &Gpu, path: &Path) -> Result<(Panorama, Vec<u8>)> {
-    let v = clio_media::tex::panorama(path, &WIDTHS)?;
+    let v = loom_media::tex::panorama(path, &WIDTHS)?;
     let all: Vec<u32> = v[0].as_raw().par_chunks_exact(3).map(|c| share([c[0], c[1], c[2]])).collect();
     // As the shader does it.
     let film = |c: f32| {

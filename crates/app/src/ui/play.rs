@@ -6,7 +6,7 @@ use super::model::ModelWindow;
 use super::panel::{Hint, joined, keyed, lit, segment};
 use super::*;
 use crate::listing::{fill, thousands};
-use clio_viewer::{Cmd, Event as ViewerEvent, Info, Take};
+use loom_viewer::{Cmd, Event as ViewerEvent, Info, Take};
 
 pub(super) const SPEEDS: [(f32, &str); 4] = [(0.25, "0.25×"), (0.5, "0.5×"), (1.0, "1×"), (2.0, "2×")];
 /// The frames per second have no room in windows narrower than this.

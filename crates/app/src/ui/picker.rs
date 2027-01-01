@@ -169,7 +169,7 @@ fn icons_in(file: &Path, icons: &Path) -> anyhow::Result<Vec<String>> {
 
 /// Pictures in here are offered as icons, in all projects.
 pub(super) fn my_folder() -> Option<PathBuf> {
-    clio_catalog::data_roots().ok().map(|d| d.0.join("icons"))
+    loom_catalog::data_roots().ok().map(|d| d.0.join("icons"))
 }
 
 fn my_icons() -> Vec<String> {

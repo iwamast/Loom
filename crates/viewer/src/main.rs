@@ -1,5 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
-//! Viewer process: `clio-viewer <parent window>`. Reads `Cmd` lines, writes `Event` lines,
+//! Viewer process: `loom-viewer <parent window>`. Reads `Cmd` lines, writes `Event` lines,
 //! exits when stdin closes. The window thread only handles messages: loading and drawing
 //! have their own threads, because a stuck child window would also block the main window's input.
 mod blocks;
@@ -15,7 +15,7 @@ mod skin;
 mod stage;
 
 use camera::{Camera, Flat};
-use clio_viewer::{Cmd, Count, Cover, Event, Fabric, Info, Look, Opts, Paint, STRIP, Slot, Solid, Stage, Take, Texture};
+use loom_viewer::{Cmd, Count, Cover, Event, Fabric, Info, Look, Opts, Paint, STRIP, Slot, Solid, Stage, Take, Texture};
 use controls::{Button, Drag, With};
 use glam::{Vec2, Vec3};
 use gpu::{Content, Gpu};
@@ -204,7 +204,7 @@ fn command(c: Cmd) {
             // One after the other, as each may be large.
             static ONE: Mutex<()> = Mutex::new(());
             let _one = ONE.lock();
-            let r = std::panic::catch_unwind(|| clio_media::tones::read(&path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+            let r = std::panic::catch_unwind(|| loom_media::tones::read(&path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
             send(&Event::Tones { tones: r.map_err(|e| said(&e)), path });
         })),
         Cmd::Opts(o) => change(|s| {
@@ -247,7 +247,7 @@ fn want_colors(s: &State) {
             return;
         }
         let path = x.path.clone();
-        let r = std::panic::catch_unwind(|| clio_media::model::colors(&path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+        let r = std::panic::catch_unwind(|| loom_media::model::colors(&path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
         // Of another state of the file, they would not fit.
         if let (Ok(c), Ok(g)) = (r, gpu()) && c.len() as u64 * 16 == m.corners.size() {
             let _ = m.colors.set(g.vertices(bytemuck::cast_slice(&c)));
@@ -266,7 +266,7 @@ fn want_rights(s: &State) {
             return;
         }
         let path = x.path.clone();
-        let r = std::panic::catch_unwind(|| clio_media::tangent::read(&path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+        let r = std::panic::catch_unwind(|| loom_media::tangent::read(&path)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
         if let (Ok(v), Ok(g)) = (r, gpu()) && v.len() as u64 * 16 == m.corners.size() {
             m.lean(g, &v);
             change(|_| {});
@@ -278,7 +278,7 @@ fn want_rights(s: &State) {
 const READERS: usize = 3;
 
 fn said(e: &anyhow::Error) -> String {
-    if clio_media::is_busy(e) { "ほかのアプリが書き込み中です".into() } else { format!("{e:#}") }
+    if loom_media::is_busy(e) { "ほかのアプリが書き込み中です".into() } else { format!("{e:#}") }
 }
 
 fn textures(seq: u64, files: Vec<Option<PathBuf>>, covers: Vec<Option<Cover>>, fabrics: Vec<Fabric>) {
@@ -388,7 +388,7 @@ fn load_sky(image: PathBuf) {
     }
 }
 
-fn clip(c: clio_media::mesh::Clip) -> Take {
+fn clip(c: loom_media::mesh::Clip) -> Take {
     Take { name: c.0, start: c.1, end: c.2, moves: (c.1, c.2) }
 }
 
@@ -398,12 +398,12 @@ type Solids = Vec<Option<Vec<Vec3>>>;
 fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Solids)> {
     // Asked for after decoding: the drawing thread starts the GPU at the same time.
     let ready = || gpu().map_err(anyhow::Error::msg);
-    if let Some(colors) = stage.filter(|_| clio_media::is_mesh(path)) {
-        let mut m = clio_media::model::load_with(path, colors)?;
+    if let Some(colors) = stage.filter(|_| loom_media::is_mesh(path)) {
+        let mut m = loom_media::model::load_with(path, colors)?;
         let rig = m.rig.take();
         let takes: Vec<Take> = rig.iter().flat_map(|r| &r.takes).map(|t| Take { name: t.name.clone(), start: t.start, end: t.end, moves: t.moves }).collect();
-        use clio_media::roles;
-        let name = |p: &clio_media::model::Part| m.nodes[p.node as usize].name.as_str();
+        use loom_media::roles;
+        let name = |p: &loom_media::model::Part| m.nodes[p.node as usize].name.as_str();
         let solid = || m.parts.iter().filter(|p| p.job.solid);
         let solids: Vec<Solid> = solid().map(|p| Solid { name: name(p).into(), lonely: !roles::partner(name(p), m.parts.iter().filter(|p| !p.job.solid).map(name)) }).collect();
         let shapes = solid().map(|p| {
@@ -415,7 +415,7 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
             Count { level, triangles: c.triangles, vertices: c.vertices, parts: c.parts, materials: c.materials, uv_sets: c.uv_sets, size: (c.max - c.min).into(), blunt: c.blunt }
         };
         let first = m.count(0);
-        let screen = |v: f32| (clio_media::tex::screen(v) * 255.0 + 0.5) as u8;
+        let screen = |v: f32| (loom_media::tex::screen(v) * 255.0 + 0.5) as u8;
         let mut slots: Vec<Slot> = m.materials.iter().map(|x| Slot { name: x.name.clone(), base: x.base, cut: x.cut, color: x.color.map(|c| c.map(screen)) }).collect();
         if slots.is_empty() && m.triangles > 0 {
             slots.push(Slot::default());
@@ -443,8 +443,8 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
         *on.marks.lock().unwrap() = info.solids.iter().map(|s| s.lonely).collect();
         return Ok((info, Content::Model(on), shapes));
     }
-    if clio_media::is_mesh(path) {
-        let m = clio_media::mesh::load(path, true)?;
+    if loom_media::is_mesh(path) {
+        let m = loom_media::mesh::load(path, true)?;
         let info = Info {
             triangles: m.verts.len() as u64 / 3,
             vertices: m.vertices,
@@ -459,10 +459,10 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
         };
         return Ok((info, Content::Mesh(ready()?.upload_mesh(&m)?), vec![]));
     }
-    let d = clio_media::tex::decode(path, true)?;
+    let d = loom_media::tex::decode(path, true)?;
     let (width, height) = (d.img.width(), d.img.height());
-    let data = clio_media::tex::is_data(path);
-    let tones = clio_media::tones::count(&d, data, clio_media::tones::space(path));
+    let data = loom_media::tex::is_data(path);
+    let tones = loom_media::tones::count(&d, data, loom_media::tones::space(path));
     let info = Info { width, height, channels: d.channels, bits: d.bits, float: d.float, tones: Some(tones), ..Default::default() };
     Ok((info, Content::Tex(ready()?.upload_texture(d, data)?), vec![]))
 }
@@ -526,12 +526,12 @@ fn load_loop() {
                     change(|s| s.shown = None);
                 }
                 // A file with nothing but bones still has a length.
-                let clips = if stage.is_some() { None } else { clio_media::mesh::clips(&path).ok().filter(|c| !c.1.is_empty()) };
+                let clips = if stage.is_some() { None } else { loom_media::mesh::clips(&path).ok().filter(|c| !c.1.is_empty()) };
                 let (error, info) = match clips {
                     Some((fps, takes)) => ("骨だけのファイルです。動きは 3D ビューア（Enter）で見られます".into(), Some(Info { takes: takes.into_iter().map(clip).collect(), fps, ..Default::default() })),
                     None => (format!("{e:#}"), None),
                 };
-                send(&Event::Failed { seq, busy: clio_media::is_busy(&e), error, info });
+                send(&Event::Failed { seq, busy: loom_media::is_busy(&e), error, info });
             }
         }
     }
@@ -542,7 +542,7 @@ fn look_over(seq: u64, solids: Solids) {
     if solids.is_empty() {
         return;
     }
-    let flaws: Vec<_> = solids.iter().map(|s| s.as_ref().map_or((false, false), |s| clio_media::roles::flaws(s))).collect();
+    let flaws: Vec<_> = solids.iter().map(|s| s.as_ref().map_or((false, false), |s| loom_media::roles::flaws(s))).collect();
     change(|s| if let Some(Content::Model(m)) = s.shown.as_deref().filter(|x| x.seq == seq).map(|x| &x.content) {
         m.marks.lock().unwrap().iter_mut().zip(&flaws).for_each(|(m, f)| *m |= f.0 || f.1);
     });
@@ -886,7 +886,7 @@ fn main() -> anyhow::Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
-        let class = w!("ClioViewer");
+        let class = w!("LoomViewer");
         RegisterClassExW(&WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(wndproc),

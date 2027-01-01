@@ -1,11 +1,11 @@
 //! What goes into which channel when channels are packed, under which name, and what is still wrong with it. Only data:
-//! the window is in `ui::pack`, and the numbers are in `clio_media::pack`.
+//! the window is in `ui::pack`, and the numbers are in `loom_media::pack`.
 use crate::listing::fill;
 use crate::ui::words;
-use clio_catalog::{EndRow, Ends, Holds, Kind};
-use clio_files::fresh::Stamp;
-pub use clio_media::pack::{Recipe, Slot, Small, Take};
-use clio_media::pack;
+use loom_catalog::{EndRow, Ends, Holds, Kind};
+use loom_files::fresh::Stamp;
+pub use loom_media::pack::{Recipe, Slot, Small, Take};
+use loom_media::pack;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -398,7 +398,7 @@ impl Plan {
 
     pub fn dir(&self, j: &Job) -> PathBuf {
         j.dir.clone().unwrap_or_else(|| match j.leader().and_then(|p| p.parent()) {
-            Some(d) if clio_files::win::inside(d, &self.root) || clio_files::win::same(d, &self.root) => d.into(),
+            Some(d) if loom_files::win::inside(d, &self.root) || loom_files::win::same(d, &self.root) => d.into(),
             _ => self.here.clone(),
         })
     }
@@ -449,7 +449,7 @@ impl Plan {
         if !stem.trim().is_empty() {
             if stem.contains(|c: char| r#"<>:"/\|?*"#.contains(c) || c.is_control()) {
                 say(words::PACK_NAME.into());
-            } else if let Err(e) = clio_files::check_name(&format!("{stem}.{}", self.ext())) {
+            } else if let Err(e) = loom_files::check_name(&format!("{stem}.{}", self.ext())) {
                 say(e);
             }
         }
@@ -659,7 +659,7 @@ mod tests {
     #[test]
     fn turned_around() {
         // Smoothness in a file of its own, and a kind that wants smoothness.
-        let mut rows = clio_catalog::first_table();
+        let mut rows = loom_catalog::first_table();
         let mut row = |e: &str, c: [Holds; 4], i: [bool; 4]| rows.push(EndRow { ends: vec![e.into()], channels: c, inverted: i, opengl: false });
         let no = Holds::Nothing;
         row("_Smoothness", [Holds::Roughness, no, no, no], [true, false, false, false]);

@@ -2,7 +2,7 @@ use gpui::*;
 struct V;
 impl Render for V {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().bg(rgb(0x202020)).text_color(rgb(0xffffff)).child("Cliotheca spike")
+        div().size_full().bg(rgb(0x202020)).text_color(rgb(0xffffff)).child("Loom spike")
     }
 }
 fn main() {

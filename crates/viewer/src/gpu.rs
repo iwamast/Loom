@@ -1,9 +1,9 @@
 //! Drawing textures and meshes with wgpu.
 use crate::camera::{Camera, Flat};
 use anyhow::{Result, bail};
-use clio_media::mesh::{MeshData, Vertex};
-use clio_media::tex::Decoded;
-use clio_viewer::{Look, Opts};
+use loom_media::mesh::{MeshData, Vertex};
+use loom_media::tex::Decoded;
+use loom_viewer::{Look, Opts};
 use glam::{Vec2, Vec3};
 use half::f16;
 use image::DynamicImage;
@@ -607,7 +607,7 @@ pub mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("q.obj");
         std::fs::write(&p, "v -1 0 -1\nv -1 0 1\nv 1 0 1\nv 1 0 -1\nf 1 2 3 4\n").unwrap();
-        let c = Content::Mesh(g.upload_mesh(&clio_media::mesh::load(&p, true).unwrap()).unwrap());
+        let c = Content::Mesh(g.upload_mesh(&loom_media::mesh::load(&p, true).unwrap()).unwrap());
         let plain = shot(&g, &c, Flat::default(), Opts::default());
         let wire = shot(&g, &c, Flat::default(), Opts { look: Look::Wire, ..Default::default() });
         let changed = plain.iter().zip(&wire).filter(|(a, b)| a[0].abs_diff(b[0]) > 20).count();
@@ -624,7 +624,7 @@ pub mod tests {
         // The left half of the square, and its upper right quarter mirrored.
         let v = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n";
         std::fs::write(&p, format!("{v}vt 0 0\nvt .5 0\nvt .5 1\nvt 0 1\nvt .5 .5\nvt 1 .5\nvt 1 1\nf 1/1 2/2 3/3 4/4\nf 1/5 4/3 3/7 2/6\n")).unwrap();
-        let c = Content::Mesh(g.upload_mesh(&clio_media::mesh::load(&p, true).unwrap()).unwrap());
+        let c = Content::Mesh(g.upload_mesh(&loom_media::mesh::load(&p, true).unwrap()).unwrap());
         let o = Opts { look: Look::Uv, ..Default::default() };
         let s = shot(&g, &c, Flat::default(), o);
         let at = |x: usize, y: usize| s[y * 64 + x];
@@ -634,7 +634,7 @@ pub mod tests {
         assert!(at(0, 0)[0] < empty[0]); // outside of the square
         // Without UVs there is only the grid.
         std::fs::write(&p, format!("{v}f 1 2 3 4\n")).unwrap();
-        let c = Content::Mesh(g.upload_mesh(&clio_media::mesh::load(&p, true).unwrap()).unwrap());
+        let c = Content::Mesh(g.upload_mesh(&loom_media::mesh::load(&p, true).unwrap()).unwrap());
         assert_eq!(shot(&g, &c, Flat::default(), o)[40 * 64 + 14], empty);
     }
 }

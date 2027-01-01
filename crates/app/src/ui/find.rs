@@ -1,7 +1,7 @@
 //! Search box, filters and sorting.
 use super::frame::{icon_button, tip};
 use super::*;
-use clio_catalog::{Scope, SortKey};
+use loom_catalog::{Scope, SortKey};
 
 pub(super) const SORTS: [(SortKey, &str); 6] = [
     (SortKey::Name, "名前"),

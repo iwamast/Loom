@@ -1,6 +1,6 @@
 //! Choices of the user that hold for all projects (`settings.json`). Only data, nothing about drawing.
 use crate::keys::Keys;
-use clio_catalog::{Base, Seen, load_config, save_config};
+use loom_catalog::{Base, Seen, load_config, save_config};
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "settings.json";
@@ -200,7 +200,7 @@ impl Settings {
             Ok(s) => (s.unwrap_or_default(), None),
             Err(e) => {
                 // The next change writes a new file.
-                if let Ok(d) = clio_catalog::config_dir() {
+                if let Ok(d) = loom_catalog::config_dir() {
                     let _ = std::fs::copy(d.join(FILE), d.join("settings.broken.json"));
                 }
                 (Self::default(), Some(format!("アプリの設定を読めないため、初期状態で表示します（元のファイルは settings.broken.json に残しました）: {e:#}")))

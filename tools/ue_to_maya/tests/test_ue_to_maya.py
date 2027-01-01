@@ -261,7 +261,7 @@ def catalog(rows):
 
 class ExportBase(Base):
     def settings(self, parents, placeholder_folders=(), materials=None):
-        with open(os.path.join(self.dir, "cliotheca_materials.json"), "w", encoding="utf-8") as f:
+        with open(os.path.join(self.dir, "loom_materials.json"), "w", encoding="utf-8") as f:
             json.dump({"version": 1, "parents": parents, "materials": materials or {},
                        "placeholder_folders": list(placeholder_folders)}, f)
 
@@ -323,7 +323,7 @@ class ExportTest(ExportBase):
         out = self.export(Material("M_A", {"BaseColor": shared}), Material("M_B", {"BaseColor": shared}))
         self.assertEqual(self.unreal.exported, ["T_S"])
         for entry in out:
-            self.assertTrue(os.path.isfile(os.path.join(self.dir, "Saved", "Cliotheca", entry["texture_files"]["base_color"])))
+            self.assertTrue(os.path.isfile(os.path.join(self.dir, "Saved", "Loom", entry["texture_files"]["base_color"])))
 
     def test_rule_with_texture_switch(self):
         parent = Material("M_P", {"Basecolor Texture": Texture("T_Dummy")}, scalar={"Tiling": 2.0},
@@ -361,7 +361,7 @@ class ExportTest(ExportBase):
         source, other = self.image("a.png"), Texture("T_NoSource")
         parent = Material("M_P", {"BaseColor": Texture("T_A", source), "Odd": Texture("T_B", source), "Other": other})
         self.export(MaterialInstanceConstant("MI_A", parent))
-        settings = os.path.join(self.dir, "cliotheca_materials.json")
+        settings = os.path.join(self.dir, "loom_materials.json")
 
         def apply(rule, parent="/Game/M_P"):
             self.settings({parent: rule})
@@ -378,18 +378,30 @@ class ExportTest(ExportBase):
         with open(os.path.join(os.path.dirname(self.path), "parents.txt"), encoding="utf-8") as f:
             self.assertIn('texture: "BaseColor", "Odd", "Other"', f.read())
 
+    def test_old_names_are_renamed(self):
+        self.settings({"/Game/M_A": {"texture": ["Odd"]}})
+        old = os.path.join(self.dir, "cliotheca_materials.json")
+        os.rename(os.path.join(self.dir, "loom_materials.json"), old)
+        os.makedirs(os.path.join(self.dir, "Saved", "Cliotheca"))
+        open(os.path.join(self.dir, "Saved", "Cliotheca", "kept.txt"), "w").close()
+        out = self.export(Material("M_A", {"BaseColor": Texture("T_A"), "Odd": Texture("T_B", self.image("b.png"))}))
+        self.assertEqual(out[0]["textures"], {"base_color": "/Game/T_B.T_B"})
+        self.assertEqual(sorted(os.listdir(os.path.join(self.dir, "Saved"))), ["Loom"])
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "Saved", "Loom", "kept.txt")))
+        self.assertFalse(os.path.exists(old))
+
     def test_wrong_settings_keep_the_raw_data(self):
         self.settings({"/Game/M_A": {"textures": ["BaseColor"]}})
         with self.assertRaisesRegex(ValueError, "textures"):
             self.export(Material("M_A", {"BaseColor": Texture("T_A")}))
-        self.assertTrue(os.path.isfile(os.path.join(self.dir, "Saved", "Cliotheca", "materials_raw.json")))
+        self.assertTrue(os.path.isfile(os.path.join(self.dir, "Saved", "Loom", "materials_raw.json")))
 
     def test_ue_meshes_with_all_materials_only(self):
         wood = Material("M_Wood")
         fake = fake_unreal([wood], self.dir, [wood, StaticMesh("SM_Bad", None),
                                               StaticMesh("SM_A", [("Wood", "Wood_1", wood), ("Metal", "Metal", None)])])
         module = load("ue_export_materials.py", {"unreal": fake})
-        with mock.patch.dict(os.environ, CLIOTHECA_EXPORT_ALL="1"):
+        with mock.patch.dict(os.environ, LOOM_EXPORT_ALL="1"):
             path = module.main()
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -687,7 +699,7 @@ class WindowTest(Base):
         self.path = os.path.join(self.dir, "m.json")
         self.write([("M_Rock", "/Game/Env/Rock", self.image("rock.png")), ("M_Wood", "/Game/Env/Wood", "Z:/none.png"),
                     ("M_Wood_Old", "/Game/Environment", None), ("M-Bad", "/Game/Env", None)])
-        self.cmds.options["cliothecaUeMaterialsJson"] = self.path
+        self.cmds.options["loomUeMaterialsJson"] = self.path
         self.window = module.show()
         self.addCleanup(self.window.close)
 

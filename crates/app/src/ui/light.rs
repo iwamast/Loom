@@ -5,8 +5,8 @@ use super::model::ModelWindow;
 use super::setup::{plain, tick};
 use super::*;
 use crate::pictures;
-use clio_catalog::{ModelLight, SHARED};
-use clio_viewer::STRIP;
+use loom_catalog::{ModelLight, SHARED};
+use loom_viewer::STRIP;
 use std::sync::Arc;
 
 const STOPS: Range<f32> = -4.0..4.0;
@@ -80,9 +80,9 @@ impl LightPanel {
     }
 
     /// For the viewer.
-    pub fn light(&self) -> clio_viewer::Light {
+    pub fn light(&self) -> loom_viewer::Light {
         let v = &self.value;
-        clio_viewer::Light { image: self.good.clone(), turn: v.turn, ev: v.brightness, back: v.background }
+        loom_viewer::Light { image: self.good.clone(), turn: v.turn, ev: v.brightness, back: v.background }
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -405,7 +405,7 @@ impl Main {
 
     pub(super) fn save_light(&mut self, v: &ModelLight, cx: &mut Context<Self>) -> anyhow::Result<()> {
         let Some(o) = &mut self.open else { return Ok(()) };
-        o.project.shared = clio_catalog::save_light(&o.project.root, v)?;
+        o.project.shared = loom_catalog::save_light(&o.project.root, v)?;
         self.note = Some(format!("{SHARED} に保存しました"));
         let saved = o.project.shared.viewer_light.clone().unwrap_or_default();
         let mut panels: Vec<Entity<LightPanel>> = self.set_light.get().cloned().into_iter().collect();

@@ -1,6 +1,6 @@
 """UE から取ったままの情報に設定を当てはめて、Maya と Arkitekt が読むカタログを作る（Python 標準機能だけ）。
 
-設定は <UE プロジェクト>/cliotheca_materials.json。親マテリアルごとに、BaseColor に使うパラメータ名を書く。
+設定は <UE プロジェクト>/loom_materials.json。親マテリアルごとに、BaseColor に使うパラメータ名を書く。
 書き方は README.md を参照。設定を変えたときは apply_settings.bat で作り直す（UE は動かない）。
 """
 import json
@@ -13,7 +13,8 @@ import material_graph
 CATALOG_VERSION = 1
 RAW_VERSION = 1
 SETTINGS_VERSION = 1
-SETTINGS_NAME = "cliotheca_materials.json"
+SETTINGS_NAME = "loom_materials.json"
+OLD_SETTINGS_NAME = "cliotheca_materials.json"  # 2026 年末までの名前
 PARENTS_NAME = "parents.txt"
 BASE_COLOR_KEY = "base_color"  # カタログの中での BaseColor の名前。マテリアルごとのパラメータ名の違いをなくす
 TILING_PARAM = "Tiling"
@@ -35,6 +36,20 @@ def normalize(name):
 
 
 # --- 設定 ---
+def use_name(folder, name, old):
+    """folder の中の name。前の名前のものだけがあれば、名前を変える。変えられなければ、そのまま使う。"""
+    new, was = os.path.join(folder, name), os.path.join(folder, old)
+    if os.path.exists(new) or not os.path.exists(was):
+        return new
+    if os.path.isfile(was) and not os.access(was, os.W_OK):
+        return was
+    try:
+        os.rename(was, new)
+        return new
+    except OSError:
+        return was
+
+
 def strings(value, where):
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise ValueError("{} は、名前を [\"...\"] の形で並べてください".format(where))

@@ -42,8 +42,8 @@ jobs:
           git fetch origin main
           git checkout -f -B main FETCH_HEAD
           Copy-Item target/dist/* target/release/ -Force
-          git add -f target/release/loom.exe target/release/clio-helper.exe target/release/clio-thumbnailer.exe target/release/clio-viewer.exe target/release/THIRD_PARTY_LICENSES.txt target/release/RUST_LIBRARY_LICENSES.html
-          git rm --ignore-unmatch target/release/cliotheca.exe
+          git add -f target/release/loom.exe target/release/loom-helper.exe target/release/loom-thumbnailer.exe target/release/loom-viewer.exe target/release/THIRD_PARTY_LICENSES.txt target/release/RUST_LIBRARY_LICENSES.html
+          git rm --ignore-unmatch target/release/clio-helper.exe target/release/clio-thumbnailer.exe target/release/clio-viewer.exe
           if (-not (git status --porcelain --untracked-files=no)) { exit 0 }
           git commit -m 'Update Windows test executables'
           git push origin HEAD:main

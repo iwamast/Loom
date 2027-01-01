@@ -6,7 +6,7 @@ use super::frame::{button, text};
 use super::sidebar::SideRow;
 use super::*;
 use crate::outside::{News, Seen, State};
-use clio_catalog::{Collections, External, Kept, Place, Rule, Store, is_program, outside};
+use loom_catalog::{Collections, External, Kept, Place, Rule, Store, is_program, outside};
 
 pub(super) const COLL: &str = "::";
 /// Places to drop files on that are no folders.
