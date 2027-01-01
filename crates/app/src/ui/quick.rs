@@ -827,7 +827,7 @@ mod tests {
     #[test]
     fn pages_are_readable() {
         let of = |s| page_facts(s).into_iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>();
-        assert_eq!(of([841.89, 1920.0]), ["アートボード 841.9 × 1920 pt"]);
+        assert_eq!(of([841.89, 1920.0]), ["アートボード 841.9 × 1920 px"]);
     }
 
     #[test]

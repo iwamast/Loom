@@ -94,7 +94,7 @@ pub const PIC_ONLINE: &str = "オンラインのみのファイルかもしれ�
 pub const RESOLUTION: &str = "解像度";
 /// .ai の1つ目のアートボードの大きさ
 pub const PAGE: &str = "アートボード";
-pub const PAGE_SIZE: &str = "{} × {} pt";
+pub const PAGE_SIZE: &str = "{} × {} px";
 pub const PAGE_BACK: &str = "前のアートボード";
 pub const PAGE_NEXT: &str = "次のアートボード";
 pub const PAGE_KEYS: &str = ", .　前後のアートボード";

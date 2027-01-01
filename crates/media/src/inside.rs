@@ -62,6 +62,18 @@ fn ai(path: &Path) -> Result<Vec<u8>> {
     bail!("ファイルの中にサムネイルがありません")
 }
 
+/// How many points of the drawing one of the file stands for: the largest artboards do not fit into a PDF as they are.
+pub fn scale(path: &Path) -> f32 {
+    const NAME: &[u8] = b"LargeCanvasScale:";
+    let read = || {
+        let b = start(path, NOTES).ok()?;
+        let rest = b[find(&b, NAME)? + NAME.len()..].trim_ascii_start();
+        let number = rest.split(|c| !matches!(c, b'0'..=b'9' | b'.')).next()?;
+        std::str::from_utf8(number).ok()?.parse().ok()
+    };
+    read().filter(|s: &f32| s.is_finite() && *s >= 1.0).unwrap_or(1.0)
+}
+
 /// Lines end with `&#xA;`, which is no part of it.
 fn base64(text: &[u8]) -> Vec<u8> {
     let (mut out, mut bits, mut n, mut entity) = (Vec::with_capacity(text.len() * 3 / 4), 0u32, 0, false);
@@ -156,6 +168,16 @@ mod tests {
         assert_eq!(look("a.ai", file(&format!("{zeros}<xmpGImg:image>{j}</xmpGImg:image>")).as_bytes()).unwrap(), (64, 40));
         for broken in ["", "%PDF", "<xmpGImg:image>", "xmpGImg:image", "<xmpGImg:image>/9j/"] {
             assert!(look("a.ai", broken.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn knows_large_artboards() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.ai");
+        for (b, n) in [(&b"%PDF\r%%LargeCanvasScale: 239.129032258058\r\xff\xfe"[..], 239.12903), (b"%PDF LargeCanvasScale: 1.0\n", 1.0), (b"LargeCanvasScale: x", 1.0), (b"LargeCanvasScale:", 1.0), (b"", 1.0)] {
+            std::fs::write(&p, b).unwrap();
+            assert_eq!(scale(&p), n);
         }
     }
 

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 pub struct Page {
     pub img: DynamicImage,
-    /// In points, of which an inch has 72. Illustrator calls them pixels as well.
+    /// Of the artboard, in points: Illustrator calls them pixels as well. What is cut off when printing does not count.
     pub size: [f32; 2],
     /// Which one it is, from 0, and how many there are.
     pub at: u32,
@@ -142,8 +142,14 @@ fn page(path: &Path, at: u32, side: u32) -> Result<Page> {
     let mut b = vec![0; n as usize];
     r.ReadBytes(&mut b)?;
     let img = image::load_from_memory_with_format(&b, image::ImageFormat::Bmp)?.into_rgb8();
-    // Windows counts 96 of its units to an inch.
-    Ok(Page { img: img.into(), size: [size.Width * 0.75, size.Height * 0.75], at, pages })
+    // Windows counts 96 of its units to an inch, and does not know of a larger scale.
+    let k = 0.75 * crate::inside::scale(path);
+    let boxes = page.Dimensions()?;
+    let (all, trim) = (boxes.CropBox()?, boxes.TrimBox()?);
+    let part = |a: f32, b: f32| if a > 0.0 && b > 0.0 && b < a { b / a } else { 1.0 };
+    // Nothing that Illustrator saves is turned.
+    let size = [size.Width * k * part(all.Width, trim.Width), size.Height * k * part(all.Height, trim.Height)];
+    Ok(Page { img: img.into(), size, at, pages })
 }
 
 #[cfg(test)]
@@ -168,10 +174,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("絵 a.ai");
         std::fs::write(&p, include_bytes!("../tests/page.ai")).unwrap();
-        // Of 144 x 72 points, red on the left.
+        // Red on the left. All of it has 144 x 72 points, 4 are cut off on each side, and each stands for two.
         let page = super::page(&p, 7, 1000).unwrap();
         assert_eq!((page.img.width(), page.img.height(), page.at, page.pages), (1000, 500, 0, 1));
-        assert!((page.size[0] - 144.0).abs() < 0.1 && (page.size[1] - 72.0).abs() < 0.1, "{:?}", page.size);
+        assert!((page.size[0] - 272.0).abs() < 0.1 && (page.size[1] - 128.0).abs() < 0.1, "{:?}", page.size);
         let i = page.img.to_rgb8();
         assert_eq!((i.get_pixel(200, 250).0, i.get_pixel(800, 250).0), ([255, 0, 0], [255; 3]));
         // Nothing keeps the file afterwards.
