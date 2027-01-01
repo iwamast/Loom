@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="_レイヤー_2" data-name="レイヤー 2" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 248 248">
+  <defs>
+    <style>
+      .cls-1 {
+        fill: #d5e6ce;
+      }
+
+      .cls-2 {
+        fill: #d69551;
+      }
+
+      .cls-3 {
+        fill: url(#_名称未設定グラデーション_90);
+      }
+
+      .cls-4 {
+        fill: #273e61;
+      }
+
+      .cls-5 {
+        fill: #cc7b25;
+      }
+
+      .cls-6 {
+        fill: #71b4de;
+      }
+
+      .cls-7 {
+        fill: #426ca2;
+      }
+    </style>
+    <linearGradient id="_名称未設定グラデーション_90" data-name="名称未設定グラデーション 90" x1="-130.49" y1="380.49" x2="-129.49" y2="379.49" gradientTransform="translate(32361 94361) scale(248 -248)" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#232e47"/>
+      <stop offset="1" stop-color="#111625"/>
+    </linearGradient>
+  </defs>
+  <g id="_レイヤー_1-2" data-name="レイヤー 1">
+    <rect class="cls-3" width="248" height="248" rx="52" ry="52"/>
+    <rect class="cls-4" x="44.09" y="58.89" width="125" height="125" rx="17" ry="17" transform="translate(-22.91 24.81) rotate(-12)"/>
+    <rect class="cls-7" x="62.93" y="53.92" width="135" height="125" rx="17" ry="17" transform="translate(-4.96 227.03) rotate(-81)"/>
+    <rect class="cls-6" x="64" y="71" width="130" height="130" rx="16" ry="16"/>
+    <path class="cls-1" d="M129,90l38,22-38,22-38-22,38-22Z"/>
+    <path class="cls-2" d="M91,112l38,22v42l-38-22v-42Z"/>
+    <path class="cls-5" d="M129,134l38-22v42l-38,22v-42Z"/>
+  </g>
+</svg>
