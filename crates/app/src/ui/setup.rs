@@ -185,12 +185,9 @@ fn put_scene(l: &mut Look, gradient: bool, scene: &str) {
     l.accent = own(l).unwrap_or(l.accent);
 }
 
-/// In the middle. The lists of the menus need more room: they begin where all pages do, and go on to the right.
-fn across(page: Page, narrow: bool, child: Div) -> Div {
-    let menus = page == Page::Menus;
-    div().w_full().flex().px(s(if narrow { 12.0 } else { 24.0 })).child(div().flex_1())
-        .child(div().w(s(760.0)).min_w_0().flex_shrink(1.0).when(menus, |d| d.flex_grow(1.0)).child(child.w_full().max_w(s(if menus { 1000.0 } else { 760.0 }))))
-        .when(!menus, |d| d.child(div().flex_1()))
+/// In the middle, and as wide on every page, so that nothing jumps from one to the next.
+fn across(narrow: bool, child: Div) -> Div {
+    div().w_full().flex().justify_center().px(s(if narrow { 12.0 } else { 24.0 })).child(child.w_full().max_w(s(760.0)))
 }
 
 impl Main {
@@ -441,9 +438,9 @@ impl Main {
             .child(list)
             .child(div().flex_1().min_w_0().h_full().flex().flex_col()
                 // It stays while the page is scrolled. Its line is that of the first part, too.
-                .child(div().flex_none().pt(s(16.0)).pb(s(8.0)).border_b_1().border_color(rgb(t.pane_edge)).child(across(page, narrow, div().text_size(s(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(title))))
+                .child(div().flex_none().pt(s(16.0)).pb(s(8.0)).border_b_1().border_color(rgb(t.pane_edge)).child(across(narrow, div().text_size(s(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(title))))
                 .child(div().id("setup-page").flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&scroll)
-                    .child(across(page, narrow, body.when(!chapters(page), |d| d.mt(s(-16.0) - px(1.0))).pb(s(24.0)).flex().flex_col().gap(s(8.0))))))
+                    .child(across(narrow, body.when(!chapters(page), |d| d.mt(s(-16.0) - px(1.0))).pb(s(24.0)).flex().flex_col().gap(s(8.0))))))
     }
 
     fn page_sections(&self, cx: &mut Context<Self>) -> Div {
