@@ -403,7 +403,7 @@ type Solids = Vec<Option<Vec<Vec3>>>;
 /// Lines are drawn once, with enough pixels to come closer to them.
 const PAGE_SIDE: u32 = 4096;
 
-/// Of an Illustrator or PureRef file.
+/// Of an Illustrator or PureRef file, or a Maya scene.
 fn drawing(path: &Path, at: u32, gone: &dyn Fn() -> bool) -> anyhow::Result<(Info, Decoded)> {
     let page = if inside::is_ai(path) { pdf::page_apart(path, at, PAGE_SIDE, gone).map_err(Some) } else { Err(None) };
     let (d, info) = match page {
@@ -485,7 +485,7 @@ fn load(path: &Path, page: u32, stage: Option<bool>, gone: &dyn Fn() -> bool) ->
         };
         return Ok((info, Content::Mesh(ready()?.upload_mesh(&m)?), vec![], None));
     }
-    if inside::is_ai(path) || inside::is_pur(path) {
+    if inside::is_inside(path) {
         let (info, d) = drawing(path, page, gone)?;
         return Ok((info, Content::Tex(ready()?.upload_texture(d, false)?), vec![], None));
     }

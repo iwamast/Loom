@@ -1,5 +1,6 @@
 //! Pictures that other programs put into their own files, for others to show.
 use crate::tex::Decoded;
+use crate::{iff, sgi};
 use anyhow::{Result, anyhow, bail};
 use image::{DynamicImage, ImageFormat};
 use std::fs::File;
@@ -19,8 +20,20 @@ pub fn is_pur(p: &Path) -> bool {
     p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pur"))
 }
 
-/// The small picture of an Illustrator or PureRef file.
+pub fn is_scene(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ma") || e.eq_ignore_ascii_case("mb"))
+}
+
+/// Whether there is no more to see of it than what `picture` finds, or a page.
+pub fn is_inside(p: &Path) -> bool {
+    is_ai(p) || is_pur(p) || is_scene(p)
+}
+
+/// The small picture of an Illustrator or PureRef file, or of a Maya scene, which has it beside itself.
 pub fn picture(path: &Path) -> Result<Decoded> {
+    if is_scene(path) {
+        return swatch(path);
+    }
     let jpeg = if is_pur(path) { pur(path)? } else { ai(path)? };
     Ok(decoded(image::load_from_memory_with_format(&jpeg, ImageFormat::Jpeg)?))
 }
@@ -28,6 +41,20 @@ pub fn picture(path: &Path) -> Result<Decoded> {
 pub fn decoded(img: DynamicImage) -> Decoded {
     let c = img.color();
     Decoded { img, channels: c.channel_count(), bits: 8, float: false }
+}
+
+/// Maya writes one when it is told to, in different formats under the same name.
+fn swatch(scene: &Path) -> Result<Decoded> {
+    let name = format!("{}.swatch", scene.file_name().unwrap_or_default().to_string_lossy());
+    let places = [".mayaSwatches", "mayaSwatches"].map(|d| scene.with_file_name(d).join(&name));
+    let p = places.iter().find(|p| p.is_file()).ok_or_else(|| anyhow!("Maya が保存したサムネイルがありません"))?;
+    let b = start(p, LARGEST as u64)?;
+    let img = match &b[..] {
+        [b'F', b'O', b'R', b'4' | b'8', ..] => iff::read(&b)?,
+        [1, 0xda, ..] => sgi::read(&b)?,
+        _ => image::load_from_memory(&b)?,
+    };
+    Ok(decoded(img))
 }
 
 fn start(path: &Path, n: u64) -> Result<Vec<u8>> {

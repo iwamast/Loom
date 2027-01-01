@@ -31,7 +31,7 @@ pub fn decoded_size(path: &Path) -> Option<u64> {
     if psd::is_psd(path) {
         return psd::decoded_size(path);
     }
-    if inside::is_ai(path) || inside::is_pur(path) {
+    if inside::is_inside(path) {
         return Some(32 << 20);
     }
     let r = reader(path).ok()?;
@@ -251,7 +251,7 @@ pub fn thumbnail(path: &Path, max: u32, cut: bool) -> Result<Thumb> {
     let (Decoded { img, channels, bits, float }, size) = if psd::is_psd(path) {
         let (d, size) = psd::decode(path, true)?;
         (d, Some(size))
-    } else if inside::is_ai(path) || inside::is_pur(path) {
+    } else if inside::is_inside(path) {
         // How many pixels this one has says nothing about the file.
         (small(path, max)?, Some((0, 0)))
     } else {

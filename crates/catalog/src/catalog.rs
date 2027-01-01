@@ -37,9 +37,37 @@ fn is_drawing(name: &str) -> bool {
     matches!(ext(name).as_str(), "psd" | "psb" | "ai" | "pur")
 }
 
-/// Whether the worker makes a picture of it.
-fn drawn(kind: Kind, name: &str) -> bool {
-    matches!(kind, Kind::Image | Kind::Mesh) || kind == Kind::Other && is_drawing(name)
+fn is_scene(name: &str) -> bool {
+    matches!(ext(name).as_str(), "ma" | "mb")
+}
+
+/// Whether the worker makes a picture of it. `saved`: of a scene, as in `Meta`.
+fn drawn(kind: Kind, name: &str, saved: i64) -> bool {
+    matches!(kind, Kind::Image | Kind::Mesh) || kind == Kind::Other && (is_drawing(name) || is_scene(name) && saved != 0)
+}
+
+/// Where Maya keeps pictures of scenes, beside them: `a.ma.swatch` is that of `a.ma`.
+const SWATCHES: [&str; 2] = [".mayaSwatches", "mayaSwatches"];
+const SWATCH: &str = ".swatch";
+
+/// The scene that a picture belongs to.
+fn scene_of(rel: &str) -> Option<String> {
+    let (dir, name) = rel.rsplit_once('/')?;
+    let scene = name.get(..name.len().checked_sub(SWATCH.len())?).filter(|n| name[n.len()..].eq_ignore_ascii_case(SWATCH) && is_scene(n))?;
+    let (place, own) = dir.rsplit_once('/').map_or(("", dir), |d| d);
+    SWATCHES.iter().any(|s| own.eq_ignore_ascii_case(s)).then(|| if place.is_empty() { scene.into() } else { format!("{place}/{scene}") })
+}
+
+/// When the pictures of the scenes in a folder were saved, by the names of the scenes in small letters.
+fn swatches(dir: &Path) -> HashMap<String, i64> {
+    let mut all = HashMap::new();
+    for e in SWATCHES.iter().filter_map(|s| std::fs::read_dir(dir.join(s)).ok()).flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_lowercase();
+        if let (Some(n), Ok(m)) = (name.strip_suffix(SWATCH).filter(|n| is_scene(n)), e.metadata()) {
+            all.entry(n.to_string()).or_insert(time(m.modified()).max(1));
+        }
+    }
+    all
 }
 
 fn ext(name: &str) -> String {
@@ -63,6 +91,8 @@ pub enum ThumbState {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Meta {
+    /// When the picture was saved that Maya keeps beside a scene, in the units of `mtime`; 0 if there is none.
+    pub saved: i64,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub channels: Option<u8>,
@@ -113,9 +143,11 @@ pub struct Entry {
 
 impl Entry {
     fn new(f: Found) -> Self {
-        let key = fnv1a(&[f.rel.as_bytes(), &f.size.to_le_bytes(), &f.mtime.to_le_bytes()]);
-        let thumb = if drawn(f.kind, &f.rel) { ThumbState::Pending } else { ThumbState::None };
-        Self { rel: f.rel, kind: f.kind, size: f.size, mtime: f.mtime, key, thumb, meta: Meta::default(), added: 0, online: false }
+        let (size, mtime, saved) = (f.size.to_le_bytes(), f.mtime.to_le_bytes(), f.saved.to_le_bytes());
+        let all: [&[u8]; 4] = [f.rel.as_bytes(), &size, &mtime, &saved];
+        let key = fnv1a(if f.saved == 0 { &all[..3] } else { &all });
+        let thumb = if drawn(f.kind, &f.rel, f.saved) { ThumbState::Pending } else { ThumbState::None };
+        Self { rel: f.rel, kind: f.kind, size: f.size, mtime: f.mtime, key, thumb, meta: Meta { saved: f.saved, ..Meta::default() }, added: 0, online: false }
     }
     pub fn name(&self) -> &str {
         self.rel.rsplit('/').next().unwrap()
@@ -125,7 +157,7 @@ impl Entry {
     }
     /// It can be looked at as a picture, also if it is no texture.
     pub fn is_picture(&self) -> bool {
-        self.kind == Kind::Image || self.kind == Kind::Other && is_drawing(self.name())
+        self.kind == Kind::Image || self.kind == Kind::Other && (is_drawing(self.name()) || is_scene(self.name()) && self.thumb != ThumbState::None)
     }
     pub fn ext(&self) -> String {
         if self.kind == Kind::Dir { String::new() } else { ext(self.name()) }
@@ -144,6 +176,7 @@ struct Found {
     mtime: i64,
     created: i64,
     online: bool,
+    saved: i64,
 }
 
 fn time(t: std::io::Result<std::time::SystemTime>) -> i64 {
@@ -242,10 +275,17 @@ fn scan(dir: &Path, rel: &str, skip: &Skip) -> std::io::Result<Vec<Found>> {
             continue;
         }
         out.push(if m.is_dir() {
-            Found { rel, kind: Kind::Dir, size: 0, mtime: 0, created: 0, online: false }
+            Found { rel, kind: Kind::Dir, size: 0, mtime: 0, created: 0, online: false, saved: 0 }
         } else {
-            Found { rel, kind: Kind::of(&name), size: m.len(), mtime: time(m.modified()), created: time(m.created()), online: m.file_attributes() & ONLINE != 0 }
+            Found { rel, kind: Kind::of(&name), size: m.len(), mtime: time(m.modified()), created: time(m.created()), online: m.file_attributes() & ONLINE != 0, saved: 0 }
         });
+    }
+    let scene = |f: &Found| f.kind == Kind::Other && is_scene(&f.rel);
+    if out.iter().any(scene) {
+        let all = swatches(dir);
+        for f in out.iter_mut().filter(|f| scene(f)) {
+            f.saved = all.get(&f.rel.rsplit('/').next().unwrap().to_lowercase()).copied().unwrap_or(0);
+        }
     }
     Ok(out)
 }
@@ -273,7 +313,9 @@ pub fn entry_at(rel: &str, attributes: u32, size: u64, times: (i64, i64), online
     let dir = attributes & DIRECTORY != 0;
     let kind = if dir { Kind::Dir } else { Kind::of(rel.rsplit('/').next().unwrap()) };
     let (size, times) = if dir { (0, (0, 0)) } else { (size, times) };
-    told(Found { rel: rel.into(), kind, size, mtime: times.0, created: times.1, online: !dir && attributes & ONLINE != 0 }, online)
+    let name = rel.rsplit('/').next().unwrap();
+    let saved = if !dir && is_scene(name) { Path::new(rel).parent().and_then(|d| swatches(d).remove(&name.to_lowercase())).unwrap_or(0) } else { 0 };
+    told(Found { rel: rel.into(), kind, size, mtime: times.0, created: times.1, online: !dir && attributes & ONLINE != 0, saved }, online)
 }
 
 /// Folders carry no identity of their own: judge by where their files went.
@@ -394,7 +436,7 @@ fn load(db: &Connection) -> Result<BTreeMap<String, Entry>> {
         if e.kind != Kind::Dir {
             e.kind = Kind::of(e.name());
         }
-        if e.thumb == ThumbState::None && drawn(e.kind, e.name()) {
+        if e.thumb == ThumbState::None && drawn(e.kind, e.name(), e.meta.saved) {
             e.thumb = ThumbState::Pending;
         }
         (e.rel.clone(), e)
@@ -449,7 +491,7 @@ impl Catalog {
         };
         for e in &mut d.upserted {
             match old.get(&e.rel) {
-                Some(o) if (o.kind, o.size, o.mtime) == (e.kind, e.size, e.mtime) => *e = o.clone(),
+                Some(o) if (o.kind, o.size, o.mtime, o.meta.saved) == (e.kind, e.size, e.mtime, e.meta.saved) => *e = o.clone(),
                 Some(o) => e.added = o.added,
                 None => e.added = time(Ok(std::time::SystemTime::now())),
             }
@@ -536,10 +578,14 @@ impl Catalog {
         for p in paths {
             let Ok(rel) = p.strip_prefix(&self.root) else { continue };
             let rel = rel.to_string_lossy().replace('\\', "/");
-            if rel.match_indices('/').map(|(i, _)| i).chain([rel.len()]).any(|i| self.skip.hits(&rel[..i], || i < rel.len() || p.is_dir())) {
-                continue;
+            // The picture of a scene tells about the scene, also if it is left out itself.
+            let scene = scene_of(&rel).map(|s| (self.abs(&s), s));
+            for (p, rel) in scene.iter().map(|s| (&s.0, &s.1)).chain([(p, &rel)]) {
+                if rel.match_indices('/').map(|(i, _)| i).chain([rel.len()]).any(|i| self.skip.hits(&rel[..i], || i < rel.len() || p.is_dir())) {
+                    continue;
+                }
+                dirs.insert(parent(rel).to_string());
             }
-            dirs.insert(parent(&rel).to_string());
         }
         let mut found: BTreeMap<String, Found> = BTreeMap::new();
         let mut gone: BTreeSet<String> = BTreeSet::new();
@@ -599,7 +645,7 @@ impl Catalog {
         for f in found {
             let made = if f.created == 0 { f.mtime } else { f.created }.clamp(1, now);
             let old = self.entries.get(&f.rel);
-            if let Some(e) = old.filter(|e| (e.kind, e.size, e.mtime) == (f.kind, f.size, f.mtime)) {
+            if let Some(e) = old.filter(|e| (e.kind, e.size, e.mtime, e.meta.saved) == (f.kind, f.size, f.mtime, f.saved)) {
                 // Seen by an older version, which did not write this down.
                 if e.added == 0 {
                     dated.push(Entry { added: made, ..e.clone() });
@@ -636,7 +682,11 @@ impl Catalog {
         let mut moved = vec![];
         for (o, n) in pairs {
             let (old, e) = (&self.entries[&o], &mut fresh[n]);
-            (e.key, e.thumb, e.meta, e.added) = (old.key, old.thumb, old.meta.clone(), old.added);
+            e.added = old.added;
+            // A scene may have left its picture behind.
+            if e.meta.saved == old.meta.saved {
+                (e.key, e.thumb, e.meta) = (old.key, old.thumb, old.meta.clone());
+            }
             moved.push((o, e.rel.clone()));
         }
         let old: Vec<&Entry> = gone.iter().filter_map(|g| self.entries.get(g)).collect();
@@ -670,7 +720,7 @@ impl Catalog {
         let Some(e) = self.entries.get_mut(rel).filter(|e| e.key == key) else { return Ok(None) };
         e.thumb = state;
         if let Some(m) = meta {
-            e.meta = m;
+            e.meta = Meta { saved: e.meta.saved, ..m };
         }
         write(&self.db, e)?;
         Ok(Some(e.clone()))
@@ -893,6 +943,47 @@ mod tests {
         let mut c = Catalog::open(&t.p).unwrap();
         assert_eq!(seen(&c), all);
         assert!(c.sync_all().unwrap().is_empty());
+    }
+
+    #[test]
+    fn scenes_have_the_picture_that_maya_saved() {
+        let mut t = setup();
+        let at = |c: &Catalog, n: &str| (c.entries()[n].thumb, c.entries()[n].is_picture(), c.entries()[n].key);
+        let (none, some) = ((ThumbState::None, false), (ThumbState::Pending, true));
+        let is = |c: &Catalog, n: &str| { let a = at(c, n); (a.0, a.1) };
+        for n in ["Tex/a.ma", "Tex/b.MB", "top.ma"] {
+            fs::write(t.p.abs(n), n).unwrap();
+        }
+        t.c.sync_all().unwrap();
+        assert_eq!(["Tex/a.ma", "Tex/b.MB", "top.ma"].map(|n| is(&t.c, n)), [none; 3]);
+        // Saved after the scene, and only the picture is told about. One folder is hidden.
+        let old = at(&t.c, "Tex/a.ma").2;
+        let (a, top) = (t.p.abs("Tex/.mayaSwatches/A.ma.swatch"), t.p.abs("mayaSwatches/top.ma.swatch"));
+        for p in [&a, &top, &a.with_file_name("x.png.swatch")] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "1").unwrap();
+        }
+        mark(a.parent().unwrap(), "+h");
+        t.c.sync_paths(&[a.clone()]).unwrap();
+        assert_eq!(["Tex/a.ma", "Tex/b.MB", "top.ma"].map(|n| is(&t.c, n)), [some, none, none]);
+        t.c.sync_paths(&[top.clone()]).unwrap();
+        assert_eq!(is(&t.c, "top.ma"), some);
+        check(&mut t);
+        let key = at(&t.c, "Tex/a.ma").2;
+        assert_ne!(key, old);
+        t.c.set_thumb("Tex/a.ma", key, ThumbState::Ready, Some(Meta::default())).unwrap();
+        check(&mut t);
+        assert_eq!(Catalog::open(&t.p).unwrap().entries(), t.c.entries());
+        // Outside of a project it is the same.
+        let dir = t.p.abs("Tex");
+        let rel = dir.to_string_lossy().replace('\\', "/");
+        let e = look(&dir, &rel, false, false).unwrap().into_iter().find(|e| e.name() == "a.ma").unwrap();
+        assert!(e.thumb == ThumbState::Pending && e == entry_at(&e.rel, 0, e.size, (e.mtime, 0), false));
+        // Gone, and the scene has none again.
+        fs::remove_file(&a).unwrap();
+        t.c.sync_paths(&[a]).unwrap();
+        assert_eq!(at(&t.c, "Tex/a.ma"), (ThumbState::None, false, old));
+        check(&mut t);
     }
 
     #[test]

@@ -616,6 +616,8 @@ impl State {
         self.tries.remove(&key);
         let state = if r.error.is_some() { ThumbState::Failed } else { ThumbState::Ready };
         let meta = Meta {
+            // The catalog knows.
+            saved: 0,
             width: r.width, height: r.height, channels: r.channels, bits: r.bits, float: r.float, cut: matches!(r.channels, Some(2 | 4)).then_some(cut),
             triangles: r.triangles, vertices: r.vertices, parts: r.parts, error: r.error,
             dress: r.dress.map(|d| Box::new(Dress { materials: d.materials, sign: d.sign, pictures: d.pictures, bases: Some(d.bases), cuts: d.cuts })),
