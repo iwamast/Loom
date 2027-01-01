@@ -408,7 +408,11 @@ fn drawing(path: &Path, gone: &dyn Fn() -> bool) -> anyhow::Result<(Info, Decode
     let page = if inside::is_ai(path) { pdf::first_page(path, PAGE_SIDE, gone).map_err(Some) } else { Err(None) };
     let (d, info) = match page {
         Ok(p) => (inside::decoded(p.img), Info { page: Some(p.size), pages: p.pages, ..Default::default() }),
-        Err(e) => (inside::picture(path).map_err(|small| e.filter(|_| !loom_media::is_busy(&small)).unwrap_or(small))?, Info { small: true, ..Default::default() }),
+        Err(e) => {
+            let why = e.as_ref().map(|e| format!("{e:#}"));
+            let d = inside::picture(path).map_err(|small| e.filter(|_| !loom_media::is_busy(&small)).unwrap_or(small))?;
+            (d, Info { small: true, why, ..Default::default() })
+        }
     };
     Ok((Info { width: d.img.width(), height: d.img.height(), channels: d.channels, bits: d.bits, ..info }, d))
 }

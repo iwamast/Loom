@@ -22,7 +22,7 @@ pub fn first_page(path: &Path, side: u32, gone: &dyn Fn() -> bool) -> Result<Pag
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
     use windows::Graphics::Imaging::BitmapEncoder;
     use windows::Storage::Streams::{DataReader, IRandomAccessStream, InMemoryRandomAccessStream};
-    use windows::Win32::System::Com::{STGM_READ, STGM_SHARE_DENY_NONE};
+    use windows::Win32::System::Com::{CoIncrementMTAUsage, STGM_READ, STGM_SHARE_DENY_NONE};
     use windows::Win32::System::WinRT::{BSOS_DEFAULT, CreateRandomAccessStreamOverStream};
     use windows::Win32::UI::Shell::SHCreateStreamOnFileEx;
     use windows::core::HSTRING;
@@ -41,6 +41,9 @@ pub fn first_page(path: &Path, side: u32, gone: &dyn Fn() -> bool) -> Result<Pag
             op.GetResults()
         }};
     }
+    // For every thread of this process that has not chosen anything else, and until its end.
+    static COM: std::sync::Once = std::sync::Once::new();
+    COM.call_once(|| drop(unsafe { CoIncrementMTAUsage() }));
     // Others may save the file meanwhile.
     let file = unsafe { SHCreateStreamOnFileEx(&HSTRING::from(path), (STGM_READ | STGM_SHARE_DENY_NONE).0, 0, false, None) }?;
     let file: IRandomAccessStream = unsafe { CreateRandomAccessStreamOverStream(&file, BSOS_DEFAULT) }?;

@@ -236,13 +236,13 @@ fn has_holes<T: Copy + Into<u32>>(pixels: &[T], n: usize, full: u32) -> bool {
 
 /// The picture that is saved in the file. Without one, the page of an Illustrator file is drawn, unless that takes too long.
 fn small(path: &Path, max: u32) -> Result<Decoded> {
-    let r = inside::picture(path);
-    if r.is_ok() || !inside::is_ai(path) {
-        return r;
-    }
+    let none = match inside::picture(path) {
+        Err(e) if inside::is_ai(path) && !crate::is_busy(&e) => e,
+        r => return r,
+    };
     let start = std::time::Instant::now();
     let page = pdf::first_page(path, max, &|| start.elapsed().as_secs() >= 60);
-    page.map(|p| inside::decoded(p.img)).or(r)
+    page.map(|p| inside::decoded(p.img)).map_err(|e| anyhow!("{none}（{e:#}）"))
 }
 
 /// `cut`: an alpha channel says what can be seen, and is no other data. Not in floats, where it means different things

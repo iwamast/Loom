@@ -156,7 +156,7 @@ impl Main {
             ViewerEvent::Loaded { seq, info } => {
                 if let Some(i) = q.item.as_mut().filter(|i| i.seq == seq) {
                     let t = q.opened_at.take().map_or(0, |t| t.elapsed().as_millis());
-                    log(|| format!("quick look {} in {t} ms", i.rel));
+                    log(|| format!("quick look {} in {t} ms{}", i.rel, info.why.as_ref().map_or(String::new(), |w| format!(", only its small picture: {w}"))));
                     (q.film.on, q.film.frame) = (info.width > 0 && !info.takes.is_empty(), 1);
                     i.load = Load::Done(info);
                     q.show(true);

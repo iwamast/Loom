@@ -213,6 +213,8 @@ pub struct Info {
     pub pages: u32,
     /// Only the small picture that another program put into its file.
     pub small: bool,
+    /// Why there is no more than that.
+    pub why: Option<String>,
 }
 
 /// A picture as a model names it: from the folder of the model, and on the computer where it was made.

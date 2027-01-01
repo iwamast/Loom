@@ -95,15 +95,19 @@ fn base64(text: &[u8]) -> Vec<u8> {
 
 /// PureRef 2 begins with its version and a few other texts, and then a JPEG with its length before it.
 fn pur(path: &Path) -> Result<Vec<u8>> {
-    let b = start(path, (LARGEST + PUR_HEAD) as u64)?;
+    let b = start(path, PUR_HEAD as u64)?;
     // The length of the version in bytes, and its first letter in UTF-16.
     if b.get(4..6) == Some(&[0, b'1']) && b.get(6..8) == Some(&[0, b'.']) {
         bail!("PureRef 1 で保存されたファイルには、サムネイルが入っていません");
     }
     let none = || anyhow!("ファイルの中にサムネイルがありません");
-    let at = find(&b[..b.len().min(PUR_HEAD)], &[0xff, 0xd8, 0xff]).filter(|i| *i >= 4).ok_or_else(none)?;
+    let at = find(&b, &[0xff, 0xd8, 0xff]).filter(|i| *i >= 4).ok_or_else(none)?;
     let len = u32::from_be_bytes(b[at - 4..at].try_into().unwrap()) as usize;
-    Ok(b.get(at..at.saturating_add(len)).ok_or_else(none)?.to_vec())
+    if len > LARGEST {
+        return Err(none());
+    }
+    let b = start(path, (at + len) as u64)?;
+    Ok(b.get(at..at + len).ok_or_else(none)?.to_vec())
 }
 
 #[cfg(test)]
