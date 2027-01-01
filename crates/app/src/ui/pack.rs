@@ -762,6 +762,10 @@ impl PackWindow {
     }
 
     /// Whether the window may go now. While something is made, that is for the user to say.
+    pub(super) fn hwnd(&self) -> isize {
+        self.hwnd
+    }
+
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
         if self.saving.is_some() {
             self.ask = Some(Ask::Close);

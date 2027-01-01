@@ -10,6 +10,7 @@ use std::time::Instant;
 
 mod moved;
 mod pack;
+mod waiting;
 
 const PREFIX: &str = "clio-ui-test-";
 

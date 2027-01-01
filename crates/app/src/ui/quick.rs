@@ -76,6 +76,12 @@ impl QuickLook {
         }
     }
 
+    /// Ends the other process at once.
+    pub fn stop(&mut self) {
+        self.generation += 1;
+        (self._events, self.viewer, self.hwnd) = (None, None, 0);
+    }
+
     fn send(&mut self, c: &Cmd) {
         if let Some(v) = &mut self.viewer {
             if let Err(e) = v.send(c) {

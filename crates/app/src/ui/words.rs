@@ -403,3 +403,23 @@ pub const MOVED_STRAY_TITLE: &str = "プロジェクトのフォルダが見つ�
 pub const MOVED_STRAY: &str = "移動したか名前を変えたときは、移動先を選ぶと、タグなどを引き継いで開きます。";
 /// 前の場所
 pub const MOVED_LOST: &str = "前のフォルダが見つかりません：{}";
+
+// ---- 閉じたとき ----
+
+pub const WAIT_TITLE: &str = "Loom を閉じる";
+pub const WAIT_ASK: &str = "最小化して待機しますか？ それとも終了しますか？";
+pub const WAIT_WHAT: &str = "最小化すると、画面を消して、タスクバーの右端（通知領域）のアイコンで待機します。アイコンをクリックすると、元の画面に戻ります。";
+pub const WAIT_BUSY: &str = "ファイルの処理が終わっていません。最小化なら続きます。終了すると中止し、済んだ分はそのまま残ります。";
+pub const WAIT_KEEP: &str = "次から聞かない（設定＞一般で変えられます）";
+pub const WAIT_HIDE: &str = "最小化する";
+pub const WAIT_QUIT: &str = "Loom を終了";
+pub const WAIT_STOP_QUIT: &str = "中止して終了";
+pub const WAIT_NO_ICON: &str = "通知領域にアイコンを出せないため、最小化しませんでした";
+pub const WAIT_SET: &str = "Loom を閉じたとき";
+pub const WAIT_SET_ASK: &str = "毎回聞く";
+pub const WAIT_SET_QUIT: &str = "終了する";
+pub const WAIT_HELP: [&str; 3] = [
+    "「最小化する」では、画面を消して、タスクバーの右端（通知領域）のアイコンで待機します。アイコンをクリックすると元の画面に戻り、右クリックで終了できます。",
+    "待機中も、ファイルの処理と、プロジェクトの変更の確認は続けます。3Dビューアとクイックルックは閉じます。",
+    "タイトルバーの「—」は、ふつうの最小化です。タスクバーに残ります。",
+];

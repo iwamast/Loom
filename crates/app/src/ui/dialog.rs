@@ -17,6 +17,8 @@ pub(super) enum Dialog {
     Heirs { root: PathBuf, list: Vec<clio_catalog::Heir> },
     /// A project of the list that is not there.
     Stray { root: PathBuf },
+    /// Closing the window: to wait or to end? `keep`: always so from now on.
+    Close { keep: bool },
     /// Closing the window while something runs.
     Quit,
     /// One tag would become another that is there already; how many files have the two.
@@ -73,6 +75,8 @@ impl Main {
         // What the user is in the middle of stays in front, except that a form belongs on top of its list.
         if matches!(d, Dialog::Tool(_)) { self.dialogs.push_front(d) } else { self.dialogs.push_back(d) }
         window.focus(&self.focus, cx);
+        // Nobody would see it.
+        self.come_back(false, cx);
         cx.notify();
     }
 
@@ -105,6 +109,7 @@ impl Main {
             ("enter", Some(Dialog::Delete { .. })) if !e.is_held => self.delete_now(window, cx),
             ("enter", Some(Dialog::Merge { from, to, .. })) => self.merge_now(from.clone(), to.clone(), window, cx),
             ("enter", Some(Dialog::Heir { asked: false, .. })) if !e.is_held => self.answer_heir(true, window, cx),
+            ("enter", Some(Dialog::Close { .. })) if !e.is_held => self.answer_close(false, window, cx),
             ("enter", Some(Dialog::DropShelf { id })) => self.drop_shelf_now(*id, window, cx),
             ("enter" | "escape", Some(Dialog::Variable { input, .. } | Dialog::Name { input, .. } | Dialog::Rule(super::rules::RuleForm { name: input, .. }))) if input.read(cx).composing() => {}
             ("enter", Some(Dialog::Variable { .. })) => self.save_variable(window, cx),
@@ -204,6 +209,7 @@ impl Main {
             Dialog::Heir { root, heir, asked } => (if *asked { words::MOVED_ASK_TITLE } else { words::MOVED_TAKE_TITLE }, 560.0, self.heir_body(root, heir, *asked, cx)),
             Dialog::Heirs { root, list } => (words::MOVED_TAKE_TITLE, 600.0, self.heirs_body(root, list, cx)),
             Dialog::Stray { root } => (words::MOVED_STRAY_TITLE, 520.0, self.stray_body(root, cx)),
+            Dialog::Close { keep } => (words::WAIT_TITLE, 480.0, self.close_body(*keep, cx)),
             Dialog::Quit => ("処理中です", 460.0, self.quit_body(cx)),
             Dialog::Merge { from, to, files } => ("タグの統合", 460.0, self.merge_body(from, to, *files, cx)),
             Dialog::Tool(f) => (if f.id.is_empty() { "外部ツールを追加" } else { "外部ツールを編集" }, 640.0, self.tool_form(f, cx)),

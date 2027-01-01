@@ -9,6 +9,7 @@ mod editor;
 mod ends;
 mod pack;
 mod moved;
+mod waiting;
 mod files;
 mod find;
 mod finder;
@@ -224,6 +225,7 @@ pub struct Main {
     part: Option<(String, Option<String>)>,
     /// Why the user's own data cannot be used. Nothing is written meanwhile.
     homeless: Option<String>,
+    waiting: waiting::Waiting,
     /// The data is being copied elsewhere.
     moving: bool,
     context: Option<context::ContextMenu>,
@@ -313,9 +315,13 @@ impl Main {
                     if m.keep_opened() && m.colls.list.iter().any(|c| c.rule.as_ref().is_some_and(|r| r.from.is_some())) {
                         m.colls_changed(cx);
                     }
+                    m.sleep()
                 });
-                if r.is_err() {
-                    break;
+                match r {
+                    // Nothing changes without a window.
+                    Ok(Some(woken)) => drop(woken.await),
+                    Ok(None) => {}
+                    Err(_) => break,
                 }
             }
         })
@@ -325,12 +331,18 @@ impl Main {
             m.close_models(cx);
             m.close_pack(cx);
         }).detach();
+        // Also when Windows itself ends, which asks nobody.
+        cx.on_app_quit(|m, _| {
+            m.save_prefs();
+            m.keep_opened();
+            async {}
+        }).detach();
         let me = cx.entity().downgrade();
         window.on_window_should_close(cx, move |w, cx| {
             me.update(cx, |m, cx| {
                 m.save_prefs();
                 m.keep_opened();
-                m.may_close(w, cx)
+                m.closing(w, cx)
             })
             .unwrap_or(true)
         });
@@ -391,7 +403,7 @@ impl Main {
             launched: vec![],
             asks: [None, None], drag: None, sent_visible: Default::default(),
             pending: 0, quick: Default::default(), models: vec![], pack: None, pack_coming: false, packing: Rc::default(), coming: None, home: Window::window_handle(window), ready_logged: false,
-            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, ue, set_light: Default::default(), arranging: false, part: None, homeless, moving: false, context: None, picker: None, dots: 1.0, tall: px(480.0), carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
+            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, ue, set_light: Default::default(), arranging: false, part: None, homeless, waiting: Default::default(), moving: false, context: None, picker: None, dots: 1.0, tall: px(480.0), carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
         };
         filter::use_exts(&m.set.kinds);
         m.listen_to_jobs(window, cx);
