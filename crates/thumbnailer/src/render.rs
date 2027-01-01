@@ -8,6 +8,8 @@ use wgpu::util::DeviceExt;
 const SAMPLES: u32 = 4;
 /// Bytes of a large model that go to the GPU together.
 const AT_ONCE: u64 = 512 << 20;
+/// Above so many triangles, the picture is drawn larger and made smaller.
+const DENSE: usize = 1_000_000;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -157,7 +159,9 @@ impl Gpu {
 
     /// Square RGB8 image, `size` pixels a side. `worn`: one for each material of the model, or nothing.
     pub fn render(&self, m: &MeshData, worn: &[Worn], size: u32) -> Result<Vec<u8>> {
-        self.render_in(m, worn, size, AT_ONCE)
+        // Many triangles in one pixel would leave grains.
+        let by = if m.verts.len() / 3 > DENSE { 4 } else { 1 };
+        Ok(shrink(self.render_in(m, worn, size * by, AT_ONCE)?, size as usize, by as usize))
     }
 
     fn render_in(&self, m: &MeshData, worn: &[Worn], size: u32, at_once: u64) -> Result<Vec<u8>> {
@@ -278,6 +282,42 @@ impl Gpu {
             rgb.extend(r[..size as usize * 4].chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
         }
         Ok(rgb)
+    }
+}
+
+/// The mean of `by` x `by` pixels for each one, as light. `rgb` is a square of `size * by` pixels a side.
+fn shrink(rgb: Vec<u8>, size: usize, by: usize) -> Vec<u8> {
+    if by == 1 {
+        return rgb;
+    }
+    let light: Vec<f32> = (0..=255).map(linear).collect();
+    let mut out = Vec::with_capacity(size * size * 3);
+    for y in 0..size {
+        for x in 0..size {
+            for c in 0..3 {
+                let sum: f32 = (0..by * by).map(|i| light[rgb[((y * by + i / by) * size * by + x * by + i % by) * 3 + c] as usize]).sum();
+                let v = sum / (by * by) as f32;
+                let v = if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+                out.push((v * 255.0).round() as u8);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod small {
+    #[test]
+    fn a_picture_made_smaller_keeps_its_light_and_places() {
+        // Left half white and black in turns, right half one grey.
+        let mut big = vec![];
+        for y in 0..8 {
+            for x in 0..8 {
+                big.extend([if x >= 4 { 90 } else if (x + y) % 2 == 0 { 255 } else { 0 }; 3]);
+            }
+        }
+        let s = super::shrink(big, 2, 4);
+        assert_eq!(s, [[188u8; 3], [90; 3], [188; 3], [90; 3]].concat());
     }
 }
 
