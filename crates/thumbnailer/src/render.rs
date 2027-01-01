@@ -1,11 +1,13 @@
 //! Offscreen mesh rendering for thumbnails.
 use crate::dress::{Picture, Worn};
 use loom_media::mesh::{MeshData, Vertex};
-use anyhow::{Result, anyhow, bail};
+use anyhow::{Result, anyhow};
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
 const SAMPLES: u32 = 4;
+/// Bytes of a large model that go to the GPU together.
+const AT_ONCE: u64 = 512 << 20;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
@@ -155,12 +157,13 @@ impl Gpu {
 
     /// Square RGB8 image, `size` pixels a side. `worn`: one for each material of the model, or nothing.
     pub fn render(&self, m: &MeshData, worn: &[Worn], size: u32) -> Result<Vec<u8>> {
-        let bytes: &[u8] = bytemuck::cast_slice(&m.verts);
-        if bytes.len() as u64 > self.device.limits().max_buffer_size {
-            bail!("mesh too large ({} triangles)", m.verts.len() / 3);
-        }
+        self.render_in(m, worn, size, AT_ONCE)
+    }
+
+    fn render_in(&self, m: &MeshData, worn: &[Worn], size: u32, at_once: u64) -> Result<Vec<u8>> {
         let usage = wgpu::BufferUsages::VERTEX;
-        let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytes, usage });
+        // So many corners are on the GPU at a time.
+        let step = ((self.device.limits().max_buffer_size.min(at_once) as usize / size_of::<Vertex>()) / 3 * 3).max(3);
         let (mvp, eye) = camera(m);
         let mut u = [0f32; 20];
         u[..16].copy_from_slice(&mvp.to_cols_array());
@@ -180,7 +183,6 @@ impl Gpu {
         let coats = (!bare).then(|| {
             let mut uv: Vec<[f32; 2]> = m.uvs.iter().map(|v| if v[0].is_finite() && v[1].is_finite() { *v } else { [0.0; 2] }).collect();
             uv.resize(m.verts.len(), [0.0; 2]);
-            let uv = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&uv), usage });
             let mut seen = vec![];
             let groups: Vec<_> = m.dress.groups.iter().map(|(i, r)| (self.coat(i.and_then(|i| worn.get(i as usize)).unwrap_or(&Worn::default()), &mut seen), r.clone())).collect();
             (uv, groups)
@@ -206,22 +208,27 @@ impl Gpu {
             texture(COLOR, SAMPLES, att).create_view(&Default::default()),
             texture(DEPTH, SAMPLES, att).create_view(&Default::default()),
         );
-        let mut enc = self.device.create_command_encoder(&Default::default());
-        {
+        let last = m.verts.len().div_ceil(step).max(1) - 1;
+        for (n, verts) in m.verts.chunks(step).enumerate() {
+            let mut enc = self.device.create_command_encoder(&Default::default());
+            let vbuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(verts), usage });
+            let (from, to) = (n * step, n * step + verts.len());
+            let uvs = coats.as_ref().map(|c| self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&c.0[from..to]), usage }));
+            let store = if n == last { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store };
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &mv,
                     depth_slice: None,
-                    resolve_target: Some(&tv),
+                    resolve_target: (n == last).then_some(&tv),
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.02, g: 0.02, b: 0.02, a: 1.0 }),
-                        store: wgpu::StoreOp::Discard,
+                        load: if n == 0 { wgpu::LoadOp::Clear(wgpu::Color { r: 0.02, g: 0.02, b: 0.02, a: 1.0 }) } else { wgpu::LoadOp::Load },
+                        store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &dv,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                    depth_ops: Some(wgpu::Operations { load: if n == 0 { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load }, store }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -232,16 +239,27 @@ impl Gpu {
             pass.set_bind_group(0, &bind, &[]);
             pass.set_vertex_buffer(0, vbuf.slice(..));
             match &coats {
-                None => pass.draw(0..m.verts.len() as u32, 0..1),
-                Some((uv, groups)) => {
-                    pass.set_vertex_buffer(1, uv.slice(..));
+                None => pass.draw(0..verts.len() as u32, 0..1),
+                Some((_, groups)) => {
+                    pass.set_vertex_buffer(1, uvs.as_ref().unwrap().slice(..));
                     for (b, r) in groups {
+                        let r = (r.start as usize).clamp(from, to)..(r.end as usize).clamp(from, to);
+                        if r.is_empty() {
+                            continue;
+                        }
                         pass.set_bind_group(1, b, &[]);
-                        pass.draw(r.clone(), 0..1);
+                        pass.draw((r.start - from) as u32..(r.end - from) as u32, 0..1);
                     }
                 }
             }
+            drop(pass);
+            self.queue.submit([enc.finish()]);
+            if n < last {
+                // Only then the next ones have the room of these.
+                self.device.poll(wgpu::PollType::wait_indefinitely())?;
+            }
         }
+        let mut enc = self.device.create_command_encoder(&Default::default());
         let row = (size * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -260,5 +278,27 @@ impl Gpu {
             rgb.extend(r[..size as usize * 4].chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]));
         }
         Ok(rgb)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Two sides that cross each other, each with a colour.
+    #[test]
+    fn a_large_model_looks_the_same_in_pieces() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("a.obj");
+        std::fs::write(&p, "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0.5 0 -0.5\nv 0.5 0 0.5\nv 0.5 1 0.5\nv 0.5 1 -0.5\nusemtl a\nf 1 2 3 4\nusemtl b\nf 5 6 7 8\n").unwrap();
+        let (g, m) = (Gpu::new().unwrap(), loom_media::mesh::dressed(&p).unwrap());
+        let paint = |c| Worn { color: Some(c), ..Default::default() };
+        for worn in [vec![], vec![paint([255, 0, 0]), paint([0, 255, 0])]] {
+            let whole = g.render(&m, &worn, 64).unwrap();
+            assert!(whole.chunks(3).any(|p| p != &whole[..3]));
+            for n in [1, 2, 3] {
+                assert!(g.render_in(&m, &worn, 64, n * 3 * size_of::<Vertex>() as u64).unwrap() == whole, "{n}");
+            }
+        }
     }
 }

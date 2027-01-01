@@ -11,6 +11,8 @@ use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 
+/// It would take several times as much memory.
+const LARGEST_GEO: u64 = 1 << 30;
 /// Estimated bytes that may be decoded at once. A single larger file runs on its own.
 const BUDGET: u64 = 1536 << 20;
 
@@ -67,6 +69,9 @@ fn save(out: &Path, rgb: &[u8], alpha: &[u8], w: u32, h: u32) -> anyhow::Result<
 
 fn process(r: &Request, known: &Known, coats: &Wardrobe, gpu: &Mutex<Option<Arc<render::Gpu>>>) -> anyhow::Result<Reply> {
     let mut reply = Reply { id: r.id, ..Default::default() };
+    if geo::is_geo(&r.path) && std::fs::metadata(&r.path)?.len() > LARGEST_GEO {
+        anyhow::bail!("1 GB を超えるため、サムネイルを作りません");
+    }
     if is_mesh(&r.path) {
         let m = if r.dress { mesh::dressed(&r.path)? } else { mesh::load(&r.path, false)? };
         let worn = if r.dress {
