@@ -1,9 +1,10 @@
 //! Line icons on a 24-unit grid, drawn in the text colour of the element that uses them.
+use crate::theme::s;
 use gpui::*;
 use std::borrow::Cow;
+use std::sync::{Arc, OnceLock};
 
 const ICONS: &[(&str, &str, &str)] = &[
-    ("logo", "1.8", r#"<path d="M6 4h12a2 2 0 0 1 0 4h-1v10a2 2 0 0 1-2 2H5"/><path d="M6 4a2 2 0 0 0-2 2v12a2 2 0 1 0 4 0V6a2 2 0 0 0-2-2z"/><path d="M10 10h4M10 13h4M10 16h3"/>"#),
     ("search", "2", r#"<circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/>"#),
     ("back", "2", r#"<path d="M19 12H5M12 5l-7 7 7 7"/>"#),
     ("forward", "2", r#"<path d="M5 12h14M12 5l7 7-7 7"/>"#),
@@ -74,6 +75,30 @@ impl AssetSource for Icons {
     }
 }
 
+/// The icon of the program, `size` wide before scaling.
+pub fn logo(size: f32, window: &Window) -> Img {
+    static ALL: OnceLock<Vec<(u32, Arc<RenderImage>)>> = OnceLock::new();
+    let all = ALL.get_or_init(|| drawings(include_bytes!("../assets/loom.ico")));
+    let size = s(size);
+    let n = (f32::from(size) * window.scale_factor()).round() as u32;
+    img(all.iter().find(|i| i.0 >= n).or(all.last()).expect("no icon").1.clone()).size(size)
+}
+
+/// Each size in the file by itself, from small to large: one that fits is sharper than a large one made smaller.
+fn drawings(ico: &[u8]) -> Vec<(u32, Arc<RenderImage>)> {
+    let number = |at: usize| u32::from_le_bytes(ico[at..at + 4].try_into().unwrap()) as usize;
+    (0..ico[4] as usize).map(|i| {
+        let entry = 6 + i * 16;
+        let (len, at) = (number(entry + 8), number(entry + 12));
+        // A file with only this one.
+        let one = [&[0, 0, 1, 0, 1, 0], &ico[entry..entry + 12], &22u32.to_le_bytes(), &ico[at..at + len]].concat();
+        let mut p = image::load_from_memory_with_format(&one, image::ImageFormat::Ico).expect("a broken icon").into_rgba8();
+        // Blue first, as GPUI wants it.
+        p.pixels_mut().for_each(|p| p.0.swap(0, 2));
+        (p.width(), Arc::new(RenderImage::new(smallvec::smallvec![image::Frame::new(p)])))
+    }).collect()
+}
+
 /// The group of everything that shows by another ground that it is pointed at.
 pub const LIT: &str = "lit";
 
@@ -91,4 +116,13 @@ impl<T: InteractiveElement + Styled> Quiet for T {}
 pub fn icon(name: &'static str, size: f32, color: u32) -> Svg {
     debug_assert!(ICONS.iter().any(|i| i.0 == name), "{name}");
     svg().path(name).size(crate::theme::s(size)).flex_none().quiet(color)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_icon_has_a_drawing_for_each_size() {
+        let all = super::drawings(include_bytes!("../assets/loom.ico"));
+        assert_eq!(all.iter().map(|i| i.0).collect::<Vec<_>>(), [16, 20, 24, 28, 32, 40, 48, 60, 64, 96, 128, 256]);
+    }
 }

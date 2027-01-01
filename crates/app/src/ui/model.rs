@@ -619,7 +619,7 @@ impl ModelWindow {
         let t = th();
         let name = self.item.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
         div().flex_none().h(s(32.0)).flex().items_center().bg(t.sheer(t.title, 0.18)).border_b_1().border_color(rgb(t.edge)).window_control_area(WindowControlArea::Drag)
-            .child(div().flex_none().pl(s(12.0)).pr(s(8.0)).child(icon("logo", 16.0, t.logo)))
+            .child(div().flex_none().pl(s(12.0)).pr(s(8.0)).child(logo(16.0, window)))
             .child(text(name).min_w(s(80.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)))
             .child(div().flex_1().min_w_0().flex().gap(s(12.0)).pl(s(14.0)).pr(s(8.0)).overflow_hidden().text_size(s(t.size_small)).children(self.said().into_iter().map(|(n, warn)| if warn { text(n).min_w_0().text_color(rgb(t.warn)) } else { text(n).min_w_0().quiet(t.faint) })))
             .child(window_button("minimize", WindowControlArea::Min, t.hover))

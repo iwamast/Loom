@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
+use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW};
@@ -122,7 +121,7 @@ fn run(tip: Arc<Mutex<String>>, wishes: UnboundedSender<Wish>, made: Sender<Opti
         let module = GetModuleHandleW(None).unwrap_or_default();
         let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: module.into(), lpszClassName: CLASS, ..Default::default() };
         RegisterClassW(&class); // fails from the second time on
-        let icon = draw(GetSystemMetrics(SM_CXSMICON).clamp(16, 64));
+        let icon = draw(module, GetSystemMetrics(SM_CXSMICON).clamp(16, 64));
         let state = Box::into_raw(Box::new(State { wishes, tip, icon, fresh: RegisterWindowMessageW(w!("TaskbarCreated")), tries: 0 }));
         // No message-only window: those are not told about a new taskbar.
         let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!(""), WS_POPUP, 0, 0, 0, 0, None, None, Some(module.into()), None);
@@ -259,33 +258,7 @@ pub fn hand_over(mark: &str, folder: Option<&Path>) -> bool {
     }
 }
 
-/// Threads across each other, as on a loom. The lines of the logo in the title bar are too thin for this size.
-fn pixels(n: i32) -> Vec<u32> {
-    let (ground, warp, weft) = (0xff2b_3440_u32, 0xffd8_dee6, 0xff7f_a6d6);
-    let at = |v: i32| v * 16 / n;
-    (0..n * n).map(|i| {
-        let (x, y) = (at(i % n), at(i / n));
-        let corner = (x == 0 || x == 15) && (y == 0 || y == 15);
-        // Three threads each way, two wide, over and under in turns.
-        let band = |v: i32| ((2..14).contains(&v) && (v - 2) % 4 < 3).then_some((v - 2) / 4);
-        match (band(x), band(y)) {
-            _ if corner => 0,
-            (Some(a), Some(b)) => if (a + b) % 2 == 0 { warp } else { weft },
-            (Some(_), None) if (1..15).contains(&y) => warp,
-            (None, Some(_)) if (1..15).contains(&x) => weft,
-            _ => ground,
-        }
-    }).collect()
-}
-
-fn draw(n: i32) -> HICON {
-    let px = pixels(n);
-    unsafe {
-        let color = CreateBitmap(n, n, 1, 32, Some(px.as_ptr() as *const _));
-        let none = vec![0u8; (n as usize).div_ceil(16) * 2 * n as usize];
-        let mask = CreateBitmap(n, n, 1, 1, Some(none.as_ptr() as *const _));
-        let icon = CreateIconIndirect(&ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color }).unwrap_or_default();
-        let _ = (DeleteObject(color.into()), DeleteObject(mask.into()));
-        icon
-    }
+/// The one in the program, which has a drawing of its own for each size.
+fn draw(module: HMODULE, n: i32) -> HICON {
+    unsafe { LoadImageW(Some(module.into()), PCWSTR(1 as _), IMAGE_ICON, n, n, LR_DEFAULTCOLOR) }.map(|h| HICON(h.0)).unwrap_or_default()
 }
