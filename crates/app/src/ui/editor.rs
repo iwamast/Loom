@@ -312,11 +312,15 @@ impl Main {
         let t = th();
         let grip = self.setup.as_ref().map_or_else(Rc::default, |x| x.menus.grip.clone());
         let lost = self.menu_set.tool(&h.id).is_some_and(|t| !t.path().is_file());
+        // Names that there may be no room for can be read under the mouse.
+        let wide: f32 = h.name.chars().map(|c| if c.is_ascii() { 0.6 } else { 1.0 }).sum();
+        let long = !lost && wide > if h.from.is_some_and(|f| f.0 == Part::Icons) { 7.0 } else { 12.0 };
         let sign = div().flex_none().w(s(10.0)).flex().flex_col().gap(s(3.0)).children((0..3).map(|_| div().w_full().h(px(1.0)).bg(rgb(t.dim))));
         let name = if h.id == LINE { div().flex_1().h(px(1.0)).bg(rgb(t.dim)) } else { text(h.name.clone()).flex_1().min_w_0() };
         super::setup::way(div().id(("entry", key)).h(s(ROW)).flex_none().pl(s(6.0)).pr(s(2.0)).flex().items_center().gap(s(6.0)).rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer().text_size(s(t.size_list)))
             .group(LIT).hover(|x| x.bg(rgb(t.band)))
             .child(sign).children(menu::icon_of(&h.id).map(|i| icon(i, 13.0, t.dim))).child(name)
+            .when(long, |d| d.tooltip(tip(h.name.clone())))
             .when(lost, |d| d.child(div().flex_none().text_color(rgb(t.warn)).child("⚠")).tooltip(tip("プログラムが見つかりません")))
             .on_drag(h.clone(), move |h, at, _, cx| {
                 grip.set(at);
@@ -345,12 +349,7 @@ impl Main {
         let (key, out) = (held.clone(), held);
         let len = self.menu_set.set(x.scene).len(part);
         let middle = x.group.map_or(Part::More, Part::Group);
-        // Names that there may be no room for can be read under the mouse.
-        let wide: f32 = key.name.chars().map(|c| if c.is_ascii() { 0.6 } else { 1.0 }).sum();
-        let long = wide > if part == Part::Icons { 7.0 } else { 12.0 } && !tool.as_ref().is_some_and(|t| !t.path().is_file());
-        let full = key.name.clone();
         row.when(on, |d| d.bg(rgb(t.selected)))
-            .when(long, |d| d.tooltip(tip(full)))
             .when(group || more, |d| d.child(icon("right", 9.0, t.dim)).on_click(cx.listener(move |m, e: &ClickEvent, w, cx| {
                 if let Some(x) = &mut m.setup {
                     x.menus.group = group.then_some(i);
