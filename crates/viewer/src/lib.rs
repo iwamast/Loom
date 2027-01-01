@@ -121,7 +121,8 @@ pub enum Cmd {
     /// Sent first when this is the window of a model and not a quick look.
     Stage(Stage),
     /// `keep` leaves the camera alone (the same file was saved again).
-    Open { seq: u64, path: PathBuf, keep: bool },
+    /// `page`: from 0, of a file that has several.
+    Open { seq: u64, path: PathBuf, keep: bool, page: u32 },
     Opts(Opts),
     /// Pictures for `Info::textures`, those that were found, and after them more for `covers`. The model must have been
     /// shown already. What is not named any more is thrown away.
@@ -208,8 +209,9 @@ pub struct Info {
     pub blunt: u64,
     /// Of a picture.
     pub tones: Option<Tones>,
-    /// Drawn from lines, and how large the first of its pages is in points.
+    /// Drawn from lines, and how large this page of it is in points. They are counted from 0.
     pub page: Option<[f32; 2]>,
+    pub at: u32,
     pub pages: u32,
     /// Only the small picture that another program put into its file.
     pub small: bool,

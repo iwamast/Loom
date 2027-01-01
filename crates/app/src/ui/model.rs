@@ -327,7 +327,7 @@ impl ModelWindow {
         } else if let Err(e) = self.start(cx) {
             self.load = Load::Failed(fill(words::NO_PROCESS, &[&format!("{e:#}")]));
         } else {
-            self.send(&Cmd::Open { seq, path, keep });
+            self.send(&Cmd::Open { seq, path, keep, page: 0 });
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PATIENCE).await;
                 let _ = this.update(cx, |m, _| {

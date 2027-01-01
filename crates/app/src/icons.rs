@@ -56,6 +56,7 @@ const ICONS: &[(&str, &str, &str)] = &[
     ("frame-next", "0", r#"<path fill="black" d="M16.500 5H19v14h-2.500zM5 5l10 7-10 7z"/>"#),
     ("loop", "2", r#"<path d="M17 2l4 4-4 4M3 11V9a3 3 0 0 1 3-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 0 1-3 3H3"/>"#),
     ("panel", "2", r#"<rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M15 4v16"/>"#),
+    ("left", "2.5", r#"<path d="M15 5l-7 7 7 7"/>"#),
     ("right", "2.5", r#"<path d="M9 5l7 7-7 7"/>"#),
     ("down", "2.5", r#"<path d="M5 9l7 7 7-7"/>"#),
 ];

@@ -4245,6 +4245,37 @@ fn quick_look_at_files_of_other_programs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quick_look_goes_through_the_artboards(cx: &mut TestAppContext) {
+    use loom_viewer::{Event as E, Info};
+    let mut u = ui(cx, &["a.ai", "b.ai"]);
+    let page = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.quick.page());
+    let hears = |u: &mut Ui, at, pages| {
+        let info = Info { width: 8, height: 8, page: Some([512.0; 2]), at, pages, ..Default::default() };
+        u.main.update(u.cx, |m, cx| m.quick_hears(&|seq| E::Loaded { seq, info: info.clone() }, cx));
+        u.settle();
+    };
+    u.select(&["a.ai"]);
+    u.keys("space");
+    hears(&mut u, 0, 3);
+    assert!(u.cx.debug_bounds("pages").is_some());
+    u.keys(",");
+    assert_eq!(page(&mut u), 2);
+    hears(&mut u, 2, 3);
+    u.keys(".");
+    assert_eq!(page(&mut u), 0);
+    hears(&mut u, 0, 3);
+    u.keys(".");
+    assert_eq!(page(&mut u), 1);
+    // Somebody took the others out of the file meanwhile.
+    hears(&mut u, 0, 1);
+    assert_eq!(page(&mut u), 0);
+    assert!(u.cx.debug_bounds("pages").is_none());
+    hears(&mut u, 2, 3);
+    u.keys("right");
+    assert_eq!(page(&mut u), 0);
+}
+
+#[gpui::test]
 fn quick_look_at_what_moves(cx: &mut TestAppContext) {
     use loom_viewer::{Event as E, Info, Take};
     let mut u = ui(cx, &["a.gif", "b.png"]);

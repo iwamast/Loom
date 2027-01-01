@@ -95,8 +95,10 @@ pub const RESOLUTION: &str = "解像度";
 /// .ai の1つ目のアートボードの大きさ
 pub const PAGE: &str = "アートボード";
 pub const PAGE_SIZE: &str = "{} × {} pt";
-pub const PAGES: &str = "アートボード数";
-pub const PAGES_FIRST: &str = "{}（1つ目を表示）";
+pub const PAGE_BACK: &str = "前のアートボード";
+pub const PAGE_NEXT: &str = "次のアートボード";
+pub const PAGE_KEYS: &str = ", .　前後のアートボード";
+pub const PAGE_COMES: &str = "読み込み中…";
 /// .pur と、描けなかった .ai
 pub const SMALL_PICTURE: &str = "ファイルに入っている小さい画像を表示しています";
 pub const BIT_DEPTH: &str = "ビット深度";

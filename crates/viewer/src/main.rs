@@ -67,7 +67,7 @@ struct State {
     size: (u32, u32),
     shown: Option<Arc<Shown>>,
     dirty: bool,
-    job: Option<(u64, PathBuf, bool)>,
+    job: Option<(u64, PathBuf, bool, u32)>,
     /// The newest request; results of older ones are thrown away.
     latest: u64,
     skins: Skins,
@@ -197,11 +197,11 @@ fn command(c: Cmd) {
             }
             s.stage = Some(new);
         }),
-        Cmd::Open { seq, path, keep } => {
+        Cmd::Open { seq, path, keep, page } => {
             let mut s = S.state.lock().unwrap();
             s.latest = seq;
             s.skins.wanted.clear();
-            s.job = Some((seq, path, keep));
+            s.job = Some((seq, path, keep, page));
             S.load.notify_one();
         }
         Cmd::Textures { seq, files, covers, fabrics } => textures(seq, files, covers, fabrics),
@@ -404,10 +404,10 @@ type Solids = Vec<Option<Vec<Vec3>>>;
 const PAGE_SIDE: u32 = 4096;
 
 /// Of an Illustrator or PureRef file.
-fn drawing(path: &Path, gone: &dyn Fn() -> bool) -> anyhow::Result<(Info, Decoded)> {
-    let page = if inside::is_ai(path) { pdf::first_page(path, PAGE_SIDE, gone).map_err(Some) } else { Err(None) };
+fn drawing(path: &Path, at: u32, gone: &dyn Fn() -> bool) -> anyhow::Result<(Info, Decoded)> {
+    let page = if inside::is_ai(path) { pdf::page(path, at, PAGE_SIDE, gone).map_err(Some) } else { Err(None) };
     let (d, info) = match page {
-        Ok(p) => (inside::decoded(p.img), Info { page: Some(p.size), pages: p.pages, ..Default::default() }),
+        Ok(p) => (inside::decoded(p.img), Info { page: Some(p.size), at: p.at, pages: p.pages, ..Default::default() }),
         Err(e) => {
             let why = e.as_ref().map(|e| format!("{e:#}"));
             let d = inside::picture(path).map_err(|small| e.filter(|_| !loom_media::is_busy(&small)).unwrap_or(small))?;
@@ -417,7 +417,7 @@ fn drawing(path: &Path, gone: &dyn Fn() -> bool) -> anyhow::Result<(Info, Decode
     Ok((Info { width: d.img.width(), height: d.img.height(), channels: d.channels, bits: d.bits, ..info }, d))
 }
 
-fn load(path: &Path, stage: Option<bool>, gone: &dyn Fn() -> bool) -> anyhow::Result<(Info, Content, Solids, Option<Film>)> {
+fn load(path: &Path, page: u32, stage: Option<bool>, gone: &dyn Fn() -> bool) -> anyhow::Result<(Info, Content, Solids, Option<Film>)> {
     // Asked for after decoding: the drawing thread starts the GPU at the same time.
     let ready = || gpu().map_err(anyhow::Error::msg);
     if let Some(colors) = stage.filter(|_| loom_media::is_mesh(path)) {
@@ -486,7 +486,7 @@ fn load(path: &Path, stage: Option<bool>, gone: &dyn Fn() -> bool) -> anyhow::Re
         return Ok((info, Content::Mesh(ready()?.upload_mesh(&m)?), vec![], None));
     }
     if inside::is_ai(path) || inside::is_pur(path) {
-        let (info, d) = drawing(path, gone)?;
+        let (info, d) = drawing(path, page, gone)?;
         return Ok((info, Content::Tex(ready()?.upload_texture(d, false)?), vec![], None));
     }
     let d = loom_media::tex::decode(path, true)?;
@@ -502,7 +502,7 @@ fn load(path: &Path, stage: Option<bool>, gone: &dyn Fn() -> bool) -> anyhow::Re
 
 fn load_loop() {
     loop {
-        let (seq, path, keep) = {
+        let (seq, path, keep, page) = {
             let mut s = S.state.lock().unwrap();
             loop {
                 match s.job.take() {
@@ -512,7 +512,7 @@ fn load_loop() {
             }
         };
         let stage = S.state.lock().unwrap().stage.as_ref().map(|s| s.paint == Paint::Colors);
-        let r = std::panic::catch_unwind(|| load(&path, stage, &|| S.state.lock().unwrap().latest != seq)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+        let r = std::panic::catch_unwind(|| load(&path, page, stage, &|| S.state.lock().unwrap().latest != seq)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
         if S.state.lock().unwrap().latest != seq {
             continue;
         }

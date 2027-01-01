@@ -241,7 +241,7 @@ fn small(path: &Path, max: u32) -> Result<Decoded> {
         r => return r,
     };
     let start = std::time::Instant::now();
-    let page = pdf::first_page(path, max, &|| start.elapsed().as_secs() >= 60);
+    let page = pdf::page(path, 0, max, &|| start.elapsed().as_secs() >= 60);
     page.map(|p| inside::decoded(p.img)).map_err(|e| anyhow!("{none}（{e:#}）"))
 }
 

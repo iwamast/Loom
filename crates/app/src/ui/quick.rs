@@ -58,6 +58,8 @@ pub struct QuickLook {
     sought: Sought,
     zoom: f32,
     film: Running,
+    /// Which page of an Illustrator file, from 0.
+    page: u32,
     viewer: Option<Client>,
     _events: Option<Task<()>>,
     hwnd: isize,
@@ -77,6 +79,11 @@ impl QuickLook {
     #[cfg(test)]
     pub fn shown(&self) -> Option<(&str, &str)> {
         self.item.as_ref().map(|i| (i.from.as_str(), i.rel.as_str()))
+    }
+
+    #[cfg(test)]
+    pub fn page(&self) -> u32 {
+        self.page
     }
 
     #[cfg(test)]
@@ -157,6 +164,7 @@ impl Main {
                 if let Some(i) = q.item.as_mut().filter(|i| i.seq == seq) {
                     let t = q.opened_at.take().map_or(0, |t| t.elapsed().as_millis());
                     log(|| format!("quick look {} in {t} ms{}", i.rel, info.why.as_ref().map_or(String::new(), |w| format!(", only its small picture: {w}"))));
+                    q.page = info.at;
                     (q.film.on, q.film.frame) = (info.width > 0 && !info.takes.is_empty(), 1);
                     i.load = Load::Done(info);
                     q.show(true);
@@ -221,6 +229,7 @@ impl Main {
         let seq = self.quick.seq;
         self.quick.opened_at = Some(std::time::Instant::now());
         if !keep {
+            self.quick.page = 0;
             self.quick.sought = Sought::default();
         }
         let mut load = Load::Waiting;
@@ -240,11 +249,11 @@ impl Main {
                 self.quick.stage.paint = self.paint_of_models();
                 self.tell_quick();
             }
-            self.quick.send(&Cmd::Open { seq, path, keep });
+            self.quick.send(&Cmd::Open { seq, path, keep, page: self.quick.page });
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PATIENCE).await;
                 let _ = this.update(cx, |m, _| {
-                    if m.quick.item.as_ref().is_some_and(|i| i.seq == seq && matches!(i.load, Load::Waiting)) {
+                    if m.quick.item.as_ref().is_some_and(|i| i.seq == seq && matches!(i.load, Load::Waiting) && i.facts.is_none()) {
                         m.quick.show(false);
                     }
                 });
@@ -325,6 +334,32 @@ impl Main {
     fn film_by(&mut self, by: i32, cx: &mut Context<Self>) {
         if let Some(n) = self.film() {
             self.run_film(false, Some((self.quick.film.frame - 1 + by).rem_euclid(n) + 1), cx);
+        }
+    }
+
+    /// How many artboards there are to go through, also while the next one comes.
+    fn pages(&self) -> Option<u32> {
+        let i = self.quick.item.as_ref()?;
+        let info = match &i.load {
+            Load::Done(info) => info,
+            Load::Waiting => i.facts.as_ref()?,
+            _ => return None,
+        };
+        Some(info.pages).filter(|n| *n > 1)
+    }
+
+    /// The one that is seen stays until the next one is drawn.
+    fn page_by(&mut self, by: i32, cx: &mut Context<Self>) {
+        let (Some(n), Some(i)) = (self.pages(), self.quick.item.as_mut()) else { return };
+        let info = match &mut i.load {
+            Load::Done(info) => Some(std::mem::take(info)),
+            _ => i.facts.take(),
+        };
+        let (rel, from) = (i.rel.clone(), i.from.clone());
+        self.quick.page = (self.quick.page as i32 + by).rem_euclid(n as i32) as u32;
+        self.look_from(&from, &rel, true, cx);
+        if let Some(i) = self.quick.item.as_mut() {
+            i.facts = info;
         }
     }
 
@@ -480,8 +515,10 @@ impl Main {
             "]" => self.set_opts(|o| o.ev += 0.5, cx),
             "f" => self.quick.send(&Cmd::Fit),
             "p" if !e.is_held => self.play_film(cx),
-            "," => self.film_by(-1, cx),
-            "." => self.film_by(1, cx),
+            k @ ("," | ".") => {
+                let by = if k == "," { -1 } else { 1 };
+                if self.pages().is_some() { self.page_by(by, cx) } else { self.film_by(by, cx) }
+            }
             "1" => self.quick.send(&Cmd::ActualSize),
             _ => {}
         }
@@ -489,6 +526,7 @@ impl Main {
 
     pub(super) fn quick_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some((rel, message, info)) = self.quick.item.as_ref().map(|i| match &i.load {
+            Load::Waiting if i.facts.is_some() => (i.rel.clone(), None, i.facts.clone()),
             Load::Waiting => (i.rel.clone(), Some(("読み込み中…".to_string(), false)), None),
             Load::Done(info) => (i.rel.clone(), None, Some(info.clone())),
             Load::Failed(_) => (i.rel.clone(), Some((NO_PREVIEW.to_string(), true)), i.facts.clone()),
@@ -631,6 +669,16 @@ impl Main {
             if info.is_some_and(|i| i.small) {
                 help = words::SMALL_PICTURE;
             }
+            if let Some(n) = self.pages() {
+                let wide = s(n.to_string().len() as f32 * 14.5 + 26.0);
+                bar = bar.child(gap())
+                    .child(icon_button("page-back", "left", words::PAGE_BACK, false).on_click(cx.listener(|m, _, _, cx| m.page_by(-1, cx))))
+                    .child(div().flex_none().w(wide).flex().justify_center().font(t.mono.clone()).text_size(s(t.size_small)).text_color(rgb(t.item)).debug_selector(|| "pages".into()).child(listing::fill(words::FRAME, &[&(self.quick.page + 1), &n])))
+                    .child(icon_button("page-next", "right", words::PAGE_NEXT, false).on_click(cx.listener(|m, _, _, cx| m.page_by(1, cx))));
+                if matches!(self.quick.item.as_ref().map(|i| &i.load), Some(Load::Waiting)) {
+                    help = words::PAGE_COMES;
+                }
+            }
             if let Some(n) = self.film() {
                 let f = self.quick.film;
                 // As wide as it ever gets, so that nothing moves beside it.
@@ -684,7 +732,7 @@ impl Main {
             let mut v = match &i.tones {
                 Some(t) => tone_facts(t),
                 // Made of lines: it has as many pixels as somebody wants.
-                None if i.page.is_some() => page_facts(i.page.unwrap_or_default(), i.pages),
+                None if i.page.is_some() => page_facts(i.page.unwrap_or_default()),
                 None if i.small => vec![(words::RESOLUTION, format!("{} × {}", i.width, i.height))],
                 None => vec![(words::RESOLUTION, format!("{} × {}", i.width, i.height)), (words::BIT_DEPTH, depth(i.bits, i.float, i.channels)), (words::SPACE, "…".into())],
             };
@@ -733,7 +781,7 @@ impl Main {
             Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　T　テクスチャ　　U　UV", "W　ワイヤー", "F　視点を戻す", "Enter　3D ビューアで開く"],
             _ => &[],
         };
-        let film: &[&str] = if self.film().is_some() { &["P　再生・停止", ", .　前後のフレーム"] } else { &[] };
+        let film: &[&str] = if self.film().is_some() { &["P　再生・停止", ", .　前後のフレーム"] } else if self.pages().is_some() { &[words::PAGE_KEYS] } else { &[] };
         let turn: &[&str] = if self.quick_parts().is_some() { &["↑ ↓　セットの中の画像"] } else { &[] };
         let help: Vec<_> = help.iter().chain(film).chain(turn).chain(&["← →　前後のアセット", "Space / Esc　閉じる"]).copied().collect();
         // The picture is another window that nothing can be drawn over: the text stays in this column.
@@ -767,11 +815,9 @@ fn dimensions(s: [f32; 3], meters: bool) -> Vec<(&'static str, String)> {
     v
 }
 
-fn page_facts(size: [f32; 2], pages: u32) -> Vec<(&'static str, String)> {
+fn page_facts(size: [f32; 2]) -> Vec<(&'static str, String)> {
     let n = |v: f32| format!("{:.1}", v).trim_end_matches(".0").to_string();
-    let mut v = vec![(words::PAGE, listing::fill(words::PAGE_SIZE, &[&n(size[0]), &n(size[1])]))];
-    v.extend((pages > 1).then(|| (words::PAGES, listing::fill(words::PAGES_FIRST, &[&pages]))));
-    v
+    vec![(words::PAGE, listing::fill(words::PAGE_SIZE, &[&n(size[0]), &n(size[1])]))]
 }
 
 #[cfg(test)]
@@ -780,9 +826,8 @@ mod tests {
 
     #[test]
     fn pages_are_readable() {
-        let of = |s, n| page_facts(s, n).into_iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>();
-        assert_eq!(of([841.89, 1920.0], 1), ["アートボード 841.9 × 1920 pt"]);
-        assert_eq!(of([512.0, 512.0], 3), ["アートボード 512 × 512 pt", "アートボード数 3（1つ目を表示）"]);
+        let of = |s| page_facts(s).into_iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>();
+        assert_eq!(of([841.89, 1920.0]), ["アートボード 841.9 × 1920 pt"]);
     }
 
     #[test]
