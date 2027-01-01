@@ -1,38 +1,12 @@
-//! A person of 1.8 m to compare sizes with. The shape is part of the program (`person.bin`), without a texture.
-//!
-//! To put another one in its place, once, from the folder of this crate:
-//! `LOOM_PERSON=<model.fbx> cargo test -p loom-viewer make_person -- --ignored --nocapture`
-//! It is scaled to the height below, stands on the ground and looks towards +Z. The model itself is not needed later.
-//!
-//! With the feature `plain-person` a figure of simple shapes stands there instead, and `person.bin` is left out.
+//! A person of 1.8 m to compare sizes with, made of simple shapes.
 use loom_media::model::Corner;
 use std::sync::LazyLock;
 
 pub const HEIGHT: f32 = 1.8;
-/// Lengths are whole numbers of these.
-#[cfg(any(test, not(feature = "plain-person")))]
-const UNIT: f32 = 1.0 / 16384.0;
-
-/// Counts of points and of corners; then points (x, y, z, normal), and which point each corner is.
-#[cfg(not(feature = "plain-person"))]
-static DATA: &[u8] = include_bytes!("person.bin");
-
 /// Half of its width with the arms.
 pub static HALF: LazyLock<f32> = LazyLock::new(|| build().iter().fold(0.0, |a, c| a.max(c.pos[0].abs())));
 
-/// Triangles, with the feet at the origin and the face towards +Z.
-#[cfg(not(feature = "plain-person"))]
-pub fn build() -> Vec<Corner> {
-    let word = |i: usize| u32::from_le_bytes(DATA[i..i + 4].try_into().unwrap());
-    let half = |i: usize| u16::from_le_bytes([DATA[i], DATA[i + 1]]);
-    let (n, corners) = (word(0) as usize, word(4) as usize);
-    let at = |i: usize| half(i) as i16 as f32 * UNIT;
-    let point = |i: usize| Corner { pos: [at(i), half(i + 2) as f32 * UNIT, at(i + 4)], nrm: word(i + 6) };
-    (0..corners).map(|i| point(8 + half(8 + n * 10 + i * 2) as usize * 10)).collect()
-}
-
 /// Rounded sticks: from, its radius, to, its radius, how deep it is for its width. Those beside the middle are there twice.
-#[cfg(feature = "plain-person")]
 #[rustfmt::skip]
 const STICKS: &[([f32; 3], f32, [f32; 3], f32, f32)] = &[
     ([0.0, 1.66, 0.01], 0.085, [0.0, 1.70, 0.01], 0.10, 1.0),      // head
@@ -49,7 +23,6 @@ const STICKS: &[([f32; 3], f32, [f32; 3], f32, f32)] = &[
 ];
 
 /// Triangles, with the feet at the origin and the face towards +Z.
-#[cfg(feature = "plain-person")]
 pub fn build() -> Vec<Corner> {
     use glam::Vec3;
     const AROUND: usize = 24;
@@ -104,45 +77,5 @@ mod tests {
         // Closed: the triangles hold a volume, that of a person.
         let volume: f32 = v.chunks(3).map(|t| Vec3::from(t[0].pos).dot(Vec3::from(t[1].pos).cross(t[2].pos.into())) / 6.0).sum();
         assert!((0.05..0.12).contains(&volume), "{volume}");
-        #[cfg(not(feature = "plain-person"))]
-        assert!(DATA.len() < 1 << 20);
-    }
-
-    #[test]
-    #[ignore]
-    fn make_person() {
-        let m = loom_media::model::load(std::env::var("LOOM_PERSON").unwrap().as_ref()).unwrap();
-        let k = HEIGHT / (m.max.y - m.min.y);
-        println!("{} m high, times {k}; {} triangles", m.max.y - m.min.y, m.triangles);
-        let foot = Vec3::new((m.min.x + m.max.x) * 0.5, m.min.y, (m.min.z + m.max.z) * 0.5);
-        let (mut points, mut index) = (std::collections::HashMap::new(), vec![]);
-        let mut all = vec![];
-        for p in &m.parts {
-            let mesh = &m.meshes[p.mesh as usize];
-            // Normals stay as they are: parts are expected to be only moved and scaled evenly.
-            let (_, turn, _) = p.world.to_scale_rotation_translation();
-            assert!(turn.angle_between(glam::Quat::IDENTITY) < 1e-3, "a part is turned: freeze its transform first");
-            for c in &m.corners[mesh.first as usize..(mesh.first + mesh.count) as usize] {
-                let q = ((p.world.transform_point3(c.pos.into()) - foot) * k / UNIT).round();
-                // Without the bits for edges.
-                let key = (q.x as i16, q.y as u16, q.z as i16, c.nrm & 0x0fff_ffff);
-                index.push(*points.entry(key).or_insert_with(|| {
-                    all.push(key);
-                    u16::try_from(all.len() - 1).expect("too many points")
-                }));
-            }
-        }
-        let mut out = vec![];
-        out.extend((all.len() as u32).to_le_bytes());
-        out.extend((index.len() as u32).to_le_bytes());
-        for (x, y, z, n) in &all {
-            out.extend(x.to_le_bytes());
-            out.extend(y.to_le_bytes());
-            out.extend(z.to_le_bytes());
-            out.extend(n.to_le_bytes());
-        }
-        out.extend(index.iter().flat_map(|i| i.to_le_bytes()));
-        println!("{} points, {} bytes", all.len(), out.len());
-        std::fs::write(concat!(env!("CARGO_MANIFEST_DIR"), "/src/person.bin"), out).unwrap();
     }
 }

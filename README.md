@@ -96,6 +96,18 @@ Maya のシェルフのように、フォルダ、アセット、アプリを自
 
 開発者はソース変更を `main` に push し、Actions のビルドと実行ファイル更新コミットの完了を確認します。ビルドに失敗した場合は前の実行ファイルが残ります。Actions から `main` へのコミットが許可されている必要があります。非公開リポジトリの場合はテスターにアクセス権を付与してください。
 
-自分の PC で試すビルドは `cargo build --release --locked --workspace` です。**この方法で作った実行ファイルは人に渡さず、コミットもしないでください。** 配布してよいか未確認の人型が入り、Visual C++ ランタイムとライセンス表示が付きません。人に渡すものは `python tools/release/pack.py` で作ります（結果は `target/dist`）。GitHub Actions も同じものを使います。
+自分の PC で試すビルドは `cargo build --release --locked --workspace` です。**この方法で作った実行ファイルは人に渡さず、コミットもしないでください。** Visual C++ ランタイムとライセンス表示が付かず、PC のユーザー名が残ります。人に渡すものは `python tools/release/pack.py` で作ります（結果は `target/dist`）。GitHub Actions も同じものを使います。
 
 テスト版の実行ファイルは Git で管理されるため、ローカルビルド後に GitHub Desktop に変更が表示されることがあります。
+
+## インストーラ
+
+1. `Cargo.toml` の `version` を上げ、`cargo check --workspace` で `Cargo.lock` も合わせて `main` に入れます。
+2. GitHub の **Actions → Release as a draft → Run workflow** を実行します。ビルド、インストーラの作成、動作の確認が終わると、下書きの Release ができます。
+3. 下書きを確認して公開します。公開するまで、ほかの人には見えません。
+
+インストーラは、いま使っているユーザーだけに入り、管理者の権限は要りません。更新するときは、動いている Loom を閉じてから入れ替えます。アンインストールしても、設定とタグは残ります。
+
+## ライセンス
+
+[MIT](LICENSE.txt)。使っているライブラリには、それぞれのライセンスが適用されます。

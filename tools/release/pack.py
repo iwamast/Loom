@@ -1,6 +1,6 @@
 """Builds the programs for others: python tools/release/pack.py
 
-The C runtime is inside the programs, paths of this computer are not, and the person of the 3D viewer is the plain one.
+The C runtime is inside the programs, and paths of this computer are not.
 Everything goes to target/dist.
 """
 import json, os, re, shutil, subprocess
@@ -26,7 +26,7 @@ def build():
     env = {**os.environ, "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags)}
     # The same folder names for C, which writes them down where something is asserted.
     env["CFLAGS"] = f"/d1trimfile:{Path.home()}\\"
-    subprocess.run(["cargo", "build", "--release", "--locked", "--features", "loom-viewer/plain-person", "--target-dir", "target"], cwd=ROOT, env=env, check=True)
+    subprocess.run(["cargo", "build", "--release", "--locked", "--target-dir", "target"], cwd=ROOT, env=env, check=True)
 
 
 def licenses():
@@ -60,6 +60,7 @@ def main():
         assert Path.home().name.encode() + b"\\" not in data, f"{e} names a folder of this computer"
         shutil.copy2(ROOT / "target/release" / e, dist / e)
     (dist / "THIRD_PARTY_LICENSES.txt").write_text(licenses(), "utf-8")
+    shutil.copy2(ROOT / "LICENSE.txt", dist / "LICENSE.txt")
     shutil.copy2(Path(out("rustc", "--print", "sysroot").strip()) / "share/doc/rust/COPYRIGHT-library.html", dist / "RUST_LIBRARY_LICENSES.html")
     print(dist)
 

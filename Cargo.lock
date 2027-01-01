@@ -2871,7 +2871,7 @@ dependencies = [
 
 [[package]]
 name = "loom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -2896,7 +2896,7 @@ dependencies = [
 
 [[package]]
 name = "loom-catalog"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "notify",
@@ -2909,7 +2909,7 @@ dependencies = [
 
 [[package]]
 name = "loom-files"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "serde",
@@ -2922,7 +2922,7 @@ dependencies = [
 
 [[package]]
 name = "loom-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2940,7 +2940,7 @@ dependencies = [
 
 [[package]]
 name = "loom-thumbnailer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "loom-viewer"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytemuck",
