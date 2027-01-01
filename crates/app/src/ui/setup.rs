@@ -1,6 +1,6 @@
 //! The settings, in a tab of their own. Every change counts and is saved at once.
 use super::dialog::tick_box;
-use super::frame::{band, button, icon_button, text};
+use super::frame::{button, icon_button, text};
 use super::sidebar::Section;
 use super::*;
 use crate::keys::{FIXED, GROUPS, Refused, command, written};
@@ -88,8 +88,33 @@ pub(super) fn way(d: Stateful<Div>) -> Stateful<Div> {
     d.tab_index(0).focus_visible(|x| x.border_color(rgb(th().focus)))
 }
 
-pub(super) fn head(title: &'static str) -> Div {
-    band(title).px(s(12.0)).mt(s(6.0))
+/// Above each part of a page: larger than what it is about, and much nearer to it than to what comes before.
+pub(super) fn head(title: impl Into<SharedString>) -> Div {
+    let t = th();
+    div().flex_none().flex().items_center().gap(s(8.0)).min_h(s(26.0)).mt(s(20.0)).text_size(s(15.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(text(title).min_w_0())
+}
+
+/// On pages whose parts belong to no larger ones a line says where each begins.
+pub(super) fn lined(d: Div) -> Div {
+    d.mt(s(16.0)).pt(s(12.0)).border_t_1().border_color(rgb(th().raised_edge))
+}
+
+/// Whether the parts of a page belong to larger ones.
+fn chapters(p: Page) -> bool {
+    matches!(p, Page::Look | Page::Sections)
+}
+
+/// Several parts that belong together.
+fn chapter(title: &'static str, parts: Div) -> Div {
+    let t = th();
+    div().mt(s(24.0)).flex().flex_col()
+        .child(div().flex().items_center().gap(s(10.0)).text_size(s(t.size)).font_weight(FontWeight::BOLD).text_color(rgb(t.heading)).child(div().flex_none().child(title)).child(div().flex_1().h(px(1.0)).bg(rgb(t.popup_edge))))
+        .child(parts.flex().flex_col().gap(s(8.0)).mt(s(-8.0)))
+}
+
+/// What puts everything above it back.
+pub(super) fn at_end(b: Stateful<Div>) -> Div {
+    div().flex().justify_end().child(b)
 }
 
 pub(super) fn say(t: impl Into<SharedString>) -> Div {
@@ -160,10 +185,24 @@ fn put_scene(l: &mut Look, gradient: bool, scene: &str) {
     l.accent = own(l).unwrap_or(l.accent);
 }
 
+/// In the middle, and as wide on every page, so that nothing jumps from one to the next.
+fn across(narrow: bool, child: Div) -> Div {
+    div().w_full().flex().justify_center().px(s(if narrow { 12.0 } else { 24.0 })).child(child.w_full().max_w(s(760.0)))
+}
+
 impl Main {
     /// A title with its explanation behind the "?" at the right end.
     pub(super) fn head_help(&self, title: &'static str, id: &'static str, lines: &[&str], cx: &mut Context<Self>) -> Div {
-        head(title).pr(s(4.0)).child(self.help_in(id, title, lines, 320.0, true, cx))
+        self.head_in(title, id, lines, false, cx)
+    }
+
+    /// `here`: it is about the open project only, among others that are about all.
+    pub(super) fn head_in(&self, title: &'static str, id: &'static str, lines: &[&str], here: bool, cx: &mut Context<Self>) -> Div {
+        let t = th();
+        let whole = self.setup.as_ref().is_some_and(|x| chapters(x.page));
+        let mark = here.then(|| div().flex_none().px(s(7.0)).py(s(1.0)).rounded(s(t.r_button)).border_1().border_color(rgb(t.raised_edge)).text_size(s(t.size_small)).font_weight(FontWeight::NORMAL).text_color(rgb(t.item)).child("このプロジェクト"));
+        let d = head(title).pr(s(4.0)).children(mark).child(div().flex_1()).child(self.help_in(id, title, lines, 320.0, true, cx));
+        if whole { d } else { lined(d) }
     }
 
     pub(super) fn setup_front(&self) -> bool {
@@ -397,10 +436,11 @@ impl Main {
         let scroll = self.setup.as_ref().unwrap().scroll.clone();
         div().flex_1().min_h_0().w_full().flex().bg(rgb(t.pane)).border_1().border_color(rgb(t.pane_edge)).rounded(s(t.r_pane)).overflow_hidden().text_size(s(t.size))
             .child(list)
-            .child(div().id("setup-page").flex_1().min_w_0().h_full().overflow_y_scroll().track_scroll(&scroll)
-                .child(div().w_full().flex().justify_center().px(s(if narrow { 12.0 } else { 24.0 })).child(div().w_full().max_w(s(if page == Page::Menus { 1000.0 } else { 760.0 })).py(s(16.0)).flex().flex_col().gap(s(8.0))
-                    .child(div().text_size(s(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(title))
-                    .child(body.flex().flex_col().gap(s(8.0))))))
+            .child(div().flex_1().min_w_0().h_full().flex().flex_col()
+                // It stays while the page is scrolled. Its line is that of the first part, too.
+                .child(div().flex_none().pt(s(16.0)).pb(s(8.0)).border_b_1().border_color(rgb(t.pane_edge)).child(across(narrow, div().text_size(s(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)).child(title))))
+                .child(div().id("setup-page").flex_1().min_h_0().w_full().overflow_y_scroll().track_scroll(&scroll)
+                    .child(across(narrow, body.when(!chapters(page), |d| d.mt(s(-16.0) - px(1.0))).pb(s(24.0)).flex().flex_col().gap(s(8.0))))))
     }
 
     fn page_sections(&self, cx: &mut Context<Self>) -> Div {
@@ -423,7 +463,7 @@ impl Main {
         }))).collect();
         let common = !self.set.remember.has(Seen::Columns);
         let about = if common { "いまは列が全フォルダ共通の設定なので、ここでの変更はすべてのフォルダに効きます。" } else { "ここで決めるのは、まだ自分の列を持たないフォルダの列です。フォルダごとに変えた列は、そのまま残ります。" };
-        div()
+        let lists = div()
             .child(self.head_help("一覧の列", "columns-help", &[about, "ドラッグするか、選んで Alt+↑↓ で並べ替えられます。", "フォルダごとに変えるには、リストの見出しをドラッグするか、右クリックします。幅は、見出しの境目をドラッグして変えます。ダブルクリックで中身に合います。", "列がペインの幅に入りきらないときは、Shift を押しながらホイールで横に動かせます。", "「初期の列と幅に戻す」は、チェックも最初の 4 つに戻します。"], cx))
             .child(div().flex().flex_col().children(columns))
             .child(div().flex().justify_end().child(plain("columns-reset", "初期の列と幅に戻す").on_click(cx.listener(|m, _, _, cx| m.reset_list(cx)))))
@@ -435,6 +475,13 @@ impl Main {
                 "オフにすると、形だけを灰色で出します。切り替えると、モデルのサムネイルを作り直します。",
             ], cx))
             .child(tick("dress-models", "マテリアルを付けて表示", !self.set.gray_models).debug_selector(|| "dress-models".into()).on_click(cx.listener(|m, _, _, cx| m.dress_models(m.set.gray_models, cx))))
+            .child(self.head_help("隠しファイル", "hidden-help", &[
+                "Windows のプロパティで「隠しファイル」になっているものです。Git が作る .git フォルダも、ふつうはこれです。",
+                "オフのあいだは中も読まないので、一覧・検索・タグの集計のどれにも出ません。",
+                "オンにしても、Windows が使うファイル（$RECYCLE.BIN、desktop.ini、Thumbs.db など）は出しません。エクスプローラーと同じです。",
+            ], cx))
+            .child(tick("hidden", "隠しファイルとフォルダを表示", self.set.hidden).on_click(cx.listener(|m, _, _, cx| m.show_hidden(!m.set.hidden, cx))));
+        let side = div()
             .child(self.head_help("サイドバーに表示する欄", "sections-help", &["ドラッグするか、選んで Alt+↑↓ で並べ替えられます。サイドバーの見出しでも、同じように入れ替えられます。"], cx))
             .child(div().flex().flex_col().children(rows))
             .child(self.head_help("フォルダツリー", "tree-help", &[
@@ -454,14 +501,17 @@ impl Main {
                 m.reveal();
                 m.build_tree();
                 m.save_set(cx);
-            })))
-            .child(self.head_help("隠しファイル", "hidden-help", &[
-                "Windows のプロパティで「隠しファイル」になっているものです。Git が作る .git フォルダも、ふつうはこれです。",
-                "オフのあいだは中も読まないので、一覧・検索・タグの集計のどれにも出ません。",
-                "オンにしても、Windows が使うファイル（$RECYCLE.BIN、desktop.ini、Thumbs.db など）は出しません。エクスプローラーと同じです。",
-            ], cx))
-            .child(tick("hidden", "隠しファイルとフォルダを表示", self.set.hidden).on_click(cx.listener(|m, _, _, cx| m.show_hidden(!m.set.hidden, cx))))
-            .text_color(rgb(t.item))
+            })));
+        let bars = div()
+            .child(self.head_help("レイアウト", "layout-help", &["ペインのツールバーと下部バーの項目を、並べ替えたり外したりできます。"], cx))
+            .child(div().flex().child(plain("arrange", "レイアウトを編集…").when(self.open.is_none(), |d| d.opacity(0.35)).on_click(cx.listener(|m, _, _, cx| {
+                if m.open.is_some() {
+                    m.leave_setup();
+                    m.arranging = true;
+                }
+                cx.notify();
+            }))));
+        div().child(chapter("一覧", lists)).child(chapter("サイドバー", side)).child(chapter("ツールバー", bars)).text_color(rgb(t.item))
     }
 
     /// With their materials, or only their shape.
@@ -512,31 +562,24 @@ impl Main {
                 .child(div().mt(s(4.0)).flex().justify_between().text_size(s(t.size_list)).text_color(rgb(if on { t.strong } else { t.item })).child(name).when(on, |d| d.child("✓")))
                 .on_click(cx.listener(move |m, _, w, cx| m.restyle(|l| put_scene(l, true, id), w, cx)))
         }).collect::<Vec<_>>();
-        div()
-            .child(head("背景の色")).child(cards().children(tints))
-            .child(band(title).px(s(12.0)).mt(s(6.0))).child(div().flex().flex_wrap().items_center().gap(s(4.0)).children(accents).child(self.accent_button(cx)).child(div().pl(s(8.0)).quiet(t.dim).child(accent)))
+        let colors = div()
             .child(self.head_help("ウィンドウの背景", "ground-help", &["単色は、ふつうの塗りつぶしです。", "グラデーションにすると、サイドバーが背景になじみます。", "名前のついたものは、その場所をイメージした配色です。選ぶと、アクセントの色もその配色に変わります（あとから変えられます）。"], cx)).child(cards()
                 .child(pick("solid", !look.gradient, "単色", |l| put_scene(l, false, ""), cx))
                 .child(pick("gradient", look.gradient && theme::scene(look).is_none(), "グラデーション", |l| put_scene(l, true, ""), cx)))
             .child(cards().children(scenes))
-            .child(self.head_help("操作中のペイン", "mark-help", &["2 つに分けたとき、キーボードで操作している方のペインにつける印です。", "上辺の線は、ペインの上部に色の線を出します。枠は、ペイン全体を色の枠で囲みます。"], cx)).child(cards()
-                .child(pick("mark-top", !look.frame, "上辺の線", |l| l.frame = false, cx))
-                .child(pick("mark-frame", look.frame, "枠", |l| l.frame = true, cx)))
-            .child(head("角の丸み")).child(cards().children(corners))
+            .child(head("色味")).child(cards().children(tints))
+            .child(head(title)).child(div().flex().flex_wrap().items_center().gap(s(4.0)).children(accents).child(self.accent_button(cx)).child(div().pl(s(8.0)).quiet(t.dim).child(accent)));
+        let sizes = div()
             .child(self.head_help("フォント", "font-help", &["「未インストール」のフォントは、Windows に入れてからアプリを起動し直すと選べます。"], cx)).child(cards().children(fonts))
             .child(head("拡大率")).child(cards().children(scales))
-            .child(self.head_help("一覧の密度", "density-help", &["サイドバーとリストの行間です。コンパクトは詰めて多く表示し、ゆったりは広げます。"], cx)).child(cards().children(density))
-            .child(self.head_help("レイアウト", "layout-help", &["ペインのツールバーと下部バーの項目を、並べ替えたり外したりできます。"], cx))
-            .child(div().flex().flex_wrap().items_center().gap(s(8.0))
-                .child(plain("arrange", "レイアウトを編集…").when(self.open.is_none(), |d| d.opacity(0.35)).on_click(cx.listener(|m, _, _, cx| {
-                    if m.open.is_some() {
-                        m.leave_setup();
-                        m.arranging = true;
-                    }
-                    cx.notify();
-                }))))
-            .child(div().pt(s(10.0)).flex().flex_wrap().items_center().gap(s(8.0))
-                .child(plain("look-reset", "テーマを初期設定に戻す").on_click(cx.listener(|m, _, w, cx| m.restyle(|l| *l = Look::default(), w, cx)))))
+            .child(self.head_help("一覧の密度", "density-help", &["サイドバーとリストの行間です。コンパクトは詰めて多く表示し、ゆったりは広げます。"], cx)).child(cards().children(density));
+        let shapes = div()
+            .child(head("角の丸み")).child(cards().children(corners))
+            .child(self.head_help("操作中のペイン", "mark-help", &["2 つに分けたとき、キーボードで操作している方のペインにつける印です。", "上辺の線は、ペインの上部に色の線を出します。枠は、ペイン全体を色の枠で囲みます。"], cx)).child(cards()
+                .child(pick("mark-top", !look.frame, "上辺の線", |l| l.frame = false, cx))
+                .child(pick("mark-frame", look.frame, "枠", |l| l.frame = true, cx)));
+        div().child(chapter("色", colors)).child(chapter("文字と大きさ", sizes)).child(chapter("形", shapes))
+            .child(at_end(plain("look-reset", "テーマを初期設定に戻す").on_click(cx.listener(|m, _, w, cx| m.restyle(|l| *l = Look::default(), w, cx)))).mt(s(24.0)))
     }
 
     pub(super) fn part_memory(&self, cx: &mut Context<Self>) -> Div {
@@ -560,7 +603,7 @@ impl Main {
                 div().min_h(s(30.0)).px(s(8.0)).flex().items_center().gap(s(8.0)).child(div().w(s(190.0)).flex_none().child(name)).child(div().flex_1().min_w_0().quiet(t.dim).child(from))
                     .when(own && each, |d| d.child(plain(("forget", i), if dir.is_empty() { "設定を消す" } else { "親の設定に戻す" }).on_click(cx.listener(move |m, _, _, cx| m.forget_view(k, cx)))))
             });
-            div().flex().flex_col().gap(s(4.0)).child(div().px(s(8.0)).pt(s(4.0)).flex().gap(s(8.0)).child(div().flex_none().quiet(t.dim).child("いま開いているフォルダ")).child(div().flex_1().min_w_0().text_color(rgb(t.strong)).child(self.place_text(&dir)))).children(first).children(rows)
+            div().ml(s(24.0)).mt(s(4.0)).flex().flex_col().gap(s(4.0)).child(div().px(s(8.0)).pt(s(4.0)).flex().gap(s(8.0)).child(div().flex_none().quiet(t.dim).child("いま開いているフォルダ")).child(div().flex_1().min_w_0().text_color(rgb(t.strong)).child(self.place_text(&dir)))).children(first).children(rows)
         });
         div()
             .child(self.head_help("フォルダごとに記憶する項目", "memory-help", &[
@@ -580,13 +623,13 @@ impl Main {
         let x = self.setup.as_ref().unwrap();
         let key = |k: &str| div().flex_none().h(s(22.0)).px(s(8.0)).flex().items_center().rounded(s(t.r_button)).bg(rgb(t.key)).border_1().border_color(rgb(t.pill_edge)).text_size(s(t.size_list)).text_color(rgb(t.item)).child(k.to_string());
         let row = |name: &'static str| div().min_h(s(34.0)).px(s(8.0)).flex().items_center().gap(s(6.0)).child(div().flex_1().min_w_0().child(name));
-        let mut out = div()
-            .child(div().flex().child(plain("keys-reset", "すべて初期設定に戻す").on_click(cx.listener(|m, _, _, cx| {
-                m.set.keys.reset();
-                m.set_key("", "", cx);
-            }))).child(self.help("keys-help", "ショートカットの変え方", &["「変更」を押してから、使いたいキーを押してください（Esc でやめる）。", "文字だけのキーは、文字を入力しているあいだは働きません。"], cx)));
-        for (title, list) in GROUPS {
-            out = out.child(head(title));
+        let mut out = div();
+        for (i, (title, list)) in GROUPS.into_iter().enumerate() {
+            out = out.child(if i == 0 {
+                self.head_help(title, "keys-help", &["「変更」を押してから、使いたいキーを押してください（Esc でやめる）。", "文字だけのキーは、文字を入力しているあいだは働きません。"], cx)
+            } else {
+                lined(head(title))
+            });
             for c in list {
                 let id = c.id;
                 let waits = x.record.as_ref().is_some_and(|r| r.0 == id);
@@ -610,11 +653,14 @@ impl Main {
                 });
             }
         }
-        out = out.child(head("変更できないキー"));
+        out = out.child(lined(head("変更できないキー")));
         for (name, keys) in FIXED {
             out = out.child(row(name).children(keys.split(' ').map(key).collect::<Vec<_>>()));
         }
-        out.text_color(rgb(t.item))
+        out.child(at_end(plain("keys-reset", "すべて初期設定に戻す").on_click(cx.listener(|m, _, _, cx| {
+            m.set.keys.reset();
+            m.set_key("", "", cx);
+        }))).mt(s(24.0))).text_color(rgb(t.item))
     }
 
     fn first_key(&mut self, id: &'static str, cx: &mut Context<Self>) {

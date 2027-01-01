@@ -119,7 +119,7 @@ impl Main {
 
     pub(super) fn page_project(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         let t = th();
-        let (Some(o), Some(x)) = (&self.open, &self.setup) else { return div().child(say("プロジェクトを開くと設定できます")) };
+        let (Some(o), Some(x)) = (&self.open, &self.setup) else { return div().child(say("プロジェクトを開くと設定できます").mt(s(32.0))) };
         let root = o.project.root.to_string_lossy().into_owned();
         let row = |name: &'static str| div().flex().flex_wrap().items_center().gap(s(10.0)).child(div().w(s(110.0)).flex_none().child(name));
         let typed = x.variable.read(cx).text().trim().trim_start_matches('$').to_string();
@@ -127,7 +127,7 @@ impl Main {
         let wrong = !typed.is_empty() && example.is_none();
         let copy = root.clone();
         div()
-            .child(self.head_help("プロジェクト", "project-help", &[
+            .child(self.head_help("名前と変数", "project-help", &[
                 "プロジェクト名を空にすると、フォルダの名前を使います。",
                 "変数名は、Maya や Houdini でルートを表す環境変数の名前です。半角の英数字と _ が使えます（先頭は数字以外）。",
                 "cliotheca.project.json は、プロジェクトを共有する全員が使うファイルです。保存を押したときだけ、プロジェクト名と変数名の行を書き換え、ほかの内容は残します。バージョン管理を使っている場合は、ほかのファイルと同じように登録してください。",
@@ -153,8 +153,9 @@ impl Main {
                 }
                 None => say("変数名を入れると、ここに例が出ます"),
             })
-            .child(self.ends_section(window, cx))
             .child(self.light_section(cx))
+            // The longest one, which would hide what comes after it.
+            .child(self.ends_section(window, cx))
             .text_color(rgb(t.item))
     }
 
@@ -507,7 +508,7 @@ impl Main {
                 .child(setup::way(button("list-pick", "選び直す…")).on_click(cx.listener(|m, _, w, cx| m.pick_list(w, cx))))
                 .child(setup::way(icon_button("list-off", "close", "使うのをやめる（ファイルは残ります）", false).border_1().border_color(rgba(0))).on_click(cx.listener(|m, _, _, cx| m.exclude_by(None, cx)))),
         };
-        div().mt(s(8.0)).pt(s(8.0)).border_t_1().border_color(rgb(t.raised_edge)).flex().flex_col().gap(s(4.0))
+        div().mt(s(8.0)).flex().flex_col().gap(s(4.0))
             .child(div().flex().items_center().gap(s(4.0)).child(div().px(s(8.0)).child("テキストファイルで指定"))
                 .child(self.help("list-help", "テキストファイルで指定", &[".gitignore と同じ書き方のテキストファイルを使えます。.gitignore や .p4ignore を、そのまま選ぶこともできます。", "1 行に 1 つ書きます。# で始まる行は説明です。", "Saved/ は、どこにあるその名前のフォルダも、中身ごと除外します。先頭に / を付けると、そのファイルがあるフォルダからの場所になります。", "* ? [0-9] ** が使えます。! で始まる行は、除外したものを元に戻します（除外したフォルダの中のものは戻せません）。", "ファイルを保存すると、数秒で一覧に反映されます。上で追加した名前とは、両方が効きます。"], cx)))
             .child(row.px(s(8.0)))
@@ -563,7 +564,7 @@ impl Main {
         let none = rows.is_empty().then(|| say("まだありません").px(s(8.0)));
         let shared = (!o.project.shared.ignore.is_empty()).then(|| say(format!("プロジェクトの共有設定でも除外しています: {}", o.project.shared.ignore.join("、"))).px(s(8.0)));
         div()
-            .child(self.head_help("除外するフォルダと名前", "exclude-help", &["除外したものは、自分の一覧にも検索にも出なくなります。ファイルやタグは消えず、除外をやめると元どおりに出ます。", "名前を追加すると、同じ名前のファイルとフォルダをすべて除外します。", "ワイルドカードが使えます。* は何文字でも、? は 1 文字に当てはまります（例: *.tmp、*_backup*、v??）。", "/ を入れると、プロジェクトのルートからの場所になります。** は、何階層でも当てはまります（例: /Env/*/Old、/Env/**/*.bak）。", "最初から除外しているものはありません。Windows で「隠しファイル」になっているもの（.git など）は、除外とは別に、「表示」の「隠しファイルとフォルダを表示」がオフのあいだ出しません。"], cx))
+            .child(self.head_in("除外するフォルダと名前", "exclude-help", &["除外したものは、自分の一覧にも検索にも出なくなります。ファイルやタグは消えず、除外をやめると元どおりに出ます。", "名前を追加すると、同じ名前のファイルとフォルダをすべて除外します。", "ワイルドカードが使えます。* は何文字でも、? は 1 文字に当てはまります（例: *.tmp、*_backup*、v??）。", "/ を入れると、プロジェクトのルートからの場所になります。** は、何階層でも当てはまります（例: /Env/*/Old、/Env/**/*.bak）。", "最初から除外しているものはありません。Windows で「隠しファイル」になっているもの（.git など）は、除外とは別に、「表示」の「隠しファイルとフォルダを表示」がオフのあいだ出しません。"], true, cx))
             .children(rows).children(none).children(shared)
             .child(div().flex().flex_wrap().items_center().gap(s(6.0)).child(field(&x.skip, window, cx)).child(plain("exclude", "名前を追加").on_click(cx.listener(|m, _, _, cx| m.exclude_typed(cx)))).child(plain("exclude-dir", "フォルダを選ぶ…").on_click(cx.listener(|m, _, w, cx| m.pick_excluded(w, cx)))))
             .child(self.part_list(cx))
@@ -574,7 +575,7 @@ impl Main {
             return div();
         }
         div()
-            .child(self.head_help("ファイル一覧とサムネイル", "again-help", &["再読み込み: ファイルの一覧を、フォルダからもう一度読み込みます。", "サムネイルの再生成: いま開いているプロジェクトのサムネイルを、すべて生成し直します。少し時間がかかりますが、その間も使えます。", "どちらも、タグ・お気に入りなどは消えません。"], cx))
+            .child(self.head_in("ファイル一覧とサムネイル", "again-help", &["再読み込み: ファイルの一覧を、フォルダからもう一度読み込みます。", "サムネイルの再生成: いま開いているプロジェクトのサムネイルを、すべて生成し直します。少し時間がかかりますが、その間も使えます。", "どちらも、タグ・お気に入りなどは消えません。"], true, cx))
             .child(div().flex().flex_wrap().items_center().gap(s(6.0))
                 .child(plain("index-again", "再読み込み").on_click(cx.listener(|m, _, _, cx| {
                     if let Some(o) = &m.open {

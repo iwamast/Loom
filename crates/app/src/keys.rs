@@ -17,7 +17,11 @@ const fn c(id: &'static str, name: &'static str, key: &'static str, anywhere: bo
 }
 
 /// The commands whose keys can be changed, in groups.
-pub const GROUPS: [(&str, &[Command]); 4] = [
+pub const GROUPS: [(&str, &[Command]); 5] = [
+    ("全体", &[
+        c("settings", "設定を開く", "Ctrl+,", true),
+        c("help", "「？」の説明を開く（もう一度で次へ）", "F1", true),
+    ]),
     ("検索と移動", &[
         c("search-folder", "このフォルダを検索", "Ctrl+F", true),
         c("search-below", "サブフォルダも検索", "Ctrl+Shift+F", true),
@@ -25,10 +29,15 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
         c("back", "戻る（ペインごとの履歴）", "Alt+←", true),
         c("forward", "進む", "Alt+→", true),
         c("up", "上のフォルダへ", "Alt+↑", true),
-        c("close-tab", "タブを閉じる", "Ctrl+W", true),
+    ]),
+    ("タブとペイン", &[
         c("new-tab", "タブを追加", "Ctrl+T", true),
-        c("settings", "設定を開く", "Ctrl+,", true),
-        c("help", "「？」の説明を開く（もう一度で次へ）", "F1", true),
+        c("close-tab", "タブを閉じる", "Ctrl+W", true),
+        c("split-h", "左右に分割", "Ctrl+Shift+H", true),
+        c("split-v", "上下に分割", "Ctrl+Shift+J", true),
+        c("apart", "別々のタブに分ける", "", true),
+        c("close-pane", "ペインを閉じる", "Ctrl+Shift+W", true),
+        c("other-pane", "もう一方のペインへ", "F6", true),
     ]),
     ("アセット", &[
         c("quick", "クイックルック", "Space", false),
@@ -58,13 +67,6 @@ pub const GROUPS: [(&str, &[Command]); 4] = [
         c("filters", "フィルタを出す／隠す", "Ctrl+Shift+L", true),
         c("refresh", "最新の状態に更新", "F5", true),
         c("star", "開いているフォルダをお気に入りに追加／外す", "Ctrl+Shift+D", true),
-    ]),
-    ("ペイン", &[
-        c("split-h", "左右に分割", "Ctrl+Shift+H", true),
-        c("split-v", "上下に分割", "Ctrl+Shift+J", true),
-        c("apart", "別々のタブに分ける", "", true),
-        c("close-pane", "ペインを閉じる", "Ctrl+Shift+W", true),
-        c("other-pane", "もう一方のペインへ", "F6", true),
     ]),
 ];
 
