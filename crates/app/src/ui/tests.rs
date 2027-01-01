@@ -8,6 +8,8 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+mod pack;
+
 const PREFIX: &str = "clio-ui-test-";
 
 struct Ui<'a> {

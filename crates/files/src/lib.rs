@@ -3,6 +3,7 @@
 pub mod archive;
 pub mod bin;
 pub mod clip;
+pub mod fresh;
 pub mod ops;
 pub mod win;
 

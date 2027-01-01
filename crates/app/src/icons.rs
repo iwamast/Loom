@@ -14,6 +14,7 @@ const ICONS: &[(&str, &str, &str)] = &[
     ("spaces", "2", r#"<path d="M3 9h18v11H3zM6 6h12M9 3h6"/>"#),
     ("plus", "2.2", r#"<path d="M12 5v14M5 12h14"/>"#),
     ("up", "2", r#"<path d="M12 19V5M5 12l7-7 7 7"/>"#),
+    ("pack", "1.8", r#"<path d="M3 5h5M3 12h5M3 19h5"/><path d="M8 5c4 0 3 7 6 7M8 12h6M8 19c4 0 3-7 6-7"/><rect x="14" y="8" width="7" height="8" rx="1"/>"#),
     ("filter", "2", r#"<path d="M3 5h18l-7 8v6l-4-2v-4z"/>"#),
     ("sort", "2", r#"<path d="M7 4v16M3 16l4 4 4-4M13 6h8M13 11h6M13 16h4"/>"#),
     ("grid", "2", r#"<rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/>"#),

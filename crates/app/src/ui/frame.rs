@@ -330,6 +330,7 @@ impl Main {
             )
             .child(div().flex_1().min_w_0().flex().justify_center().children(self.open.is_some().then(|| if self.ue_front() { self.materials_search(window, cx) } else { self.search_box(window, cx) })))
             .child(div().w(s(16.0)).flex_none())
+            .children(self.open.is_some().then(|| div().flex_none().occlude().pr(s(8.0)).child(icon_button("pack", "pack", words::PACK, false).debug_selector(|| "pack".into()).on_click(cx.listener(|m, _, _, cx| m.open_pack(None, cx))))))
             .children((f32::from(window.viewport_size().width) / t.scale >= LABEL_FROM).then(|| div().flex_none().pr(s(8.0)).text_size(s(t.size_list)).quiet(t.dim).child("プロジェクト")))
             .child(project)
             .child(div().w(s(8.0)).flex_none())

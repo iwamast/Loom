@@ -147,7 +147,7 @@ impl Main {
             cx.notify();
             return false;
         }
-        if self.busy() {
+        if self.busy() || self.packing.get() {
             if !self.dialogs.iter().any(|d| matches!(d, Dialog::Quit)) {
                 self.show_dialog(Dialog::Quit, window, cx);
                 // Before any other question.
@@ -158,13 +158,22 @@ impl Main {
         true
     }
 
-    fn quit_after_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn quit_after_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.files.quitting = true;
         for id in self.files.jobs.iter().map(|j| j.id).collect::<Vec<_>>() {
             self.cancel_job(id, cx);
         }
+        self.stop_pack(cx);
         self.close_dialog(window, cx);
-        if !self.busy() {
+        if !self.busy() && !self.packing.get() {
+            window.remove_window();
+        }
+    }
+
+    /// After the last of what had to be stopped first.
+    pub(super) fn quit_if_done(&mut self, window: &mut Window) {
+        if self.files.quitting && !self.busy() && !self.packing.get() {
+            self.save_prefs();
             window.remove_window();
         }
     }

@@ -49,6 +49,7 @@ pub const GROUPS: [(&str, &[Command]); 5] = [
         c("tag", "タグを追加", "T", false),
         c("shelf", "シェルフに追加", "", false),
         c("collect", "コレクションに追加", "", false),
+        c("pack", "チャンネルをパック", "", false),
         c("to-copy", "もう一方のペインにコピー", "Alt+C", false),
         c("to-move", "もう一方のペインに移動", "Alt+M", false),
         c("into-new", "新しいフォルダに移動", "", false),

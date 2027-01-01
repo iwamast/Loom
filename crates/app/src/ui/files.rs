@@ -325,10 +325,7 @@ impl Main {
         if !o.failed.is_empty() {
             self.show_dialog(Dialog::Failed { title: format!("{verb}{}", j.title), list: o.failed }, window, cx);
         }
-        if self.files.quitting && self.files.jobs.is_empty() {
-            self.save_prefs();
-            window.remove_window();
-        }
+        self.quit_if_done(window);
     }
 
     /// Selects new files as soon as they are listed.
