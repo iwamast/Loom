@@ -170,6 +170,12 @@ fn read(file: &Path) -> Result<(Data, Option<String>)> {
     Ok((backup.unwrap_or_default(), Some(note)))
 }
 
+/// Everything in the project that has tags or is a favourite, for a file that nobody else is at work with.
+pub(crate) fn paths(file: &Path) -> BTreeSet<String> {
+    let d: Data = read_json(file).ok().flatten().unwrap_or_default();
+    d.items.into_keys().chain(d.favorites.into_iter().map(|f| f.path)).filter(|p| !outside(p)).collect()
+}
+
 fn backup(file: &Path) -> PathBuf {
     file.with_file_name("marks.bak.json")
 }

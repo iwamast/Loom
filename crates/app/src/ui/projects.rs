@@ -21,6 +21,10 @@ pub(super) struct Projects {
     pub taken: Vec<Taken>,
     /// The one that is being opened.
     pub opens: Option<PathBuf>,
+    /// The one that should have been opened at first, and is not there.
+    pub lost: Option<PathBuf>,
+    /// The open one is being looked for.
+    pub following: bool,
 }
 
 pub(super) struct Taken {
@@ -71,7 +75,7 @@ impl Main {
         }));
     }
 
-    fn is_open(&self, root: &Path) -> bool {
+    pub(super) fn is_open(&self, root: &Path) -> bool {
         self.open.as_ref().is_some_and(|o| o.project.root == root)
     }
 
@@ -83,7 +87,7 @@ impl Main {
     }
 
     /// Why the open project cannot be closed now.
-    fn held(&self) -> Option<&'static str> {
+    pub(super) fn held(&self) -> Option<&'static str> {
         if self.busy() {
             Some("ファイルの処理が終わってから外してください")
         } else if self.ue.taking() {
@@ -183,8 +187,12 @@ impl Main {
         let rows: Vec<_> = self.recent.roots.iter().enumerate().map(|(i, r)| {
             let (root, full) = (r.clone(), r.display().to_string());
             let why = self.held().filter(|_| self.is_open(r));
+            let old = r.clone();
+            let take = self.is_open(r).then(|| way(button(("take", i), words::MOVED_TAKE_BUTTON)).when_some(why, |d, why| d.opacity(0.35).tooltip(tip(why))).on_click(cx.listener(|m, _, w, cx| if m.held().is_none() { m.show_heirs(w, cx) })));
+            let find = (!self.is_open(r) && self.projects.names.get(r).is_some_and(|n| n.is_none())).then(|| way(button(("find", i), words::MOVED_PICK_BUTTON)).on_click(cx.listener(move |m, _, w, cx| m.pick_moved(old.clone(), w, cx))));
             div().id(("project", i)).flex_none().h(s(ROW)).px(s(8.0)).flex().items_center().gap(s(8.0))
                 .child(self.project_line(r, narrow).id(("project-line", i)).tooltip(tip(full)))
+                .children(take.map(|d| d.debug_selector(move || format!("take-{i}")))).children(find)
                 .child(way(button(("unlist", i), "一覧から外す").debug_selector(move || format!("unlist-{i}"))).when_some(why, |d, why| d.opacity(0.35).tooltip(tip(why)))
                     .on_click(cx.listener(move |m, _, w, cx| m.unlist(&root, w, cx))))
         }).collect();
@@ -200,6 +208,8 @@ impl Main {
                 "開いたことのあるプロジェクトです。「一覧から外す」を押すと、この一覧と、右上のプロジェクトのメニューに出なくなります。",
                 "プロジェクトのフォルダと中のファイル、タグ・お気に入りなどの個人データ、キャッシュは消えません。同じフォルダをもう一度開くと、元どおりに使えます。",
                 "いま開いているプロジェクトを外すと、プロジェクトを閉じます。",
+                "プロジェクトのフォルダを移動したり、名前を変えたりしたときは、自動で見つけて開きます。別のドライブへ移したときは、開いたときに聞きます。",
+                "「前のデータを引き継ぐ…」では、ほかの場所にあったプロジェクトのタグなどを、いま開いているプロジェクトへ写せます。今のデータは、別の名前で残します。",
                 "キャッシュも消すときは、下の「キャッシュ」から削除します。",
             ], cx))
             .children(back)
@@ -212,13 +222,17 @@ impl Main {
         let t = th();
         let hint = if self.projects.opens.is_some() { "開いています…" } else { "プロジェクトのフォルダを選んでください" };
         let rows: Vec<_> = self.recent.roots.iter().enumerate().map(|(i, r)| {
-            let root = r.clone();
+            let (root, old) = (r.clone(), r.clone());
+            let find = self.projects.names.get(r).is_some_and(|n| n.is_none()).then(|| way(button(("known-find", i), words::MOVED_PICK_BUTTON)).flex_none().on_click(cx.listener(move |m, _, w, cx| {
+                cx.stop_propagation();
+                m.pick_moved(old.clone(), w, cx);
+            })));
             way(div().id(("known", i)).debug_selector(move || format!("known-{i}"))).flex_none().h(s(ROW)).px(s(10.0)).flex().items_center().rounded(s(t.r_button)).border_1().border_color(rgba(0)).cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.band)))
-                .tooltip(tip(r.display().to_string())).child(self.project_line(r, false))
+                .tooltip(tip(r.display().to_string())).child(self.project_line(r, false)).children(find)
                 .on_click(cx.listener(move |m, _, w, cx| m.open_project(root.clone(), w, cx)))
         }).collect();
         let list = (!rows.is_empty()).then(|| div().id("known").w_full().max_w(s(560.0)).min_h_0().flex_shrink(1.0).overflow_y_scroll().flex().flex_col().text_color(rgb(t.item)).children(rows));
-        div().size_full().p(s(20.0)).flex().flex_col().gap(s(12.0)).items_center().justify_center().bg(rgb(t.pane)).quiet(t.dim).child(div().flex_none().child(hint))
+        div().size_full().p(s(20.0)).flex().flex_col().gap(s(12.0)).items_center().justify_center().bg(rgb(t.pane)).quiet(t.dim).children(self.lost_line(cx)).child(div().flex_none().child(hint))
             .child(button("pick", "フォルダを開く…").on_click(cx.listener(|m, _, w, cx| m.pick_folder(w, cx))))
             .children(list)
     }

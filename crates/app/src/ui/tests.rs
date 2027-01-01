@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+mod moved;
 mod pack;
 
 const PREFIX: &str = "clio-ui-test-";

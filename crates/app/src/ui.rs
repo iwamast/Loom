@@ -8,6 +8,7 @@ mod drop;
 mod editor;
 mod ends;
 mod pack;
+mod moved;
 mod files;
 mod find;
 mod finder;
@@ -431,44 +432,6 @@ impl Main {
 
     // ---- projects ----
 
-    fn open_project(&mut self, root: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = Menu::None;
-        if self.busy() {
-            self.note = Some("ファイルの処理が終わってから切り替えてください".into());
-            return cx.notify();
-        }
-        if self.ue.taking() {
-            self.note = Some("UE マテリアルの取得が終わるか、中止してから切り替えてください".into());
-            return cx.notify();
-        }
-        if self.packing.get() {
-            self.note = Some(words::PACK_FIRST_SWITCH.into());
-            return cx.notify();
-        }
-        self.opening += 1;
-        let ticket = self.opening;
-        self.projects.opens = Some(root.clone());
-        // Off the UI thread: a sleeping disk or dead network path can take seconds.
-        let job = cx.background_executor().spawn(async move { Project::open(&root) });
-        cx.spawn_in(window, async move |this, cx| {
-            let r = job.await;
-            let _ = this.update_in(cx, |m, window, cx| {
-                if m.opening == ticket {
-                    m.projects.opens = None;
-                    match r {
-                        Ok(p) => m.switch_to(p, window, cx),
-                        Err(e) => {
-                            m.error = Some(format!("{e:#}"));
-                            m.look_for_projects(cx);
-                        }
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     /// Keeps what is to be kept of the open project, and ends everything about it.
     fn leave_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
@@ -514,7 +477,11 @@ impl Main {
                 }
                 let r = this.update_in(cx, |m, window, cx| {
                     let found = batch.iter().any(|e| matches!(e, Event::Loaded(_) | Event::Changed(_))) || m.colls.list.iter().any(|c| c.rule.is_some()) && batch.iter().any(|e| matches!(e, Event::Thumb(_)));
+                    let gone = batch.iter().any(|e| matches!(e, Event::Gone));
                     m.engine_events(batch, window);
+                    if gone {
+                        m.follow_project(window, cx);
+                    }
                     if found {
                         m.count_soon(cx);
                         if m.ue.uproject.is_none() {
@@ -585,6 +552,8 @@ impl Main {
                         self.note = Some("再読み込みが終わりました".into());
                     }
                 }
+                // Looked after where it came in.
+                Event::Gone => {}
                 Event::Pending(n) => {
                     if n == 0 {
                         log(|| "thumbnails done".into());

@@ -370,3 +370,36 @@ pub const PACK_LACKS: &str = "{} なし";
 pub const PACK_NO_PICTURES: &str = "画像がありません";
 pub const PACK_NO_NAME: &str = "名前がありません";
 pub const PACK_BAD: &str = "作れないもの {}";
+
+// ---- プロジェクトの移動・改名 ----
+
+/// 前の場所
+pub const MOVED_TAKEN: &str = "前の {} から、タグなどを引き継ぎました";
+/// 前の場所、控えの場所
+pub const MOVED_ASIDE: &str = "前の {} から、タグなどを引き継ぎました。ここにあったデータは {} に残しました";
+/// 新しい場所
+pub const MOVED_FOLLOWED: &str = "プロジェクトの場所が変わったので、{} を開きました";
+pub const MOVED_ASK_TITLE: &str = "同じプロジェクトですか？";
+pub const MOVED_TAKE_TITLE: &str = "前のデータを引き継ぐ";
+pub const MOVED_SAME: &str = "前にあったこのプロジェクトと、同じものですか？";
+pub const MOVED_TAKE_THIS: &str = "このプロジェクトのタグなどを引き継ぎます。";
+pub const MOVED_BEFORE: &str = "前の場所";
+pub const MOVED_NOW: &str = "いまの場所";
+/// タグなどを付けた数、見つかった数
+pub const MOVED_COUNT: &str = "タグなどを付けた {} 件のうち、{} 件がここにあります";
+pub const MOVED_NO_TAGS: &str = "タグなどを付けたファイルはありません";
+pub const MOVED_WHAT: &str = "タグ、お気に入り、シェルフ、コレクション、タブなどを写します。前のデータは消しません。";
+pub const MOVED_REPLACES: &str = "この場所には、もう個人データがあります。混ぜずに入れ替え、今のデータは別の名前で残します。";
+pub const MOVED_TAKE: &str = "引き継ぐ";
+pub const MOVED_FRESH: &str = "別のプロジェクトとして開く";
+pub const MOVED_CHOOSE: &str = "どのプロジェクトのデータを引き継ぎますか？";
+pub const MOVED_GONE: &str = "今はない場所";
+pub const MOVED_THERE: &str = "今もある場所";
+pub const MOVED_NONE: &str = "引き継げるデータがありません";
+pub const MOVED_TAKE_BUTTON: &str = "前のデータを引き継ぐ…";
+pub const MOVED_PICK_BUTTON: &str = "移動先を選ぶ…";
+pub const MOVED_PICK: &str = "プロジェクトの移動先のフォルダを選ぶ";
+pub const MOVED_STRAY_TITLE: &str = "プロジェクトのフォルダが見つかりません";
+pub const MOVED_STRAY: &str = "移動したか名前を変えたときは、移動先を選ぶと、タグなどを引き継いで開きます。";
+/// 前の場所
+pub const MOVED_LOST: &str = "前のフォルダが見つかりません：{}";

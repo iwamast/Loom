@@ -663,19 +663,6 @@ fn write(db: &Connection, e: &Entry) -> Result<()> {
     Ok(())
 }
 
-/// Watches `root`, with everything below it if `deep`; the callback gets changed paths, or `None` when events were lost and a full sync is due.
-pub fn watch(root: &Path, deep: bool, mut f: impl FnMut(Option<Vec<PathBuf>>) + Send + 'static) -> Result<Box<dyn Send>> {
-    use notify::{RecursiveMode, Watcher};
-    let mut w = notify::recommended_watcher(move |r: notify::Result<notify::Event>| match r {
-        Ok(e) if e.need_rescan() => f(None),
-        Ok(e) if e.kind.is_access() => {}
-        Ok(e) => f(Some(e.paths)),
-        Err(_) => f(None),
-    })?;
-    w.watch(root, if deep { RecursiveMode::Recursive } else { RecursiveMode::NonRecursive })?;
-    Ok(Box::new(w))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
