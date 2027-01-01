@@ -60,6 +60,7 @@ def main():
         assert Path.home().name.encode() + b"\\" not in data, f"{e} names a folder of this computer"
         shutil.copy2(ROOT / "target/release" / e, dist / e)
     (dist / "THIRD_PARTY_LICENSES.txt").write_text(licenses(), "utf-8")
+    shutil.copy2(ROOT / "LICENSE.txt", dist / "LICENSE.txt")
     shutil.copy2(Path(out("rustc", "--print", "sysroot").strip()) / "share/doc/rust/COPYRIGHT-library.html", dist / "RUST_LIBRARY_LICENSES.html")
     print(dist)
 

@@ -1,0 +1,43 @@
+name: Release as a draft
+
+# By hand: Actions > Release as a draft > Run workflow. The version is the one in Cargo.toml.
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the version
+        id: version
+        shell: pwsh
+        run: |
+          $v = python -c "import sys; sys.path.insert(0, 'tools/release'); import installer; print(installer.version())"
+          if ($LASTEXITCODE) { exit 1 }
+          # Drafts have no tag yet, but are in the list.
+          $there = gh release list --limit 100 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE) { exit 1 }
+          if ($there -contains "v$v") { throw "v$v is there already: raise the version in Cargo.toml" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+      - name: Build the programs for others
+        run: python tools/release/pack.py
+      - name: Make the installer
+        shell: pwsh
+        run: |
+          if (-not (Get-Item 'C:\Program Files*\Inno Setup *\ISCC.exe')) { choco install innosetup -y --no-progress }
+          python tools/release/installer.py
+          exit $LASTEXITCODE
+      - name: Install, update and uninstall
+        shell: pwsh
+        run: ./tools/release/test_installer.ps1
+      - name: Make the draft
+        shell: pwsh
+        run: |
+          $v = '${{ steps.version.outputs.version }}'
+          gh release create "v$v" "target/installer/Loom-$v-setup.exe" --draft --prerelease --target '${{ github.sha }}' --title "Loom $v" --notes-file tools/release/NOTES.md
+          exit $LASTEXITCODE
