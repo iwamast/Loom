@@ -166,10 +166,21 @@ impl Main {
         self.external = load(project, &mut notes);
         self.spaces = load(project, &mut notes);
         self.opened = load(project, &mut notes);
-        self.visits.clear();
-        (self.tabs_before, self.tab_gone) = (None, None);
+        self.places_changed();
         let mut all = self.error.take().into_iter().chain(notes).collect::<Vec<_>>();
         self.error = (!all.is_empty()).then(|| if all.len() == 1 { all.remove(0) } else { all.join("　") });
+    }
+
+    /// Of no project.
+    pub(super) fn forget_places(&mut self) {
+        (self.shelves, self.colls, self.folders) = Default::default();
+        (self.external, self.spaces, self.opened) = Default::default();
+        self.places_changed();
+    }
+
+    fn places_changed(&mut self) {
+        self.visits.clear();
+        (self.tabs_before, self.tab_gone) = (None, None);
         self.outside.tend(&HashSet::new(), &HashSet::new(), |_| PathBuf::new());
         self.outside.forget_seen();
         (self.shelf.at, self.counts, self.counting) = (None, HashMap::new(), false);

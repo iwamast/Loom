@@ -4249,3 +4249,95 @@ fn the_table_of_ends(cx: &mut TestAppContext) {
     let first = u.main.read_with(u.cx, |m, cx| m.setup.as_ref().unwrap().ends[3].input.read(cx).text().to_string());
     assert!(!first.contains("mra"), "{first}");
 }
+
+#[gpui::test]
+fn projects_leave_the_list(cx: &mut TestAppContext) {
+    use super::setup::Page;
+    let mut u = ui(cx, &["A/a.png", "b.png", "A/m.fbx"]);
+    u.tag("b.png", "x");
+    u.go("A");
+    let (own, shared) = (u.root.clone(), u.root.join("cliotheca.project.json"));
+    let other = |i: usize| own.with_file_name(format!("P{i}"));
+    (0..12).for_each(|i| put(&other(i).join("c.txt"), ""));
+    put(&other(3).join("cliotheca.project.json"), r#"{"name":"Third"}"#);
+    let mut window2 = Recent::load();
+    (0..12).rev().for_each(|i| window2.push(&other(i)).unwrap());
+    window2.push(&own).unwrap();
+    fs::rename(other(11), other(99)).unwrap();
+    u.keys("ctrl-,");
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.take_settings(w, cx);
+        m.turn_page(Page::General, cx);
+        // Typed for the project that will be closed, and never saved.
+        m.setup.as_ref().unwrap().name.clone().update(cx, |i, cx| i.set_text("Typed", cx));
+    });
+    u.until("looked", |m| m.projects.names.len() == 13);
+    u.main.read_with(u.cx, |m, _| {
+        assert_eq!((m.recent.roots.len(), m.projects.names[&other(3)].as_deref(), m.projects.names[&other(11)].as_deref()), (13, Some("Third"), None));
+    });
+
+    // One that is not open: nothing but the list changes, and it comes back to its place.
+    let roots = |u: &mut Ui| u.main.read_with(u.cx, |m, _| m.recent.roots.clone());
+    let all = roots(&mut u);
+    click(&mut u, "unlist-4");
+    assert!(!roots(&mut u).contains(&other(3)) && u.note().contains("「Third」を一覧から外しました") && u.main.read_with(u.cx, |m, _| m.open.is_some()));
+    // Another window opens something meanwhile.
+    window2.push(&other(5)).unwrap();
+    assert!(!Recent::load().roots.contains(&other(3)));
+    window2.push(&own).unwrap();
+    click(&mut u, "unlist-1");
+    click(&mut u, "list-again");
+    click(&mut u, "list-again");
+    assert_eq!(roots(&mut u).iter().collect::<BTreeSet<_>>(), all.iter().collect());
+    assert!(u.main.read_with(u.cx, |m, _| m.projects.taken.is_empty()));
+
+    // Not while files are being worked on.
+    let root = own.clone();
+    u.main.update_in(u.cx, |m, w, cx| {
+        m.transfer(vec![root.join("b.png")], "A", true, cx);
+        assert!(m.busy());
+        m.unlist(&root, w, cx);
+        assert!(m.open.is_some() && m.recent.roots.contains(&root) && m.note.as_deref().unwrap().contains("終わってから"));
+    });
+    u.until("copied", |m| !m.busy());
+
+    // The open one: closed, also its windows, with everything of the user kept.
+    u.main.update(u.cx, |m, cx| {
+        m.leave_setup();
+        m.open_model("A/m.fbx", cx);
+    });
+    u.settle();
+    assert_eq!(shown(&mut u).len(), 1);
+    u.main.update_in(u.cx, |m, w, cx| m.open_setup(Some(Page::General), w, cx));
+    u.settle();
+    click(&mut u, "unlist-0");
+    u.main.update(u.cx, |m, cx| {
+        assert!(m.open.is_none() && m.entries.is_empty() && m.marks.tags("b.png").next().is_none() && !m.recent.roots.contains(&own) && m.setup_front());
+        let x = m.setup.as_ref().unwrap();
+        assert!(x.name.read(cx).text().is_empty() && x.excluded.names.is_empty());
+        assert!(m.models.is_empty() && !m.quick.is_open());
+        m.save_shared(cx);
+        m.save_ends(cx);
+        m.save_prefs();
+    });
+    assert!(!shared.exists() && own.join("A/a.png").exists());
+    // The cache tells where it belongs.
+    u.until("weighed", |m| m.setup.as_ref().unwrap().caches.as_ref().is_some_and(|c| c.iter().any(|c| c.place.as_deref() == Some(&*own))));
+    for p in [Page::Project, Page::Sections, Page::Look, Page::Menus, Page::Keys, Page::General] {
+        u.main.update(u.cx, |m, cx| m.turn_page(p, cx));
+        u.settle();
+    }
+    click(&mut u, "list-again");
+    u.until("open again", |m| m.loaded && m.indexed);
+    assert_eq!((u.tags("b.png"), u.folder(), &roots(&mut u)[0]), (vec!["x".to_string()], "A".to_string(), &own));
+
+    // Without the settings: the first screen, with the others to choose from.
+    click(&mut u, "unlist-0");
+    u.main.update(u.cx, |m, cx| m.close_setup(cx));
+    u.settle();
+    assert!(u.main.read_with(u.cx, |m, _| m.projects.taken.is_empty()));
+    u.keys("ctrl-z ctrl-t f5");
+    let first = roots(&mut u)[0].clone();
+    click(&mut u, "known-0");
+    u.until("the other", |m| m.loaded && m.indexed && m.open.as_ref().is_some_and(|o| o.project.root == first));
+}

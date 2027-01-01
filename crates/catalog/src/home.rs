@@ -1,5 +1,5 @@
 //! Where the user's own data lies, moving it elsewhere, and the caches of all projects.
-use crate::project::{base_roots, read_json, write_json};
+use crate::project::{base_roots, is_key_of, read_json, write_json};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -185,6 +185,31 @@ pub fn copy_home(from: &Path, to: &Path) -> Result<Option<PathBuf>> {
 pub struct Cache {
     pub key: String,
     pub size: u64,
+    /// The folder of the project, as far as it was noted.
+    pub place: Option<PathBuf>,
+}
+
+/// In each cache, and gone with it: where its project lies. Older versions do not look at it.
+const PLACE: &str = "place.txt";
+
+pub(crate) fn write_place(cache: &Path, root: &Path) {
+    let (file, root) = (cache.join(PLACE), root.to_string_lossy());
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(&*root) {
+        // Only for telling caches apart: it can do without.
+        let _ = std::fs::write(file, root.as_bytes());
+    }
+}
+
+/// For a cache from before there were such notes.
+pub(crate) fn note_place(local: &Path, root: &Path) {
+    let own = std::fs::read_dir(local).into_iter().flatten().flatten().find(|e| is_key_of(&e.file_name().to_string_lossy(), root));
+    if let Some(cache) = own.map(|e| e.path().join("cache")).filter(|c| c.is_dir()) {
+        write_place(&cache, root);
+    }
+}
+
+fn place_of(cache: &Path, key: &str) -> Option<PathBuf> {
+    std::fs::read_to_string(cache.join(PLACE)).ok().map(PathBuf::from).filter(|p| is_key_of(key, p))
 }
 
 fn size(d: &Path) -> u64 {
@@ -202,7 +227,10 @@ fn size(d: &Path) -> u64 {
 }
 
 pub fn caches_in(local: &Path) -> Vec<Cache> {
-    let mut v: Vec<_> = std::fs::read_dir(local).into_iter().flatten().flatten().filter(|e| e.path().join("cache").is_dir()).map(|e| Cache { key: e.file_name().to_string_lossy().into_owned(), size: size(&e.path().join("cache")) }).collect();
+    let mut v: Vec<_> = std::fs::read_dir(local).into_iter().flatten().flatten().filter(|e| e.path().join("cache").is_dir()).map(|e| {
+        let (key, dir) = (e.file_name().to_string_lossy().into_owned(), e.path().join("cache"));
+        Cache { place: place_of(&dir, &key), size: size(&dir), key }
+    }).collect();
     v.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.key.cmp(&b.key)));
     v
 }
@@ -276,12 +304,28 @@ mod tests {
     }
 
     #[test]
+    fn caches_know_their_projects() {
+        let d = tempfile::tempdir().unwrap();
+        let (root, local) = (d.path().join("P"), d.path().join("Local"));
+        fs::create_dir(&root).unwrap();
+        let p = crate::Project::open_in(&root, &d.path().join("Roaming"), &local).unwrap();
+        let place = || caches_in(&local)[0].place.clone();
+        assert_eq!(place(), Some(p.root.clone()));
+        // Made by an older version; or the note is about something else.
+        fs::write(p.cache_dir.join(PLACE), "X:/Other").unwrap();
+        assert_eq!(place(), None);
+        fs::remove_file(p.cache_dir.join(PLACE)).unwrap();
+        note_place(&local, &p.root);
+        assert_eq!(place(), Some(p.root));
+    }
+
+    #[test]
     fn only_caches_are_deleted() {
         let d = tempfile::tempdir().unwrap();
         put(d.path().join("P_1/cache/thumbs/aa/1.jpg"), "12345");
         put(d.path().join("P_1/keep.txt"), "x");
         put(d.path().join("Other/file"), "x");
-        assert_eq!(caches_in(d.path()), [Cache { key: "P_1".into(), size: 5 }]);
+        assert_eq!(caches_in(d.path()), [Cache { key: "P_1".into(), size: 5, place: None }]);
         for bad in ["", "..", "Other", "P_1/cache", r"..\x"] {
             assert!(drop_cache(d.path(), bad).is_err());
         }

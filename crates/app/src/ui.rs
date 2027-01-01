@@ -22,6 +22,7 @@ mod pane;
 mod panel;
 mod picker;
 mod places;
+mod projects;
 mod play;
 mod model;
 mod quick;
@@ -57,7 +58,7 @@ use crate::settings::Settings;
 use crate::shellicon::{self, Icons};
 use clio_catalog::{Collections, External, Folders, MyFilters, Shelves, Store, Trail, outside};
 use clio_catalog::{Entry, Kind, Layout, Marks, Prefs, Project, Recent, SavedWindow, Scope, ThumbState, ViewMode};
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use futures::channel::mpsc::unbounded;
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -95,6 +96,7 @@ pub struct Main {
     hwnd: isize,
     open: Option<Open>,
     recent: Recent,
+    projects: projects::Projects,
     menu: Menu,
     /// Closed by the current press; keeps the same click from opening it again.
     menu_before: Menu,
@@ -222,6 +224,8 @@ pub struct Main {
     picker: Option<picker::Picker>,
     /// Pixels of the screen for each of ours, as of the last drawing.
     dots: f32,
+    /// Height of the window then.
+    tall: Pixels,
     carry: Option<drop::Carry>,
     /// Places to drop files on, gathered while drawing.
     zones: Vec<(Bounds<Pixels>, String)>,
@@ -368,7 +372,7 @@ impl Main {
         let ue = materials::Materials::new(cx);
         let boot = set_error.or(menu_error).or(mine_error).filter(|_| homeless.is_none());
         let mut m = Self {
-            focus, hwnd, open: None, recent, menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), ends: Default::default(), looked_at: None, shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), spaces: Store::default(), opened: Store::default(), visits: vec![], tabs_before: None, tab_gone: None, mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
+            focus, hwnd, open: None, recent, projects: Default::default(), menu: Menu::None, menu_before: Menu::None, search, finder, search_at: Rc::default(), tabs: work::Tabs::load(&Prefs::default()), tab_scroll: ScrollHandle::new(), slides: Default::default(), grab: None, tab_moved: false, tab_held: None, panes_at: Rc::default(), marks: Marks::default(), ends: Default::default(), looked_at: None, shelves: Store::default(), colls: Store::default(), folders: Store::default(), external: Store::default(), spaces: Store::default(), opened: Store::default(), visits: vec![], tabs_before: None, tab_gone: None, mine, shelf, outside: Outside::new(outside_tx), outside_changed: HashSet::new(), counts: HashMap::new(), counting: false, form: None, tag_input, name_input, naming: None, side_at: None, side_focus: cx.focus_handle(), side_press: None, link_press: None, side_to: None, side_room: None, middle: None, meta_changed: false, relisting: false, typed: None, error: boot.clone(), boot, note: None, loaded: false, opening: 0,
             entries: Entries::new(), prefs: Prefs::default(), saved: Prefs::default(), expanded: HashSet::new(),
             tree: vec![], tree_at: HashMap::new(), side: vec![], side_list: ListState::new(0, ListAlignment::Top, px(200.0)), assets: 0, indexed: false, saved_layout: layout.clone(), layout, press: None,
             images: Images::new(move |l| drop(tx.unbounded_send(l))),
@@ -378,14 +382,15 @@ impl Main {
             launched: vec![],
             asks: [None, None], drag: None, sent_visible: Default::default(),
             pending: 0, quick: Default::default(), models: vec![], coming: None, home: Window::window_handle(window), ready_logged: false,
-            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, ue, set_light: Default::default(), arranging: false, part: None, homeless, moving: false, context: None, picker: None, dots: 1.0, carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
+            files: Default::default(), rename_input, dialogs: VecDeque::new(), menu_set, set, setup: None, ue, set_light: Default::default(), arranging: false, part: None, homeless, moving: false, context: None, picker: None, dots: 1.0, tall: px(480.0), carry: None, zones: vec![], anchor_at: Rc::default(), pane_at: Default::default(), head_at: Default::default(), head: None, edge: None, sideways: Default::default(), help: Default::default(),
         };
         filter::use_exts(&m.set.kinds);
         m.listen_to_jobs(window, cx);
         Self::listen_outside(outside_rx, window, cx);
         m.name_keys(cx);
-        if let Some(p) = start.filter(|_| m.homeless.is_none()) {
-            m.open_project(p, window, cx);
+        match start.filter(|_| m.homeless.is_none()) {
+            Some(p) => m.open_project(p, window, cx),
+            None => m.look_for_projects(cx),
         }
         m
     }
@@ -430,15 +435,20 @@ impl Main {
         }
         self.opening += 1;
         let ticket = self.opening;
+        self.projects.opens = Some(root.clone());
         // Off the UI thread: a sleeping disk or dead network path can take seconds.
         let job = cx.background_executor().spawn(async move { Project::open(&root) });
         cx.spawn_in(window, async move |this, cx| {
             let r = job.await;
             let _ = this.update_in(cx, |m, window, cx| {
                 if m.opening == ticket {
+                    m.projects.opens = None;
                     match r {
                         Ok(p) => m.switch_to(p, window, cx),
-                        Err(e) => m.error = Some(format!("{e:#}")),
+                        Err(e) => {
+                            m.error = Some(format!("{e:#}"));
+                            m.look_for_projects(cx);
+                        }
                     }
                     cx.notify();
                 }
@@ -447,7 +457,8 @@ impl Main {
         .detach();
     }
 
-    fn switch_to(&mut self, mut project: Project, window: &mut Window, cx: &mut Context<Self>) {
+    /// Keeps what is to be kept of the open project, and ends everything about it.
+    fn leave_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_prefs();
         self.keep_opened();
         self.close_quick(cx);
@@ -456,13 +467,17 @@ impl Main {
         self.forget_materials();
         self.forget_undo();
         self.open = None; // stops the old engine and its worker
-        (project.hidden, self.outside.hidden) = (self.set.hidden, self.set.hidden);
         self.images.clear(window);
         self.entries.clear();
         self.sent_visible = Default::default();
         self.form = None;
         (self.error, self.note, self.loaded, self.pending, self.ready_logged) = (self.boot.take(), None, false, 0, false);
         (self.indexed, self.assets) = (false, 0);
+    }
+
+    fn switch_to(&mut self, mut project: Project, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_project(window, cx);
+        (project.hidden, self.outside.hidden) = (self.set.hidden, self.set.hidden);
         self.prefs = project.load_prefs();
         self.tabs = work::Tabs::load(&self.prefs);
         self.sync_search(cx);

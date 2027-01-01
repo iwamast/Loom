@@ -198,16 +198,21 @@ impl Main {
     /// What belongs to the open project.
     pub(super) fn fill_setup(&mut self, cx: &mut Context<Self>) {
         let Some(x) = &mut self.setup else { return };
-        let Some(o) = &self.open else { return };
-        let (e, note) = Store::load(&o.project.pref_dir);
+        let p = self.open.as_ref().map(|o| &o.project);
+        let (e, note) = p.map_or_else(Default::default, |p| Store::load(&p.pref_dir));
         x.excluded = e;
-        x.list_lost = x.excluded.file.as_ref().is_some_and(|f| !o.project.abs(f).is_file());
+        x.list_lost = p.zip(x.excluded.file.as_ref()).is_some_and(|(p, f)| !p.abs(f).is_file());
         (x.caches, x.doomed) = (None, None);
-        let (n, v) = (o.project.shared.name.clone().unwrap_or_default(), o.project.shared.variable.clone().unwrap_or_default());
+        let of = |f: fn(&clio_catalog::SharedConfig) -> &Option<String>| p.and_then(|p| f(&p.shared).clone()).unwrap_or_default();
+        let (n, v) = (of(|s| &s.name), of(|s| &s.variable));
         x.name.update(cx, |i, cx| i.set_text(&n, cx));
         x.variable.update(cx, |i, cx| i.set_text(&v, cx));
+        let weigh = x.page == Page::General;
         if note.is_some() {
             self.error = note;
+        }
+        if weigh {
+            self.weigh_caches(cx);
         }
     }
 
@@ -219,6 +224,7 @@ impl Main {
         (x.page, x.record, x.clash, x.doomed, x.ext_for) = (page, None, None, None, None);
         if page == Page::General {
             self.weigh_caches(cx);
+            self.look_for_projects(cx);
         }
         cx.notify();
     }
@@ -236,6 +242,7 @@ impl Main {
             self.leaves(tabs::SETUP, usize::MAX, "設定".into(), self.setup_front());
         }
         self.leave_setup();
+        self.projects.taken.clear();
         (self.setup, self.set_light) = (None, Default::default());
         cx.notify();
     }
@@ -291,6 +298,13 @@ impl Main {
         // Not in the middle of something that goes by places in the old lists.
         if self.homeless.is_some() || self.moving || self.arranging || self.context.is_some() || self.picker.is_some() {
             return;
+        }
+        if let Some(r) = self.recent.news() {
+            self.recent = r;
+            cx.notify();
+        }
+        if self.open.is_none() || self.setup.as_ref().is_some_and(|x| x.front && x.page == Page::General) {
+            self.look_for_projects(cx);
         }
         if let Some(m) = self.menu_set.news() {
             self.menu_set = m;

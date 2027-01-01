@@ -266,8 +266,10 @@ impl Main {
 
     /// The parts in the order in which they stand. Each is on its own, so that it can go to another page.
     pub(super) fn page_general(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let parts = [self.part_exts(window, cx), self.part_memory(cx), self.part_exclude(window, cx), self.part_again(cx), self.part_home(cx), self.part_caches(cx)];
-        div().children(parts.map(|p| p.flex().flex_col().gap(s(8.0)))).text_color(rgb(th().item))
+        // From what concerns whole projects to details; what is rarely needed comes last.
+        let open = self.open.is_some();
+        let parts = [Some(self.part_projects(window, cx)), open.then(|| self.part_exclude(window, cx)), Some(self.part_exts(window, cx)), Some(self.part_memory(cx)), open.then(|| self.part_again(cx)), Some(self.part_caches(cx)), Some(self.part_home(cx))];
+        div().children(parts.into_iter().flatten().map(|p| p.flex().flex_col().gap(s(8.0)))).text_color(rgb(th().item))
     }
 
     /// Every pane, count and collection follows at once; no file is looked at again.
@@ -600,7 +602,7 @@ impl Main {
             let (here, sure) = (c.key == own, x.doomed.as_ref() == Some(&c.key));
             // The end is a number that keeps projects of the same name apart.
             let name = c.key.rsplit_once('_').map_or(c.key.as_str(), |k| k.0).to_string();
-            let place = self.recent.roots.iter().find(|r| clio_catalog::is_key_of(&c.key, r)).map_or_else(|| format!("場所は不明（番号 {}）", c.key.rsplit_once('_').map_or("", |k| k.1)), |r| r.display().to_string());
+            let place = self.recent.roots.iter().find(|r| clio_catalog::is_key_of(&c.key, r)).or(c.place.as_ref()).map_or_else(|| format!("場所は不明（番号 {}）", c.key.rsplit_once('_').map_or("", |k| k.1)), |r| r.display().to_string());
             let (ask, drop) = (c.key.clone(), c.key.clone());
             div().min_h(s(32.0)).px(s(8.0)).flex().flex_wrap().items_center().gap(s(8.0)).child(div().flex_1().min_w(s(160.0)).child(text(name)).child(say(place))).when(here, |d| d.child(div().flex_none().text_size(s(t.size_small)).text_color(rgb(t.heading)).child("いま開いています")))
                 .child(div().flex_none().font(t.mono.clone()).text_size(s(t.size_small)).quiet(t.dim).child(listing::file_size(c.size)))
