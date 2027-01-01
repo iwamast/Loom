@@ -1,13 +1,5 @@
 # Rust / Cargo
-/target/*
-!/target/release/
-/target/release/*
-!/target/release/loom.exe
-!/target/release/loom-helper.exe
-!/target/release/loom-thumbnailer.exe
-!/target/release/loom-viewer.exe
-!/target/release/THIRD_PARTY_LICENSES.txt
-!/target/release/RUST_LIBRARY_LICENSES.html
+/target/
 debug/
 **/*.rs.bk
 *.pdb
@@ -25,3 +17,4 @@ __pycache__/
 
 # Local test assets (large, not tracked)
 /Test/
+Loom.exe.lnk

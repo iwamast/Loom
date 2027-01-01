@@ -10,7 +10,7 @@ Loom は、モデルやアニメーション、テクスチャを軽快に閲覧
 - **Hub** — よく使うフォルダやアプリをシェルフにまとめる。
 ## 使い始める
 
-1. Windows テスト版を取得し、下の手順で `target/release/loom.exe` を起動します。
+1. 受け取ったインストーラ（`Loom-…-setup.exe`）を開いて Loom を入れ、スタートメニューから起動します。
 2. プロジェクトのフォルダを選びます。アセットの入ったルートフォルダを開いてください。
 3. タイル表示でサムネイルを確認します。検索範囲を選び、必要に応じてフィルタを表示します。
 4. ファイルを選んで **Space** でクイックルックを開きます。モデルはダブルクリックまたは **Enter** で 3D ビューアを開けます。
@@ -84,23 +84,13 @@ Maya のシェルフのように、フォルダ、アセット、アプリを自
 | お気に入りを切り替える | Ctrl+D |
 | 設定 / 操作の説明 | Ctrl+, / F1 |
 
-## Windows テスト版の共有
+## 最新版を試す
 
-`main` に変更を push すると、GitHub Actions が Windows 向け Release ビルドを作成し、次のファイルを `target/release/` にコミットします。
+`main` に変更を push すると、GitHub Actions がインストーラを作ります。**Actions → Build the installer** の一番上の実行を開き、**Artifacts** の `Loom-setup` をダウンロードしてください（7日で消えます）。実行ファイルは Git に入れません。
 
-- `loom.exe` — 起動用
-- `loom-helper.exe`、`loom-thumbnailer.exe`、`loom-viewer.exe` — 同じフォルダーに置く補助プログラム
-- `THIRD_PARTY_LICENSES.txt`、`RUST_LIBRARY_LICENSES.html` — 使っているライブラリのライセンス。実行ファイルを人に渡すときは一緒に渡す
+自分の PC で試すビルドは `cargo build --release --locked --workspace` です（結果は `target/release`）。**この方法で作った実行ファイルは人に渡さないでください。** Visual C++ ランタイムとライセンス表示が付かず、PC のユーザー名が残ります。人に渡すものは `python tools/release/pack.py` で作ります（結果は `target/dist`）。GitHub Actions も同じものを使います。
 
-テスターは GitHub Desktop でリポジトリを一度 Clone します。更新時は **Fetch origin** の後、表示される **Pull origin** を実行してください。ビルド完了後の更新を取り込んでから、リポジトリ内の `target/release/loom.exe` を起動します。更新前にアプリを終了してください。
-
-開発者はソース変更を `main` に push し、Actions のビルドと実行ファイル更新コミットの完了を確認します。ビルドに失敗した場合は前の実行ファイルが残ります。Actions から `main` へのコミットが許可されている必要があります。非公開リポジトリの場合はテスターにアクセス権を付与してください。
-
-自分の PC で試すビルドは `cargo build --release --locked --workspace` です。**この方法で作った実行ファイルは人に渡さず、コミットもしないでください。** Visual C++ ランタイムとライセンス表示が付かず、PC のユーザー名が残ります。人に渡すものは `python tools/release/pack.py` で作ります（結果は `target/dist`）。GitHub Actions も同じものを使います。
-
-テスト版の実行ファイルは Git で管理されるため、ローカルビルド後に GitHub Desktop に変更が表示されることがあります。
-
-## インストーラ
+## 人に渡す
 
 1. `Cargo.toml` の `version` を上げ、`cargo check --workspace` で `Cargo.lock` も合わせて `main` に入れます。
 2. GitHub の **Actions → Release as a draft → Run workflow** を実行します。ビルド、インストーラの作成、動作の確認が終わると、下書きの Release ができます。
