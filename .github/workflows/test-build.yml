@@ -24,8 +24,13 @@ jobs:
         id: revision
         shell: pwsh
         run: |
-          $head = git rev-parse HEAD
-          "current=$($head -eq '${{ github.sha }}')" >> $env:GITHUB_OUTPUT
+          # Main may have moved since. If only the programs did, by the build before this one, this is still the newest source.
+          git fetch --depth=1 origin '${{ github.sha }}'
+          if ($LASTEXITCODE) { exit 1 }
+          git diff --quiet '${{ github.sha }}' HEAD -- . ':(exclude)target/release'
+          if ($LASTEXITCODE -gt 1) { exit 1 }
+          "current=$($LASTEXITCODE -eq 0)" >> $env:GITHUB_OUTPUT
+          exit 0
       # Not a plain `cargo build`: see tools/release/pack.py for what differs in programs for others.
       - name: Build the programs for others
         if: steps.revision.outputs.current == 'True'
