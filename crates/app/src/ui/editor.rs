@@ -267,14 +267,16 @@ impl Main {
         let out = div().id("menu-out").flex_1().min_h(s(26.0)).rounded(s(t.r_button)).drag_over::<Held>(|d, h, _, _| if h.from.is_some() { d.bg(rgb(th().selected)) } else { d }).on_drop(cx.listener(|m, h: &Held, w, cx| m.drop_entry(h, None, w, cx)));
         let add = |i: Item, cx: &mut Context<Self>, m: &mut Self| m.scene_changed(|s| s.put(Part::Items, usize::MAX, i), cx);
         div()
-            .child(div().flex().flex_wrap().items_center().gap(s(6.0)).children(tabs).child(self.help("menus-help", "右クリックメニューの変え方", &[
+            .child(self.head_help("場面", "menus-help", &[
                 "右クリックした場所ごとに、並びと隠した項目を別々に覚えます。いくつかに当てはまるときは、サイドバー・空白・複数選択・外部フォルダ・検索結果・フォルダとファイルの順で決まります。",
                 "ドラッグで、列の間も動かせます。キーボードは Tab で選んで、Alt+↑↓（アイコンは Alt+←→）で並べ替え、Alt+→ で真ん中の列へ、Alt+← で左の列へ、Delete で隠します。",
                 "使えない場面の項目（1 ペインのときの「もう一方のペインに…」など）は、並べてあっても自動で出ません。",
                 "隠した項目も、ショートカットでは使えます。",
                 "変更はすぐに保存され、すべてのプロジェクトで共通です。",
-            ], cx)))
-            .children(icons.map(|i| div().flex().flex_col().gap(s(4.0)).child(div().text_size(s(t.size_small)).text_color(rgb(t.heading)).child("上のアイコン")).child(i)))
+            ], cx))
+            .child(div().flex().flex_wrap().items_center().gap(s(6.0)).children(tabs))
+            .children(icons.map(|i| div().flex().flex_col().gap(s(8.0)).child(super::setup::lined(super::setup::head("上のアイコン"))).child(i)))
+            .child(super::setup::lined(super::setup::head("メニューの中身")))
             .child(div().flex().flex_wrap().gap(s(6.0))
                 .child(super::setup::plain("add-group", "＋ グループ").on_click(cx.listener(move |m, _, w, cx| {
                     add(Item::Group { group: "グループ".into(), items: vec![] }, cx, m);
@@ -282,16 +284,15 @@ impl Main {
                     m.name_group(n - 1, w, cx);
                 })))
                 .child(super::setup::plain("add-line", "＋ 区切り線").on_click(cx.listener(move |m, _, _, cx| add(Item::One(LINE.into()), cx, m))))
-                .child(super::setup::plain("new-tool", "＋ 外部ツール…").on_click(cx.listener(|m, _, w, cx| m.open_tool(Tool { args: "{files}".into(), min: 1, ..Default::default() }, w, cx))))
-                .child(div().flex_1())
-                .child(super::setup::plain("menu-reset", format!("「{}」を初期の並びに戻す", scene.title())).tooltip(tip("登録した外部ツールは消えません")).on_click(cx.listener(move |m, _, _, cx| {
-                    m.turn_scene(scene, cx);
-                    m.menu_changed(|s| s.reset(scene), cx);
-                }))))
+                .child(super::setup::plain("new-tool", "＋ 外部ツール…").on_click(cx.listener(|m, _, w, cx| m.open_tool(Tool { args: "{files}".into(), min: 1, ..Default::default() }, w, cx)))))
             .child(div().flex().flex_wrap().items_stretch().gap(s(10.0))
                 .child(column("メニュー".into(), first))
                 .child(column(title, middle.children(note)))
                 .child(column("表示しない項目".into(), div().children(hidden).child(out))))
+            .child(super::setup::at_end(super::setup::plain("menu-reset", format!("「{}」を初期の並びに戻す", scene.title())).tooltip(tip("登録した外部ツールは消えません")).on_click(cx.listener(move |m, _, _, cx| {
+                m.turn_scene(scene, cx);
+                m.menu_changed(|s| s.reset(scene), cx);
+            }))).mt(s(8.0)))
             .text_color(rgb(t.item))
     }
 
