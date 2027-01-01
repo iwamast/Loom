@@ -126,6 +126,25 @@ fn files(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
+/// Copies everything in `from` to the empty folder `stage`, and compares every byte.
+pub(crate) fn copy_checked(from: &Path, stage: &Path) -> Result<()> {
+    let all = files(from)?;
+    for f in &all {
+        let at = stage.join(f);
+        std::fs::create_dir_all(at.parent().unwrap())?;
+        std::fs::copy(from.join(f), &at).with_context(|| format!("{} を写せません", f.display()))?;
+    }
+    if files(stage)? != all || files(from)? != all {
+        bail!("写している間に内容が変わりました。もう一度試してください");
+    }
+    for f in &all {
+        if std::fs::read(from.join(f))? != std::fs::read(stage.join(f))? {
+            bail!("{} の写しが元と一致しません。もう一度試してください", f.display());
+        }
+    }
+    Ok(())
+}
+
 /// Copies the data of `from` to `to` and compares every byte before it counts. `from` stays as it is.
 /// What is at `to` already is kept under another name, which is returned.
 pub fn copy_home(from: &Path, to: &Path) -> Result<Option<PathBuf>> {
@@ -135,20 +154,7 @@ pub fn copy_home(from: &Path, to: &Path) -> Result<Option<PathBuf>> {
     let stage = parent.join(format!("{COPYING}{}-{secs}", std::process::id()));
     std::fs::create_dir(&stage).with_context(|| format!("{} に書き込めません", parent.display()))?;
     let copy = || -> Result<()> {
-        let all = files(from)?;
-        for f in &all {
-            let at = stage.join(f);
-            std::fs::create_dir_all(at.parent().unwrap())?;
-            std::fs::copy(from.join(f), &at).with_context(|| format!("{} を写せません", f.display()))?;
-        }
-        if files(&stage)? != all || files(from)? != all {
-            bail!("写している間に内容が変わりました。もう一度試してください");
-        }
-        for f in &all {
-            if std::fs::read(from.join(f))? != std::fs::read(stage.join(f))? {
-                bail!("{} の写しが元と一致しません。もう一度試してください", f.display());
-            }
-        }
+        copy_checked(from, &stage)?;
         write_mark(&stage)
     };
     let done = copy().and_then(|_| {
@@ -208,7 +214,7 @@ pub(crate) fn note_place(local: &Path, root: &Path) {
     }
 }
 
-fn place_of(cache: &Path, key: &str) -> Option<PathBuf> {
+pub(crate) fn place_of(cache: &Path, key: &str) -> Option<PathBuf> {
     std::fs::read_to_string(cache.join(PLACE)).ok().map(PathBuf::from).filter(|p| is_key_of(key, p))
 }
 

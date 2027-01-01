@@ -15,6 +15,7 @@ mod settings;
 mod shellicon;
 mod software;
 mod theme;
+mod tray;
 mod ue;
 mod ui;
 mod win;
@@ -53,6 +54,9 @@ pub fn place(old: Option<clio_catalog::SavedWindow>, new: (f32, f32), cx: &App) 
 fn main() {
     log(|| "main".into());
     let arg = std::env::args_os().nth(1).map(PathBuf::from);
+    if tray::hand_over(&tray::mark(), arg.as_deref()) {
+        return log(|| "handed over".into());
+    }
     gpui_platform::application().with_assets(icons::Icons).with_quit_mode(QuitMode::LastWindowClosed).run(move |cx: &mut App| {
         let settings = settings::Settings::load();
         theme::init(&settings.0.look, cx);

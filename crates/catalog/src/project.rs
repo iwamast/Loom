@@ -478,29 +478,37 @@ pub fn outside(rel: &str) -> bool {
     matches!(rel.as_bytes(), [a, b':', ..] if a.is_ascii_alphabetic()) || rel.starts_with("//")
 }
 
-impl Project {
-    pub fn open(root: &Path) -> Result<Self> {
-        let (roaming, local) = data_roots()?;
-        Self::open_in(root, &roaming, &local)
+/// The one way in which the folder of a project is written.
+pub(crate) fn canonical(root: &Path) -> Result<PathBuf> {
+    let canon = std::fs::canonicalize(root).with_context(|| format!("{} を開けません", root.display()))?;
+    if !canon.is_dir() {
+        bail!("{} はフォルダではありません", root.display());
     }
+    let s = canon.to_string_lossy();
+    Ok(match s.strip_prefix(r"\\?\UNC\") {
+        Some(unc) => PathBuf::from(format!(r"\\{unc}")),
+        None => PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)),
+    })
+}
 
+fn plain_name(root: &Path) -> String {
+    match root.file_name() {
+        Some(n) => n.to_string_lossy().into_owned(),
+        None => root.to_string_lossy().chars().filter(|c| c.is_alphanumeric()).collect(),
+    }
+}
+
+/// Name of its folders among those of all projects. It comes from the path: two checkouts of one project must not
+/// share a cache.
+pub(crate) fn key_of(root: &Path) -> String {
+    format!("{}_{}", plain_name(root), mark(root))
+}
+
+impl Project {
     pub fn open_in(root: &Path, roaming: &Path, local: &Path) -> Result<Self> {
-        let canon = std::fs::canonicalize(root).with_context(|| format!("{} を開けません", root.display()))?;
-        if !canon.is_dir() {
-            bail!("{} はフォルダではありません", root.display());
-        }
-        let s = canon.to_string_lossy();
-        let root = match s.strip_prefix(r"\\?\UNC\") {
-            Some(unc) => PathBuf::from(format!(r"\\{unc}")),
-            None => PathBuf::from(s.strip_prefix(r"\\?\").unwrap_or(&s)),
-        };
+        let root = canonical(root)?;
         let shared: SharedConfig = read_json(&root.join(SHARED))?.unwrap_or_default();
-        let folder = match root.file_name() {
-            Some(n) => n.to_string_lossy().into_owned(),
-            None => root.to_string_lossy().chars().filter(|c| c.is_alphanumeric()).collect(),
-        };
-        // The ID comes from the path: two checkouts of one project must not share a cache.
-        let key = format!("{folder}_{}", mark(&root));
+        let (folder, key) = (plain_name(&root), key_of(&root));
         let excluded = read_json::<crate::Excluded>(&roaming.join(&key).join("pref").join("excluded.json")).ok().flatten().unwrap_or_default();
         let p = Self {
             name: shared.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or(folder),
@@ -680,8 +688,13 @@ impl Recent {
     }
 
     pub fn push(&mut self, root: &Path) -> Result<()> {
+        self.push_from(root, None)
+    }
+
+    /// Also takes the place of the one that it was before.
+    pub fn push_from(&mut self, root: &Path, old: Option<&Path>) -> Result<()> {
         self.change(|v| {
-            v.retain(|r| r != root);
+            v.retain(|r| r != root && Some(r.as_path()) != old);
             v.insert(0, root.to_path_buf());
             Some(())
         })?;

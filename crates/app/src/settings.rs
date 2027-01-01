@@ -162,6 +162,8 @@ pub struct Settings {
     pub hidden: bool,
     /// Models are drawn without their materials.
     pub gray_models: bool,
+    /// What closing the window does: "hide", "quit", or the user is asked.
+    pub closing: String,
     /// Extensions of the filters that the user changed.
     pub kinds: crate::filter::Exts,
     /// Colours that the user made, the last one first.

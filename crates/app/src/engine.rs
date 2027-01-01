@@ -31,6 +31,8 @@ pub enum Event {
     Indexed(bool),
     /// `None` clears the message.
     Error(Option<String>),
+    /// The folder of the project cannot be read. Said again as long as that is so.
+    Gone,
 }
 
 enum Msg {
@@ -376,6 +378,7 @@ impl State {
                 self._watch = None;
                 self.resync_at = Some(Instant::now() + RECONNECT);
                 self.send(Event::Error(Some(format!("プロジェクトのフォルダを読めません: {e:#}"))));
+                self.send(Event::Gone);
             }
         }
     }

@@ -54,6 +54,7 @@ impl Main {
         let Some(o) = &mut self.open else { return Ok(()) };
         o.project.shared = clio_catalog::save_shared(&o.project.root, name.as_deref(), variable.as_deref())?;
         o.project.name = name.unwrap_or_else(|| o.project.root.file_name().map_or_else(|| o.project.root.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned()));
+        self.name_icon();
         self.fill_setup(cx);
         cx.notify();
         Ok(())
@@ -269,7 +270,7 @@ impl Main {
     pub(super) fn page_general(&self, window: &Window, cx: &mut Context<Self>) -> Div {
         // From what concerns whole projects to details; what is rarely needed comes last.
         let open = self.open.is_some();
-        let parts = [Some(self.part_projects(window, cx)), open.then(|| self.part_exclude(window, cx)), Some(self.part_exts(window, cx)), Some(self.part_memory(cx)), open.then(|| self.part_again(cx)), Some(self.part_caches(cx)), Some(self.part_home(cx))];
+        let parts = [Some(self.part_projects(window, cx)), open.then(|| self.part_exclude(window, cx)), Some(self.part_closing(cx)), Some(self.part_exts(window, cx)), Some(self.part_memory(cx)), open.then(|| self.part_again(cx)), Some(self.part_caches(cx)), Some(self.part_home(cx))];
         div().children(parts.into_iter().flatten().map(|p| p.flex().flex_col().gap(s(8.0)))).text_color(rgb(th().item))
     }
 

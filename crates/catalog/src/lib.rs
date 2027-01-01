@@ -6,8 +6,13 @@ mod kept;
 mod marks;
 mod project;
 mod sets;
+mod watching;
+mod whereabouts;
+mod moved;
 
-pub use catalog::{Catalog, Delta, Dress, Entry, Kind, Meta, ONLINE, ThumbState, entry_at, hides_all, look, watch};
+pub use catalog::{Catalog, Delta, Dress, Entry, Kind, Meta, ONLINE, ThumbState, entry_at, hides_all, look};
+pub use watching::watch;
+pub use moved::{Arrival, Choice, Handed, Heir, arrive, heirs, moved_to, note, weigh};
 pub use home::{Cache, caches, copy_home, drop_cache_of, first_place, places, target, use_home};
 pub use kept::{BAR, Excluded, GAP, ROOT, Seen, View, is_bar, is_program, Collection, Collections, Cond, External, Folders, Kept, Look, MyFilter, MyFilters, Place, Rule, ShelfItem, ShelfTab, Shelves, Space, Spaces, UeFilters, Opened, Visit, Store, shift};
 pub use marks::{Done, Favorite, Marks, Retag, Trail};
