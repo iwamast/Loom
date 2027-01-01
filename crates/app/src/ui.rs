@@ -26,6 +26,7 @@ mod play;
 mod model;
 mod quick;
 mod skins;
+mod kits;
 mod sets;
 mod setup;
 mod shelf;

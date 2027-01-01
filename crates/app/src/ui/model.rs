@@ -6,6 +6,7 @@ use super::panel::{Hint, Tab, check, dot, joined, keyed, segment};
 use super::play::Playing;
 use super::*;
 use crate::listing::fill;
+use super::kits::{Kit, Mats, bases};
 use super::skins::{Asked, Near, Skin, Sought, seek};
 use crate::pictures::Found;
 use clio_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Paint, Stage, View};
@@ -50,7 +51,7 @@ pub(super) struct ModelWindow {
     pub main: WeakEntity<Main>,
     /// Of the main window.
     home: AnyWindowHandle,
-    focus: FocusHandle,
+    pub focus: FocusHandle,
     hwnd: isize,
     pub item: Item,
     /// The models that were in the list it was opened from.
@@ -79,6 +80,9 @@ pub(super) struct ModelWindow {
     pub tipped: Option<((&'static str, usize), bool)>,
     pub sought: Sought,
     pub asked_of: Asked,
+    pub mats: Mats,
+    /// A list of it that the press of now has closed.
+    pub menu_shut: Option<(usize, usize)>,
     /// The last search for pictures.
     search: u64,
     viewer: Option<Client>,
@@ -170,9 +174,12 @@ impl Main {
     /// Follows changes on disk.
     pub(super) fn sync_models(&mut self, cx: &mut Context<Self>) {
         for h in self.models.clone() {
-            let Ok((rel, near)) = h.read_with(cx, |w, _| (w.item.rel.clone(), w.info.as_ref().map(|i| self.near(&w.item.rel, i)).unwrap_or_default())) else { continue };
+            let Ok((rel, near, kits)) = h.update(cx, |w, _, _| { // reading one that is being closed would panic
+                let i = w.info.as_ref();
+                (w.item.rel.clone(), i.map(|i| self.near(&w.item.rel, i)).unwrap_or_default(), i.map(|i| self.kits(&bases(i, &w.sought))).unwrap_or_default())
+            }) else { continue };
             let now = self.model_item(&rel);
-            let _ = h.update(cx, |w, window, cx| w.follow(now, near, window, cx));
+            let _ = h.update(cx, |w, window, cx| w.follow(now, near, kits, window, cx));
         }
     }
 
@@ -235,7 +242,7 @@ impl ModelWindow {
         .detach();
         let stage = Stage { light: light.read(cx).light(), ..look };
         let mut w = Self {
-            light, panel, tab, playing: Default::default(), flaws: vec![], named: None, hint: None, tipped: None, sought: Default::default(), asked_of: Default::default(), search: 0,
+            light, panel, tab, playing: Default::default(), flaws: vec![], named: None, hint: None, tipped: None, sought: Default::default(), asked_of: Default::default(), mats: Default::default(), menu_shut: None, search: 0,
             main, home, focus, hwnd, item: item.clone(), list, load: Load::Waiting, info: None, again: false, note: None, stage, sent: None, help: false,
             viewer: None, _events: None, child: 0, placed: Default::default(), seq: 0, since: std::time::Instant::now(), asked: std::time::Instant::now(),
         };
@@ -311,6 +318,7 @@ impl ModelWindow {
             // What is said about collisions may come before the model itself.
             (self.sought, self.flaws) = (Default::default(), vec![]);
             self.search += 1;
+            self.mats.another_model();
         }
         if online {
             self.load = Load::Online;
@@ -340,7 +348,7 @@ impl ModelWindow {
                     log(|| format!("texture {n} failed: {e}"));
                 }
                 let error = error.map(|e| unread(&e));
-                if let Some(s) = self.sought.skins.get_mut(n).filter(|_| seq == self.seq) {
+                if let Some(s) = self.sought.told(n).filter(|_| seq == self.seq) {
                     (s.done, s.error) = (true, error);
                     if self.reading().is_none() {
                         log(|| format!("textures of {} in {} ms", self.item.rel, self.since.elapsed().as_millis()));
@@ -414,11 +422,12 @@ impl ModelWindow {
         }
     }
 
-    fn follow(&mut self, now: Option<Item>, near: Near, window: &mut Window, cx: &mut Context<Self>) {
+    fn follow(&mut self, now: Option<Item>, near: Near, kits: Vec<Option<Kit>>, window: &mut Window, cx: &mut Context<Self>) {
         match now {
             Some(i) if i.key != self.item.key => self.show(i, true, window, cx),
             Some(i) if i.online != self.item.online && self.load == Load::Online => self.show(i, false, window, cx),
             Some(_) if near != self.sought.near => self.find_skins_in(near, cx),
+            Some(_) if kits != self.sought.kits => self.take_kits(kits, cx),
             Some(_) => {}
             None => {
                 self.note = Some(words::GONE.into());
@@ -436,6 +445,27 @@ impl ModelWindow {
         self.light.read(cx).root().to_path_buf()
     }
 
+    /// What belongs to the pictures of the materials, as the list has it now.
+    pub(super) fn find_kits(&mut self, cx: &mut Context<Self>) {
+        let bases = self.info.as_ref().map(|i| bases(i, &self.sought)).unwrap_or_default();
+        let kits = self.main.read_with(cx, |m, _| m.kits(&bases)).unwrap_or_default();
+        self.take_kits(kits, cx);
+    }
+
+    fn take_kits(&mut self, kits: Vec<Option<Kit>>, cx: &mut Context<Self>) {
+        self.sought.kits = kits;
+        self.dress();
+        cx.notify();
+    }
+
+    /// Has the viewer read the pictures, if they are to be seen.
+    pub(super) fn dress(&mut self) {
+        if self.stage.paint == Paint::Materials && self.load == Load::Done {
+            let c = self.sought.textures(self.seq, &self.mats.said(&self.item.rel));
+            self.send(&c);
+        }
+    }
+
     /// Looks for the pictures of the materials, and has the viewer read them if they are to be seen.
     fn find_skins_in(&mut self, near: Near, cx: &mut Context<Self>) {
         self.search += 1;
@@ -449,10 +479,7 @@ impl ModelWindow {
             let found = job.await;
             let _ = this.update(cx, |m, cx| if (m.search, m.seq) == (search, seq) {
                 m.sought = found;
-                if m.stage.paint == Paint::Materials {
-                    m.send(&m.sought.textures(seq));
-                }
-                cx.notify();
+                m.find_kits(cx);
             });
         })
         .detach();
@@ -468,7 +495,7 @@ impl ModelWindow {
 
     /// How many pictures are there, and how many there will be, while some are on their way.
     fn reading(&self) -> Option<(usize, usize)> {
-        let v: Vec<bool> = self.sought.skins.iter().filter(|s| s.used && s.file().is_some() && self.stage.paint == Paint::Materials).map(|s| s.done).collect();
+        let v: Vec<bool> = self.sought.all().filter(|s| s.used && s.file().is_some() && self.stage.paint == Paint::Materials).map(|s| s.done).collect();
         v.contains(&false).then(|| (v.iter().filter(|d| **d).count(), v.len()))
     }
 
@@ -486,7 +513,7 @@ impl ModelWindow {
     /// What is wrong with pictures, with their names.
     pub(super) fn lacking(&self) -> Vec<(&'static str, Vec<String>)> {
         let seen = self.stage.paint == Paint::Materials;
-        let of = |f: &dyn Fn(&Skin) -> Option<String>| self.sought.skins.iter().filter(|s| seen && s.used).filter_map(f).collect::<Vec<_>>();
+        let of = |f: &dyn Fn(&Skin) -> Option<String>| self.sought.all().filter(|s| seen && s.used).filter_map(f).collect::<Vec<_>>();
         let all = vec![
             (words::MISSING, of(&|s| (s.found == Found::Missing).then(|| s.name.clone()))),
             (words::UNREADABLE, of(&|s| s.error.as_ref().map(|e| fill(words::NAME_AND_WHY, &[&s.name, e])))),
@@ -551,6 +578,9 @@ impl ModelWindow {
 
     /// W, A, S, D, Q and E stay free: they fly while the right button is down.
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.key_in_mats(e, window, cx) {
+            return;
+        }
         let k = &e.keystroke;
         if k.modifiers.control || k.modifiers.alt || k.modifiers.platform {
             return;
@@ -705,6 +735,7 @@ impl Render for ModelWindow {
         div().size_full().flex().flex_col().bg(rgb(t.window)).text_color(rgb(t.text)).text_size(s(t.size)).line_height(relative(1.4)).font(t.font.clone())
             .track_focus(&self.focus)
             .capture_any_mouse_down(cx.listener(|m, _, window, cx| {
+                m.menu_shut = None;
                 if m.asked.elapsed() < QUIET {
                     window.prevent_default();
                     cx.stop_propagation();

@@ -3299,6 +3299,88 @@ fn pictures_of_materials(cx: &mut TestAppContext) {
     assert!(in_model(&mut u, |w, _, _| w.stage.paint == Paint::Clay) && u.main.read_with(u.cx, |m, _| m.layout.paint.is_none()));
 }
 
+#[gpui::test]
+fn materials_of_a_model(cx: &mut TestAppContext) {
+    use clio_catalog::Holds;
+    use clio_viewer::{Event as E, Info, Slot, Texture};
+    let mut u = ui(cx, &["a.fbx", "b.fbx", "T/w_BaseColor.png", "T/w_Normal.png", "T/w_Normal_GL.png", "T/w_ORM.png", "T/w_AO.png", "T/w_Gloss.png", "T/x_BaseColor.png", "T/other.png"]);
+    u.until("listed", |m| m.entries.contains_key("T/other.png"));
+    u.select(&["a.fbx"]);
+    u.keys("enter");
+    let slot = |name: &str, n| Slot { name: name.into(), base: n, ..Default::default() };
+    let info = || Info { textures: ["T\\w_basecolor.png", "T\\x_BaseColor.png"].map(|r| Texture { rel: r.into(), abs: String::new() }).to_vec(), slots: vec![slot("Plain", Some(1)), slot("Wall", Some(0)), slot("", None)], ..Default::default() };
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Loaded { seq, info: info() }, cx));
+    wait_model(&mut u, "found", |w, _| w.sought.kits.len() == 3);
+    assert_eq!(in_model(&mut u, |w, _, _| w.unsaid()), [1]);
+    click_model(&mut u, "tab-mats");
+    assert!(has_model(&mut u, "said-0-0") && !has_model(&mut u, "strays"));
+    click_model(&mut u, "material");
+    click_model(&mut u, "material-1");
+    assert!(has_model(&mut u, "strays") && !has_model(&mut u, "material-1") && !has_model(&mut u, "keep-5"));
+    click_model(&mut u, "materials");
+    wait_model(&mut u, "read", |w, _| w.files().len() == 2 && w.sought.all().count() == 5);
+    let names = |u: &mut Ui| in_model(u, |w, _, _| w.sought.all().skip(2).map(|s| s.name.clone()).collect::<Vec<_>>());
+    // Of the same normals once, and the occlusion that is there alone.
+    assert_eq!(names(&mut u), ["w_ORM.png", "w_AO.png", "w_Normal.png"]);
+    // The unknown one is the last of the set. Pressing its button twice opens and closes the list.
+    let n = in_model(&mut u, |w, _, _| w.sought.kits[1].as_ref().unwrap().sheets.iter().position(|s| s.name == "w_Gloss.png").unwrap());
+    assert_eq!(n, 5);
+    click_model(&mut u, "said-5-0");
+    assert!(has_model(&mut u, "say-4"));
+    click_model(&mut u, "said-5-0");
+    assert!(!has_model(&mut u, "say-4"));
+    click_model(&mut u, "said-5-0");
+    click_model(&mut u, "say-4");
+    assert!(!has_model(&mut u, "strays") && !has_model(&mut u, "say-4") && in_model(&mut u, |w, _, _| w.unsaid().is_empty()));
+    assert_eq!(names(&mut u), ["w_Gloss.png", "w_ORM.png", "w_AO.png", "w_Normal.png"]);
+    // Only for this model.
+    in_model(&mut u, |w, window, cx| w.step(1, window, cx));
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Loaded { seq, info: info() }, cx));
+    wait_model(&mut u, "the other", |w, _| w.sought.kits.len() == 3);
+    assert_eq!(in_model(&mut u, |w, _, _| w.unsaid()), [1]);
+    in_model(&mut u, |w, window, cx| w.step(-1, window, cx));
+    in_model(&mut u, |w, _, cx| w.hears(|seq| E::Loaded { seq, info: info() }, cx));
+    wait_model(&mut u, "the first again", |w, _| w.sought.kits.len() == 3);
+    in_model(&mut u, |w, _, _| assert!(w.unsaid().is_empty()));
+    click_model(&mut u, "material");
+    click_model(&mut u, "material-1");
+    // An end that is not that of the file is not taken.
+    let input = in_model(&mut u, |w, _, _| w.mats.edits.values().next().unwrap().input.clone());
+    assert_eq!(input.read_with(u.cx, |i, _| i.text().to_string()), "_Gloss");
+    input.update(u.cx, |i, cx| i.set_text("_Shine", cx));
+    u.settle();
+    click_model(&mut u, "keep-5");
+    assert!(has_model(&mut u, "keep-5") && u.main.read_with(u.cx, |m, _| m.ends.row_of("w_Gloss.png").is_none()));
+    input.update(u.cx, |i, cx| i.set_text("_Gloss", cx));
+    u.settle();
+    click_model(&mut u, "keep-5");
+    assert_eq!(u.main.read_with(u.cx, |m, _| m.ends.row_of("w_Gloss.png").map(|r| r.channels[0])), Some(Holds::Roughness));
+    wait_model(&mut u, "known", |w, _| w.sought.kits[1].as_ref().unwrap().sheets.iter().all(|s| s.row.is_some()));
+    assert!(!has_model(&mut u, "keep-5") && in_model(&mut u, |w, _, _| w.mats.edits.is_empty()));
+    // Back to what it was: nothing is left to be saved.
+    let gl = in_model(&mut u, |w, _, _| w.sought.kits[1].as_ref().unwrap().sheets.iter().position(|s| s.name == "w_Normal.png").unwrap());
+    assert_eq!(gl, 1);
+    click_model(&mut u, "green-1-OpenGL");
+    assert!(has_model(&mut u, "keep-1"));
+    click_model(&mut u, "green-1-DirectX");
+    assert!(!has_model(&mut u, "keep-1"));
+    click_model(&mut u, "green-1-OpenGL");
+    click_model(&mut u, "unsay-1");
+    assert!(!has_model(&mut u, "keep-1"));
+    // Keys that are typed into the box do nothing to the model.
+    click_model(&mut u, "green-1-OpenGL");
+    let wire = in_model(&mut u, |w, window, cx| {
+        let f = w.mats.edits.values().next().unwrap().input.read(cx).focus.clone();
+        window.focus(&f, cx);
+        w.stage.wire
+    });
+    press_there(&mut u, "2");
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.wire), wire);
+    press_there(&mut u, "escape");
+    press_there(&mut u, "2");
+    assert_eq!(in_model(&mut u, |w, _, _| w.stage.wire), !wire);
+}
+
 /// Whether something is there in the window of a model.
 fn has_model(u: &mut Ui, id: &'static str) -> bool {
     let h = u.main.read_with(u.cx, |m, _| m.models[0]);

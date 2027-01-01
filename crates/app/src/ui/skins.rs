@@ -1,12 +1,13 @@
 //! What is on the materials of a model, as the quick look and the window of a model show it: which pictures are read for
 //! it, where they are, and what is in each of them.
 use super::frame::text;
+use super::kits::{Kit, Said};
 use super::*;
 use crate::listing::fill;
 use crate::pictures::{self, Found, inside};
 use std::path::Path;
 use clio_thumbnailer::looks::{Coat, Looks};
-use clio_viewer::{Cmd, Cover, Info, Paint, Space, Tones};
+use clio_viewer::{Cmd, Cover, Fabric, Info, Paint, Space, Tones};
 
 /// A picture that the viewer may be told to read.
 #[derive(Clone)]
@@ -56,6 +57,9 @@ pub(super) struct Sought {
     /// As in `Info::textures`, and then those of Unreal.
     pub skins: Vec<Skin>,
     covers: Vec<Option<Cover>>,
+    /// For each material, what belongs to its picture; and the pictures that are read because of that.
+    pub kits: Vec<Option<Kit>>,
+    more: Vec<Skin>,
 }
 
 /// Looks for the pictures. Unreal comes first, then what the file says, as for the thumbnails.
@@ -87,37 +91,75 @@ pub(super) fn seek(root: &Path, path: &Path, rel: &str, info: &Info, near: Near)
         let mut of = info.slots.iter().zip(&covers).filter(|(s, _)| s.base == Some(n) || s.cut == Some(n)).peekable();
         skins[n as usize].used = of.peek().is_none() || of.any(|(s, c)| s.cut == Some(n) || c.is_none());
     }
-    Sought { near, skins, covers }
+    Sought { near, skins, covers, ..Default::default() }
+}
+
+/// A model may write a name in other letters than the disk.
+fn same(a: &Path, b: &Path) -> bool {
+    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 
 /// One material, as it is told.
-struct Worn {
-    name: String,
-    place: Option<String>,
+pub(super) struct Worn {
+    pub name: String,
+    pub place: Option<String>,
     /// The picture, how its path is written, and why it cannot be seen.
-    picture: Option<(Option<PathBuf>, String, Option<String>)>,
-    color: Option<u32>,
+    pub picture: Option<(Option<PathBuf>, String, Option<String>)>,
+    pub color: Option<u32>,
 }
 
 impl Sought {
-    /// Tells the viewer what to read.
-    pub fn textures(&self, seq: u64) -> Cmd {
-        Cmd::Textures { seq, files: self.files(), covers: self.covers.clone(), fabrics: vec![] }
+    /// Tells the viewer what to read, with what was said by hand.
+    pub fn textures(&mut self, seq: u64, said: &Said) -> Cmd {
+        let (mut files, mut covers) = (self.files(), self.covers.clone());
+        self.more.clear();
+        covers.resize(covers.len().max(self.kits.len()), None);
+        let fabrics = self.kits.iter().enumerate().map(|(i, k)| {
+            let Some(k) = k else { return Fabric::default() };
+            let (fabric, cover) = k.fabric(said, |x| files.iter().position(|f| f.as_ref().is_some_and(|f| same(f, &x.path))).unwrap_or_else(|| {
+                files.push(Some(x.path.clone()));
+                self.more.push(Skin::new(x.name.clone(), Found::Here(x.path.clone())));
+                files.len() - 1
+            }));
+            covers[i] = cover.or(covers[i]);
+            fabric
+        }).collect();
+        // Each of them is answered anew.
+        self.skins.iter_mut().for_each(|s| (s.done, s.error) = (false, None));
+        Cmd::Textures { seq, files, covers, fabrics }
+    }
+
+    /// By the numbers that the viewer was told.
+    pub fn told(&mut self, n: usize) -> Option<&mut Skin> {
+        let own = self.skins.len();
+        if n < own { self.skins.get_mut(n) } else { self.more.get_mut(n - own) }
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &Skin> {
+        self.skins.iter().chain(&self.more)
+    }
+
+    pub fn error_of(&self, path: &Path) -> Option<String> {
+        self.all().find(|s| s.file().is_some_and(|f| same(f, path)))?.error.clone()
+    }
+
+    /// The picture that a material shows by itself.
+    pub fn base(&self, info: &Info, i: usize) -> Option<&Skin> {
+        match self.covers.get(i).copied().flatten() {
+            Some(Cover::Picture(n)) => self.skins.get(n),
+            Some(Cover::Color(_)) => None,
+            None => self.skins.get(info.slots.get(i)?.base? as usize),
+        }
     }
 
     pub fn files(&self) -> Vec<Option<PathBuf>> {
         self.skins.iter().map(|s| s.file().filter(|_| s.used).cloned()).collect()
     }
 
-    fn worn(&self, info: &Info, root: &Path) -> Vec<Worn> {
+    pub fn worn(&self, info: &Info, root: &Path) -> Vec<Worn> {
         info.slots.iter().enumerate().map(|(i, s)| {
             let cover = self.covers.get(i).copied().flatten();
-            let n = match cover {
-                Some(Cover::Picture(n)) => Some(n),
-                Some(Cover::Color(_)) => None,
-                None => s.base.map(|b| b as usize),
-            };
-            let picture = n.and_then(|n| self.skins.get(n)).map(|k| match &k.found {
+            let picture = self.base(info, i).map(|k| match &k.found {
                 Found::Here(p) | Found::Outside(p) => (Some(p.clone()), inside(p, root).unwrap_or_else(|| p.display().to_string()), k.error.clone()),
                 Found::Online(p) => (None, p.display().to_string(), Some(words::PIC_ONLINE.into())),
                 Found::Missing => (None, k.name.clone(), Some(words::PIC_MISSING.into())),
@@ -147,6 +189,16 @@ impl Asked {
         }
         self.open = Some(p.clone());
         (!self.known.contains_key(&p)).then_some(Cmd::Tones { path: p })
+    }
+
+    /// What is said about a picture, if it is unfolded.
+    pub fn seen(&self, p: &PathBuf) -> Option<Div> {
+        let t = th();
+        (self.open.as_ref() == Some(p)).then(|| match self.known.get(p) {
+            None => div().quiet(t.faint).child(words::IMAGE_LOADING),
+            Some(Err(e)) => div().text_color(rgb(t.warn)).child(e.clone()),
+            Some(Ok(x)) => div().flex().flex_col().gap(s(4.0)).children(tone_facts(x).into_iter().map(|(k, v)| line(k, v))).child(chart(x, 0)).children(tone_range(x).into_iter().map(|(k, v)| line(k, v))),
+        })
     }
 
     pub fn hear(&mut self, path: PathBuf, tones: Result<Tones, String>) {
@@ -220,39 +272,9 @@ fn pieces(p: &str, ends: &[char]) -> Div {
     div().flex().flex_wrap().min_w_0().children(p.split_inclusive(ends).map(|x| text(x.to_string()).max_w_full()))
 }
 
-fn line(name: &'static str, value: impl IntoElement) -> Div {
+pub(super) fn line(name: &'static str, value: impl IntoElement) -> Div {
     let t = th();
     div().flex().gap(s(8.0)).text_size(s(t.size_small)).child(div().flex_none().quiet(t.faint).child(name)).child(div().flex_1().min_w_0().flex().justify_end().text_color(rgb(t.item)).child(value))
-}
-
-/// The materials of a model. A click on a picture tells what is in it.
-pub(super) fn material_list<V: 'static>(info: &Info, sought: &Sought, root: &Path, asked: &Asked, turn: fn(&mut V, PathBuf, &mut Context<V>), cx: &mut Context<V>) -> Vec<Div> {
-    let t = th();
-    sought.worn(info, root).into_iter().enumerate().map(|(i, w)| {
-        let name = if w.name.is_empty() { words::NO_NAME.to_string() } else { w.name };
-        let chip = w.color.map(|c| div().flex().items_center().gap(s(6.0)).child(div().size(s(12.0)).flex_none().rounded(s(2.0)).border_1().border_color(rgb(t.raised_edge)).bg(rgb(c))).child(format!("#{c:06x}")));
-        let bare = w.picture.is_none() && chip.is_none();
-        let picture = w.picture.map(|(file, at, why)| {
-            let open = file.is_some() && asked.open == file;
-            let what = open.then(|| match file.as_ref().and_then(|p| asked.known.get(p)) {
-                None => div().quiet(t.faint).child(words::IMAGE_LOADING),
-                Some(Err(e)) => div().text_color(rgb(t.warn)).child(e.clone()),
-                Some(Ok(x)) => div().flex().flex_col().gap(s(4.0)).children(tone_facts(x).into_iter().map(|(k, v)| line(k, v))).child(chart(x, 0)).children(tone_range(x).into_iter().map(|(k, v)| line(k, v))),
-            });
-            let head = div().id(("worn", i)).debug_selector(move || format!("worn-{i}")).flex().items_start().gap(s(4.0)).mx(s(-4.0)).px(s(4.0)).py(s(2.0)).rounded(s(t.r_button)).text_color(rgb(t.item))
-                .child(div().flex_none().pt(s(4.0)).size(s(9.0)).children(file.is_some().then(|| icon(if open { "down" } else { "right" }, 9.0, t.dim))))
-                .child(div().flex_1().min_w_0().child(path_text(&at)).children(why.map(|w| div().text_color(rgb(t.warn)).child(w))));
-            let head = match file {
-                Some(p) => head.cursor_pointer().group(LIT).hover(|x| x.bg(rgb(t.hover))).on_click(cx.listener(move |m, _, _, cx| turn(m, p.clone(), cx))),
-                None => head,
-            };
-            div().flex().flex_col().gap(s(4.0)).child(head).children(what.map(|w| div().pl(s(13.0)).pb(s(4.0)).child(w)))
-        });
-        div().flex().flex_col().gap(s(1.0)).text_size(s(t.size_small))
-            .child(text(name).font_weight(FontWeight::SEMIBOLD).text_color(rgb(t.strong)))
-            .children(w.place.map(|p| path_text(&p).quiet(t.faint)))
-            .children(picture).children(chip).when(bare, |d| d.child(div().quiet(t.faint).child(words::NO_PICTURE)))
-    }).collect()
 }
 
 pub(super) fn tone_facts(x: &Tones) -> Vec<(&'static str, String)> {

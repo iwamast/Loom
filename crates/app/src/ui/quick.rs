@@ -141,7 +141,7 @@ impl Main {
             }
             ViewerEvent::Zoom(z) => q.zoom = z,
             ViewerEvent::Texture { seq, n, error } => if q.item.as_ref().is_some_and(|i| i.seq == seq) {
-                if let Some(s) = q.sought.skins.get_mut(n) {
+                if let Some(s) = q.sought.told(n) {
                     (s.done, s.error) = (true, error.map(|e| unread(&e)));
                 }
             },
@@ -289,14 +289,16 @@ impl Main {
     pub(super) fn find_quick(&mut self, cx: &mut Context<Self>) {
         let Some((rel, seq, info)) = self.quick.item.as_ref().and_then(|i| if let Load::Done(x) = &i.load { Some((i.rel.clone(), i.seq, x.clone())) } else { None }) else { return };
         let Some(root) = self.open.as_ref().map(|o| o.project.root.clone()).filter(|_| !info.slots.is_empty()) else { return };
+        let kept = info.clone();
         let (near, path) = (self.near(&rel, &info), self.open.as_ref().unwrap().project.abs(&rel));
         let job = cx.background_executor().spawn(async move { seek(&root, &path, &rel, &info, near) });
         cx.spawn(async move |this, cx| {
             let found = job.await;
             let _ = this.update(cx, |m, cx| if m.quick.item.as_ref().is_some_and(|i| i.seq == seq) {
                 m.quick.sought = found;
+                m.quick.sought.kits = m.kits(&super::kits::bases(&kept, &m.quick.sought));
                 if m.quick.stage.paint == Paint::Materials {
-                    let c = m.quick.sought.textures(seq);
+                    let c = m.quick.sought.textures(seq, &Default::default());
                     m.quick.send(&c);
                 }
                 cx.notify();

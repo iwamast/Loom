@@ -42,6 +42,7 @@ pub const NO_SOLIDS: &str = "コリジョンがありません";
 pub const TAB_DETAILS: &str = "詳細";
 pub const TAB_VIEW: &str = "表示";
 pub const TAB_LIGHT: &str = "環境光";
+pub const TAB_MATERIALS: &str = "マテリアル";
 
 // ───── 「詳細」：注意が要るもの ─────
 pub const MISSING: &str = "見つからないテクスチャ";
@@ -72,6 +73,18 @@ pub const SOLID_COUNT: &str = "コリジョン";
 // ───── 「詳細」とクイックルック：マテリアルの一覧と、画像の情報 ─────
 /// 名前のないマテリアル
 pub const NO_NAME: &str = "（名前なし）";
+pub const NO_MATERIALS: &str = "マテリアルがありません";
+pub const SEEN_IN_TEXTURES: &str = "上の「テクスチャ」を選ぶと、この割り当てで表示します";
+pub const STRAYS: &str = "末尾の表にない画像です。中身を選ぶと、表示に使えます";
+pub const SAY_WHAT: &str = "中身を選ぶ";
+/// 中身の名前、使っているほうの画像の末尾
+pub const TAKEN_FROM: &str = "{} は {} を使用";
+/// 中身の名前
+pub const NOT_DRAWN: &str = "{} は、この画面の見た目には使いません";
+pub const END: &str = "末尾";
+pub const SAVE_END: &str = "表に保存";
+pub const UNDO_SAID: &str = "元に戻す";
+pub const END_UNFIT: &str = "このファイルの名前の終わりと合わないので、保存できません";
 pub const NO_PICTURE: &str = "テクスチャの情報なし";
 pub const PIC_MISSING: &str = "見つかりません";
 pub const PIC_ONLINE: &str = "オンラインのみのファイルかもしれないので、読みません";

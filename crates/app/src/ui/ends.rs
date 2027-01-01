@@ -47,18 +47,30 @@ impl Main {
 
     pub(super) fn save_ends(&mut self, cx: &mut Context<Self>) {
         let rows = self.typed_ends(cx);
-        let Some(o) = self.open.as_mut().filter(|_| doubled(&rows).is_empty() && rows != self.ends.rows) else { return };
-        match clio_catalog::save_ends(&o.project.root, &rows) {
-            Ok(s) => {
-                o.project.shared = s;
-                (self.error, self.note) = (None, Some(format!("{SHARED} に保存しました")));
-                self.take_ends();
+        if self.open.is_none() || !doubled(&rows).is_empty() || rows == self.ends.rows {
+            return;
+        }
+        match self.store_ends(&rows) {
+            Ok(()) => {
                 self.fill_ends(cx);
                 self.relist();
             }
             Err(e) => self.error = Some(format!("{e:#}")),
         }
         cx.notify();
+    }
+
+    pub(super) fn store_ends(&mut self, rows: &[EndRow]) -> anyhow::Result<()> {
+        let o = self.open.as_mut().ok_or_else(|| anyhow::anyhow!("no project"))?;
+        o.project.shared = clio_catalog::save_ends(&o.project.root, rows)?;
+        (self.error, self.note) = (None, Some(format!("{SHARED} に保存しました")));
+        self.take_ends();
+        Ok(())
+    }
+
+    /// The settings are open, and nothing is changed in the table there.
+    pub(super) fn ends_as_saved(&self, cx: &App) -> bool {
+        self.setup.as_ref().is_some_and(|x| x.ends.len() == self.ends.rows.len()) && self.typed_ends(cx) == self.ends.rows
     }
 
     fn end_row_of(&mut self, n: usize) -> Option<&mut EndRow> {

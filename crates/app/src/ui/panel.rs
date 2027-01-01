@@ -20,9 +20,10 @@ pub(super) enum Tab {
     Details,
     View,
     Light,
+    Materials,
 }
 
-pub(super) const TABS: [(Tab, &str, &str); 3] = [(Tab::Details, "details", words::TAB_DETAILS), (Tab::View, "view", words::TAB_VIEW), (Tab::Light, "light", words::TAB_LIGHT)];
+pub(super) const TABS: [(Tab, &str, &str); 4] = [(Tab::Details, "details", words::TAB_DETAILS), (Tab::View, "view", words::TAB_VIEW), (Tab::Light, "light", words::TAB_LIGHT), (Tab::Materials, "mats", words::TAB_MATERIALS)];
 
 impl Tab {
     pub fn named(name: Option<&str>) -> Self {
@@ -255,11 +256,9 @@ impl ModelWindow {
             part(words::MODEL).child(div().flex().flex_col().gap(s(12.0)).children(groups.map(|g| div().flex().flex_col().gap(s(4.0)).children(g))))
                 .children((!i.meters && i.size.is_some()).then(|| div().text_size(s(t.size_small)).text_color(rgb(t.warn)).child(words::NO_UNIT)))
         });
-        let worn = self.info.as_ref().map(|i| super::skins::material_list(i, &self.sought, &self.root(cx), &self.asked_of, ModelWindow::ask, cx)).filter(|w| !w.is_empty())
-            .map(|w| part(words::MATERIALS).child(div().flex().flex_col().gap(s(8.0)).children(w)));
         let i = &self.item;
         let name = i.path.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        div().flex().flex_col().gap(s(12.0)).children(troubles).children(model).children(worn).child(part(words::FILE)
+        div().flex().flex_col().gap(s(12.0)).children(troubles).children(model).child(part(words::FILE)
             .child(fact(words::NAME, name, true)).child(fact(words::FOLDER, i.folder.clone(), true)).child(fact(words::SIZE, listing::file_size(i.size), false)).child(fact(words::CHANGED, local_time(i.mtime), false)))
     }
 
@@ -323,10 +322,10 @@ impl ModelWindow {
         let warn = !self.troubles().is_empty();
         div().flex_none().h(s(32.0)).flex().border_b_1().border_color(rgb(t.edge)).children(TABS.into_iter().map(|(tab, id, word)| {
             let on = self.tab == tab;
-            div().id(id).debug_selector(move || format!("tab-{id}")).flex_1().min_w_0().h_full().flex().items_center().justify_center().gap(s(4.0)).px(s(4.0)).cursor_pointer().group(LIT)
+            div().id(id).debug_selector(move || format!("tab-{id}")).flex_auto().min_w_0().h_full().flex().items_center().justify_center().gap(s(4.0)).px(s(4.0)).cursor_pointer().group(LIT)
                 .border_t_2().border_color(if on { rgb(t.accent) } else { rgba(0) }).text_size(s(t.size_list))
                 .when(on, |d| d.text_color(rgb(t.strong)).font_weight(FontWeight::SEMIBOLD)).when(!on, |d| d.quiet(t.dim).hover(|x| x.bg(rgb(t.hover))))
-                .child(text(word).min_w_0()).children((warn && tab == Tab::Details).then(|| dot().flex_none()))
+                .child(text(word).min_w_0()).children((warn && tab == Tab::Details).then(|| dot().flex_none())).children((tab == Tab::Materials).then(|| self.mats_dot()).flatten())
                 .on_click(cx.listener(move |m, _, _, cx| m.turn_to(tab, cx)))
         }))
     }
@@ -351,6 +350,7 @@ impl ModelWindow {
             Tab::Details => scroll("model-details").p(s(10.0)).child(self.details(cx)),
             Tab::View => scroll("model-view").p(s(10.0)).child(self.display(wide, cx)),
             Tab::Light => scroll("model-light").child(self.light.clone()),
+            Tab::Materials => scroll("model-mats").p(s(10.0)).child(self.materials(window, cx)),
         }))
     }
 }
