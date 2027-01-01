@@ -345,7 +345,12 @@ impl Main {
         let (key, out) = (held.clone(), held);
         let len = self.menu_set.set(x.scene).len(part);
         let middle = x.group.map_or(Part::More, Part::Group);
+        // Names that there may be no room for can be read under the mouse.
+        let wide: f32 = key.name.chars().map(|c| if c.is_ascii() { 0.6 } else { 1.0 }).sum();
+        let long = wide > if part == Part::Icons { 7.0 } else { 12.0 } && !tool.as_ref().is_some_and(|t| !t.path().is_file());
+        let full = key.name.clone();
         row.when(on, |d| d.bg(rgb(t.selected)))
+            .when(long, |d| d.tooltip(tip(full)))
             .when(group || more, |d| d.child(icon("right", 9.0, t.dim)).on_click(cx.listener(move |m, e: &ClickEvent, w, cx| {
                 if let Some(x) = &mut m.setup {
                     x.menus.group = group.then_some(i);
