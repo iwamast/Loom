@@ -32,14 +32,14 @@ impl Kind {
     }
 }
 
-/// Photoshop's own files: there is a picture of them, though they are no textures.
-fn is_psd(name: &str) -> bool {
-    matches!(ext(name).as_str(), "psd" | "psb")
+/// Files of Photoshop, Illustrator and PureRef: there is a picture of them, though they are no textures.
+fn is_drawing(name: &str) -> bool {
+    matches!(ext(name).as_str(), "psd" | "psb" | "ai" | "pur")
 }
 
 /// Whether the worker makes a picture of it.
 fn drawn(kind: Kind, name: &str) -> bool {
-    matches!(kind, Kind::Image | Kind::Mesh) || kind == Kind::Other && is_psd(name)
+    matches!(kind, Kind::Image | Kind::Mesh) || kind == Kind::Other && is_drawing(name)
 }
 
 fn ext(name: &str) -> String {
@@ -125,7 +125,7 @@ impl Entry {
     }
     /// It can be looked at as a picture, also if it is no texture.
     pub fn is_picture(&self) -> bool {
-        self.kind == Kind::Image || self.kind == Kind::Other && is_psd(self.name())
+        self.kind == Kind::Image || self.kind == Kind::Other && is_drawing(self.name())
     }
     pub fn ext(&self) -> String {
         if self.kind == Kind::Dir { String::new() } else { ext(self.name()) }
@@ -882,12 +882,12 @@ mod tests {
     #[test]
     fn learns_what_an_older_version_did_not_know() {
         let mut t = setup();
-        for n in ["a.gif", "b.PSD", "c.hda"] {
+        for n in ["a.gif", "b.PSD", "c.hda", "d.ai", "e.PUR"] {
             fs::write(t.p.abs(n), n).unwrap();
         }
         t.c.sync_all().unwrap();
-        let seen = |c: &Catalog| ["a.gif", "b.PSD", "c.hda", "Tex"].map(|n| (c.entries()[n].kind, c.entries()[n].thumb));
-        let all = [(Kind::Image, ThumbState::Pending), (Kind::Other, ThumbState::Pending), (Kind::Other, ThumbState::None), (Kind::Dir, ThumbState::None)];
+        let seen = |c: &Catalog| ["a.gif", "b.PSD", "c.hda", "Tex", "d.ai", "e.PUR"].map(|n| (c.entries()[n].kind, c.entries()[n].thumb));
+        let all = [(Kind::Image, ThumbState::Pending), (Kind::Other, ThumbState::Pending), (Kind::Other, ThumbState::None), (Kind::Dir, ThumbState::None), (Kind::Other, ThumbState::Pending), (Kind::Other, ThumbState::Pending)];
         assert_eq!(seen(&t.c), all);
         t.c.db.execute_batch("UPDATE entry SET kind=3, thumb=0 WHERE kind<>0;").unwrap();
         let mut c = Catalog::open(&t.p).unwrap();

@@ -92,6 +92,13 @@ pub const NO_PICTURE: &str = "テクスチャの情報なし";
 pub const PIC_MISSING: &str = "見つかりません";
 pub const PIC_ONLINE: &str = "オンラインのみのファイルかもしれないので、読みません";
 pub const RESOLUTION: &str = "解像度";
+/// .ai の1つ目のアートボードの大きさ
+pub const PAGE: &str = "アートボード";
+pub const PAGE_SIZE: &str = "{} × {} pt";
+pub const PAGES: &str = "アートボード数";
+pub const PAGES_FIRST: &str = "{}（1つ目を表示）";
+/// .pur と、描けなかった .ai
+pub const SMALL_PICTURE: &str = "ファイルに入っている小さい画像を表示しています";
 pub const BIT_DEPTH: &str = "ビット深度";
 pub const SPACE: &str = "カラースペース";
 /// ファイルにカラースペースの記載がないとき

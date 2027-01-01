@@ -1,4 +1,4 @@
-use crate::psd;
+use crate::{inside, pdf, psd};
 use anyhow::{Result, anyhow};
 use fast_image_resize::images::{Image as FirImage, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
@@ -30,6 +30,9 @@ pub(crate) fn reader(path: &Path) -> Result<ImageReader<BufReader<std::fs::File>
 pub fn decoded_size(path: &Path) -> Option<u64> {
     if psd::is_psd(path) {
         return psd::decoded_size(path);
+    }
+    if inside::is_ai(path) || inside::is_pur(path) {
+        return Some(32 << 20);
     }
     let r = reader(path).ok()?;
     if r.format() == Some(ImageFormat::OpenExr) {
@@ -231,12 +234,26 @@ fn has_holes<T: Copy + Into<u32>>(pixels: &[T], n: usize, full: u32) -> bool {
     low * 255 < full * 250 && high * 255 > full * 10
 }
 
+/// The picture that is saved in the file. Without one, the page of an Illustrator file is drawn, unless that takes too long.
+fn small(path: &Path, max: u32) -> Result<Decoded> {
+    let r = inside::picture(path);
+    if r.is_ok() || !inside::is_ai(path) {
+        return r;
+    }
+    let start = std::time::Instant::now();
+    let page = pdf::first_page(path, max, &|| start.elapsed().as_secs() >= 60);
+    page.map(|p| inside::decoded(p.img)).or(r)
+}
+
 /// `cut`: an alpha channel says what can be seen, and is no other data. Not in floats, where it means different things
 /// to different programs.
 pub fn thumbnail(path: &Path, max: u32, cut: bool) -> Result<Thumb> {
     let (Decoded { img, channels, bits, float }, size) = if psd::is_psd(path) {
         let (d, size) = psd::decode(path, true)?;
         (d, Some(size))
+    } else if inside::is_ai(path) || inside::is_pur(path) {
+        // How many pixels this one has says nothing about the file.
+        (small(path, max)?, Some((0, 0)))
     } else {
         (decode(path, false)?, None)
     };

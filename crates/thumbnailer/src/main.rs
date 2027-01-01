@@ -98,8 +98,10 @@ fn process(r: &Request, known: &Known, coats: &Wardrobe, gpu: &Mutex<Option<Arc<
     } else {
         let t = tex::thumbnail(&r.path, THUMB_SIZE, r.cut)?;
         save(&r.out, &t.rgb, &t.alpha, t.w, t.h)?;
-        (reply.width, reply.height) = (Some(t.src_w), Some(t.src_h));
-        (reply.channels, reply.bits, reply.float) = (Some(t.channels), Some(t.bits), t.float);
+        if t.src_w > 0 {
+            (reply.width, reply.height) = (Some(t.src_w), Some(t.src_h));
+            (reply.channels, reply.bits, reply.float) = (Some(t.channels), Some(t.bits), t.float);
+        }
     }
     Ok(reply)
 }

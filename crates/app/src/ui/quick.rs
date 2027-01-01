@@ -628,6 +628,9 @@ impl Main {
                 .child(on(button("tiles", format!("タイル {0}×{0}", o.tiles)), o.tiles > 1).on_click(cx.listener(|m, _, _, cx| m.set_opts(|o| o.tiles = o.tiles % 3 + 1, cx))))
                 .child(button("fit", "全体").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::Fit))))
                 .child(button("actual", "100%").on_click(cx.listener(|m, _, _, _| m.quick.send(&Cmd::ActualSize))));
+            if info.is_some_and(|i| i.small) {
+                help = words::SMALL_PICTURE;
+            }
             if let Some(n) = self.film() {
                 let f = self.quick.film;
                 // As wide as it ever gets, so that nothing moves beside it.
@@ -680,9 +683,14 @@ impl Main {
         if e.is_picture() && i.width > 0 {
             let mut v = match &i.tones {
                 Some(t) => tone_facts(t),
+                // Made of lines: it has as many pixels as somebody wants.
+                None if i.page.is_some() => page_facts(i.page.unwrap_or_default(), i.pages),
+                None if i.small => vec![(words::RESOLUTION, format!("{} × {}", i.width, i.height))],
                 None => vec![(words::RESOLUTION, format!("{} × {}", i.width, i.height)), (words::BIT_DEPTH, depth(i.bits, i.float, i.channels)), (words::SPACE, "…".into())],
             };
-            v.push(("表示倍率", format!("{:.0}%", self.quick.zoom * 100.0)));
+            if i.page.is_none() {
+                v.push(("表示倍率", format!("{:.0}%", self.quick.zoom * 100.0)));
+            }
             parts.push(v);
         }
         if e.kind == Kind::Mesh && (i.triangles > 0 || i.curves > 0 || i.points > 0) {
@@ -759,9 +767,23 @@ fn dimensions(s: [f32; 3], meters: bool) -> Vec<(&'static str, String)> {
     v
 }
 
+fn page_facts(size: [f32; 2], pages: u32) -> Vec<(&'static str, String)> {
+    let n = |v: f32| format!("{:.1}", v).trim_end_matches(".0").to_string();
+    let mut v = vec![(words::PAGE, listing::fill(words::PAGE_SIZE, &[&n(size[0]), &n(size[1])]))];
+    v.extend((pages > 1).then(|| (words::PAGES, listing::fill(words::PAGES_FIRST, &[&pages]))));
+    v
+}
+
 #[cfg(test)]
 mod tests {
-    use super::dimensions;
+    use super::{dimensions, page_facts};
+
+    #[test]
+    fn pages_are_readable() {
+        let of = |s, n| page_facts(s, n).into_iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>();
+        assert_eq!(of([841.89, 1920.0], 1), ["アートボード 841.9 × 1920 pt"]);
+        assert_eq!(of([512.0, 512.0], 3), ["アートボード 512 × 512 pt", "アートボード数 3（1つ目を表示）"]);
+    }
 
     #[test]
     fn sizes_are_readable() {

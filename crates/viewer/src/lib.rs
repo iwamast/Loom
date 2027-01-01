@@ -208,6 +208,11 @@ pub struct Info {
     pub blunt: u64,
     /// Of a picture.
     pub tones: Option<Tones>,
+    /// Drawn from lines, and how large the first of its pages is in points.
+    pub page: Option<[f32; 2]>,
+    pub pages: u32,
+    /// Only the small picture that another program put into its file.
+    pub small: bool,
 }
 
 /// A picture as a model names it: from the folder of the model, and on the computer where it was made.

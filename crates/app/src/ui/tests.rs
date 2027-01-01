@@ -4228,15 +4228,19 @@ fn quick_look_at_a_texture(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn quick_look_at_a_photoshop_file(cx: &mut TestAppContext) {
+fn quick_look_at_files_of_other_programs(cx: &mut TestAppContext) {
     use loom_viewer::{Event as E, Info};
-    let mut u = ui(cx, &["a.psd", "b.txt"]);
+    let mut u = ui(cx, &["a.psd", "b.ai", "c.pur", "d.txt"]);
     u.select(&["a.psd"]);
     u.keys("space");
-    u.main.update(u.cx, |m, cx| m.quick_hears(&|seq| E::Loaded { seq, info: Info { width: 8, height: 8, ..Default::default() } }, cx));
-    u.settle();
-    assert!(u.cx.debug_bounds("channels").is_some());
-    u.keys("right");
+    let psd = Info { width: 8, height: 8, ..Default::default() };
+    let ai = Info { page: Some([512.0; 2]), pages: 2, ..psd.clone() };
+    for info in [psd.clone(), ai, Info { small: true, ..psd }] {
+        u.main.update(u.cx, |m, cx| m.quick_hears(&|seq| E::Loaded { seq, info: info.clone() }, cx));
+        u.settle();
+        assert!(u.cx.debug_bounds("channels").is_some());
+        u.keys("right");
+    }
     assert!(u.cx.debug_bounds("channels").is_none());
 }
 

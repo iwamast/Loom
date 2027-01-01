@@ -28,7 +28,7 @@ use std::io::{BufRead, Write};
 use std::num::NonZeroIsize;
 use std::path::{Path, PathBuf};
 use loom_media::film::{self, Film};
-use loom_media::psd;
+use loom_media::{inside, pdf, psd};
 use loom_media::tex::Decoded;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, OnceLock};
@@ -400,7 +400,20 @@ fn clip(c: loom_media::mesh::Clip) -> Take {
 /// The corners of what only stops things, for those whose shape matters.
 type Solids = Vec<Option<Vec<Vec3>>>;
 
-fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Solids, Option<Film>)> {
+/// Lines are drawn once, with enough pixels to come closer to them.
+const PAGE_SIDE: u32 = 4096;
+
+/// Of an Illustrator or PureRef file.
+fn drawing(path: &Path, gone: &dyn Fn() -> bool) -> anyhow::Result<(Info, Decoded)> {
+    let page = if inside::is_ai(path) { pdf::first_page(path, PAGE_SIDE, gone).map_err(Some) } else { Err(None) };
+    let (d, info) = match page {
+        Ok(p) => (inside::decoded(p.img), Info { page: Some(p.size), pages: p.pages, ..Default::default() }),
+        Err(e) => (inside::picture(path).map_err(|small| e.filter(|_| !loom_media::is_busy(&small)).unwrap_or(small))?, Info { small: true, ..Default::default() }),
+    };
+    Ok((Info { width: d.img.width(), height: d.img.height(), channels: d.channels, bits: d.bits, ..info }, d))
+}
+
+fn load(path: &Path, stage: Option<bool>, gone: &dyn Fn() -> bool) -> anyhow::Result<(Info, Content, Solids, Option<Film>)> {
     // Asked for after decoding: the drawing thread starts the GPU at the same time.
     let ready = || gpu().map_err(anyhow::Error::msg);
     if let Some(colors) = stage.filter(|_| loom_media::is_mesh(path)) {
@@ -468,6 +481,10 @@ fn load(path: &Path, stage: Option<bool>) -> anyhow::Result<(Info, Content, Soli
         };
         return Ok((info, Content::Mesh(ready()?.upload_mesh(&m)?), vec![], None));
     }
+    if inside::is_ai(path) || inside::is_pur(path) {
+        let (info, d) = drawing(path, gone)?;
+        return Ok((info, Content::Tex(ready()?.upload_texture(d, false)?), vec![], None));
+    }
     let d = loom_media::tex::decode(path, true)?;
     let (width, height) = Some(path).filter(|p| psd::is_psd(p)).and_then(psd::size).unwrap_or((d.img.width(), d.img.height()));
     let data = loom_media::tex::is_data(path);
@@ -491,7 +508,7 @@ fn load_loop() {
             }
         };
         let stage = S.state.lock().unwrap().stage.as_ref().map(|s| s.paint == Paint::Colors);
-        let r = std::panic::catch_unwind(|| load(&path, stage)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
+        let r = std::panic::catch_unwind(|| load(&path, stage, &|| S.state.lock().unwrap().latest != seq)).unwrap_or_else(|_| Err(anyhow::anyhow!("decoder panicked")));
         if S.state.lock().unwrap().latest != seq {
             continue;
         }

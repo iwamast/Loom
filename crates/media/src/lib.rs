@@ -2,10 +2,12 @@
 pub mod anim;
 pub mod film;
 pub mod geo;
+pub mod inside;
 pub mod mesh;
 pub mod model;
 pub mod pack;
 pub mod places;
+pub mod pdf;
 pub mod psd;
 pub mod roles;
 pub mod tangent;
