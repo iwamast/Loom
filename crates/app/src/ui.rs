@@ -29,6 +29,7 @@ mod projects;
 mod play;
 mod model;
 mod quick;
+mod reader;
 mod skins;
 mod kits;
 mod sets;

@@ -99,6 +99,14 @@ pub const PAGE_BACK: &str = "前のアートボード";
 pub const PAGE_NEXT: &str = "次のアートボード";
 pub const PAGE_KEYS: &str = ", .　前後のアートボード";
 pub const PAGE_COMES: &str = "読み込み中…";
+/// テキストのファイル（.py .json など）
+pub const TEXT_LANGUAGE: &str = "言語";
+pub const TEXT_LINES: &str = "行数";
+/// 大きいファイルで、読んだ分だけの行数
+pub const TEXT_LINES_MORE: &str = "{} 以上";
+pub const TEXT_ENCODING: &str = "文字コード";
+pub const TEXT_MORE: &str = "大きいファイルのため、先頭の {} 行だけを表示しています";
+pub const TEXT_KEYS: [&str; 5] = ["ドラッグ　文字を選ぶ", "Ctrl+C　選んだ文字をコピー", "Ctrl+A　すべて選ぶ", "↑ ↓ PageUp PageDown　スクロール", "Home End　先頭・末尾"];
 /// .pur と .ma .mb、描けなかった .ai
 pub const SMALL_PICTURE: &str = "保存されている小さい画像を表示しています";
 pub const BIT_DEPTH: &str = "ビット深度";
