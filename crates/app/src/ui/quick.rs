@@ -6,7 +6,10 @@ use super::light::unread;
 use super::panel::{check, joined, paints, segment};
 use super::skins::{Sought, chart, depth, name_text, path_text, seek, tone_facts, tone_range};
 use super::*;
+use super::reader::Reader;
+use loom_media::text::{self, Text};
 use loom_viewer::{Client, Cmd, Event as ViewerEvent, Info, Look, Opts, Paint, Stage, Take};
+use std::sync::Arc;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -24,6 +27,7 @@ enum Load {
     Done(Info),
     /// Why, or nothing when files of that type cannot be looked at.
     Failed(String),
+    Text(Arc<Text>),
     /// Looking at it would download it: that is for the user to say.
     Online,
 }
@@ -38,6 +42,8 @@ struct Item {
     load: Load,
     /// Known although it cannot be shown.
     facts: Option<Info>,
+    /// It has only just been asked for.
+    soon: bool,
 }
 
 /// A picture that moves. The viewer keeps the time.
@@ -60,6 +66,7 @@ pub struct QuickLook {
     film: Running,
     /// Which page of an Illustrator file, from 0.
     page: u32,
+    pub(super) reader: Reader,
     viewer: Option<Client>,
     _events: Option<Task<()>>,
     hwnd: isize,
@@ -89,6 +96,14 @@ impl QuickLook {
     #[cfg(test)]
     pub fn running(&self) -> (bool, i32) {
         (self.film.on, self.film.frame)
+    }
+
+    /// What is read, if it is a text.
+    pub(super) fn text(&self) -> Option<&Arc<Text>> {
+        match &self.item.as_ref()?.load {
+            Load::Text(x) => Some(x),
+            _ => None,
+        }
     }
 
     fn show(&self, on: bool) {
@@ -234,9 +249,16 @@ impl Main {
         }
         let mut load = Load::Waiting;
         if !e.is_picture() && e.kind != Kind::Mesh {
-            load = Load::Failed(String::new());
             self.quick.show(false);
             self.quick.send(&Cmd::Close);
+            load = if !e.online {
+                self.read_text(seq, path, cx);
+                // What was read before stays until the new one is there.
+                match self.quick.text().filter(|_| keep) {
+                    Some(x) => Load::Text(x.clone()),
+                    None => Load::Waiting,
+                }
+            } else if text::is_known(&path) { Load::Online } else { Load::Failed(String::new()) };
         } else if e.online {
             load = Load::Online;
             self.quick.show(false);
@@ -260,8 +282,46 @@ impl Main {
             })
             .detach();
         }
-        self.quick.item = Some(Item { rel: e.rel, from: from.to_string(), key: e.key, seq, load, facts: None });
+        if !matches!(load, Load::Text(_)) {
+            self.quick.reader = Reader::default();
+        }
+        self.quick.item = Some(Item { soon: !e.is_picture() && e.kind != Kind::Mesh, rel: e.rel, from: from.to_string(), key: e.key, seq, load, facts: None });
         cx.notify();
+    }
+
+    /// Any other file may be made of text.
+    fn read_text(&mut self, seq: u64, path: PathBuf, cx: &mut Context<Self>) {
+        let job = cx.background_executor().spawn(async move { text::read(&path) });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = this.update(cx, |m, cx| if let Some(i) = m.quick.item.as_mut().filter(|i| i.seq == seq) {
+                i.soon = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let found = job.await;
+            let _ = this.update(cx, |m, cx| {
+                let Some(i) = m.quick.item.as_mut().filter(|i| i.seq == seq) else { return };
+                let same = |x: &Text| matches!(&i.load, Load::Text(old) if old.all == x.all);
+                i.load = match found {
+                    Ok(Some(x)) => {
+                        // What was selected may be anywhere now.
+                        if !same(&x) {
+                            m.quick.reader.forget();
+                        }
+                        Load::Text(Arc::new(x))
+                    }
+                    Ok(None) => Load::Failed(String::new()),
+                    Err(e) => Load::Failed(unread(&format!("{e:#}"))),
+                };
+                let t = m.quick.opened_at.take().map_or(0, |t| t.elapsed().as_millis());
+                log(|| format!("quick look {} read in {t} ms", i.rel));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn close_quick(&mut self, cx: &mut Context<Self>) {
@@ -469,6 +529,9 @@ impl Main {
     }
 
     pub(super) fn quick_key(&mut self, e: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) {
+        if self.text_key(e, cx) {
+            return;
+        }
         if e.keystroke.modifiers.control {
             if e.keystroke.key == "c" {
                 let rel = self.quick.item.as_ref().map(|i| i.rel.clone());
@@ -527,9 +590,12 @@ impl Main {
     pub(super) fn quick_panel(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some((rel, message, info)) = self.quick.item.as_ref().map(|i| match &i.load {
             Load::Waiting if i.facts.is_some() => (i.rel.clone(), None, i.facts.clone()),
+            // Most texts are there before this could be read.
+            Load::Waiting if i.soon => (i.rel.clone(), None, None),
             Load::Waiting => (i.rel.clone(), Some(("読み込み中…".to_string(), false)), None),
             Load::Done(info) => (i.rel.clone(), None, Some(info.clone())),
             Load::Failed(_) => (i.rel.clone(), Some((NO_PREVIEW.to_string(), true)), i.facts.clone()),
+            Load::Text(_) => (i.rel.clone(), None, None),
             Load::Online => (i.rel.clone(), Some(("オンラインのみのファイルかもしれません。表示するとダウンロードします".to_string(), false)), None),
         }) else {
             return div().into_any_element();
@@ -546,7 +612,8 @@ impl Main {
         let (all_w, all_h) = (f32::from(window.viewport_size().width) / t.scale, f32::from(window.viewport_size().height) / t.scale);
         let (w, h) = ((all_w * 0.8).max(800.0).min(all_w - 32.0), ((all_h - 40.0) * 0.86).max(470.0).min(all_h - 40.0 - 24.0));
         let side = f32::from(s((w - FACTS_W).min(h - TOOLS_H) - 24.0)).max(64.0);
-        let picture = (!failed || entry.thumb == ThumbState::Ready).then(|| self.picture(&entry, side, window.scale_factor()));
+        let read = self.quick.text().cloned();
+        let picture = (read.is_none() && (!failed || entry.thumb == ThumbState::Ready)).then(|| self.picture(&entry, side, window.scale_factor()));
         // With nothing behind it, what it says is all there is to see.
         let alone = failed && picture.is_none();
         let (hwnd, placed) = (self.quick.hwnd, self.quick.placed.clone());
@@ -583,13 +650,16 @@ impl Main {
                     })))
                 }).when(failed, |d| {
                     let rel = rel.clone();
-                    d.child(button("open-with", "プログラムから開く").on_click(cx.listener(move |m, e: &ClickEvent, w, cx| {
+                    d.child(button("open-with", "プログラムから開く").debug_selector(|| "open-with".into()).on_click(cx.listener(move |m, e: &ClickEvent, w, cx| {
                         m.find_apps(&rel, cx);
                         m.open_context(super::context::On::OpenWith, vec![rel.clone()], e.position(), w, cx);
                     })))
                 })
             }))
-            .child(place.absolute().size_full());
+            .map(|d| match read {
+                Some(x) => d.child(self.text_view(x, cx)),
+                None => d.child(place.absolute().size_full()),
+            });
         // Inset, so that the square viewer window leaves the panel's round corners alone.
         let stage = div().flex_1().min_w_0().h_full().flex().flex_col().bg(rgb(t.quick)).rounded_l(s(9.0))
             // Other files have no tools.
@@ -723,6 +793,8 @@ impl Main {
         // Each part stands by itself, with room between them.
         let kind = if e.kind == Kind::Other { kind_name(e) } else { format!("{}（{}）", kind_name(e), e.ext().to_uppercase()) };
         let mut parts: Vec<Vec<(&'static str, String)>> = vec![vec![("種類", kind), ("場所", place), ("サイズ", listing::file_size(e.size)), ("更新日時", local_time(e.mtime))]];
+        let read = self.quick.text().cloned();
+        parts.extend(read.as_ref().map(|x| super::reader::text_facts(x)));
         // What the thumbnail worker knows already stands in until the viewer has read the file.
         let i = info.unwrap_or_else(|| Info {
             width: e.meta.width.unwrap_or(0), height: e.meta.height.unwrap_or(0), bits: e.meta.bits.unwrap_or(0) as _, channels: e.meta.channels.unwrap_or(0) as _, float: e.meta.float,
@@ -779,6 +851,7 @@ impl Main {
         let help: &[&str] = match e.kind {
             _ if e.is_picture() => &["ドラッグ　移動", "ホイール　拡大・縮小", "R G B A　チャンネル", "T　タイル表示", "[ ]　明るさ", "F　全体　　1　等倍"],
             Kind::Mesh => &["左ドラッグ　回転", "中ドラッグ　移動", "ホイール　ズーム", "L　Lit　　T　テクスチャ　　U　UV", "W　ワイヤー", "F　視点を戻す", "Enter　3D ビューアで開く"],
+            _ if read.is_some() => &words::TEXT_KEYS,
             _ => &[],
         };
         let film: &[&str] = if self.film().is_some() { &["P　再生・停止", ", .　前後のフレーム"] } else if self.pages().is_some() { &[words::PAGE_KEYS] } else { &[] };

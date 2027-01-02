@@ -4245,6 +4245,62 @@ fn quick_look_at_files_of_other_programs(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quick_look_reads_text(cx: &mut TestAppContext) {
+    let mut u = ui(cx, &["a.py", "b.blob", "c.dat", "d.sbs"]);
+    let dir = u.main.read_with(u.cx, |m, _| m.open.as_ref().unwrap().project.root.clone());
+    let long: String = (0..500).map(|i| format!("\tx{i} = 1\n")).collect();
+    std::fs::write(dir.join("a.py"), &long).unwrap();
+    std::fs::write(dir.join("b.blob"), b"ab\0\0").unwrap();
+    std::fs::write(dir.join("c.dat"), "\u{8349}むら").unwrap();
+    std::fs::write(dir.join("d.sbs"), "<a/>").unwrap();
+    let copied = |u: &mut Ui| {
+        u.keys("ctrl-c");
+        u.cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default()
+    };
+    let all = |u: &Ui| u.main.read_with(u.cx, |m, _| m.quick.text().map(|t| t.all.clone()));
+    u.select(&["a.py"]);
+    u.keys("space");
+    u.until("the text", |m| m.quick.text().is_some());
+    assert!(u.cx.debug_bounds("quick-text").is_some());
+    // With nothing selected it is the path that is copied.
+    assert!(copied(&mut u).ends_with("a.py"));
+    u.keys("ctrl-a");
+    assert_eq!(copied(&mut u), long.trim_end_matches('\n'));
+    // A line, by three clicks, at the top and after scrolling to the end.
+    let b = u.cx.debug_bounds("quick-text").unwrap();
+    let click = |u: &mut Ui, p: Point<Pixels>, n| {
+        u.cx.simulate_event(MouseDownEvent { position: p, button: MouseButton::Left, click_count: n, modifiers: Default::default(), first_mouse: false });
+        u.cx.simulate_event(MouseUpEvent { position: p, button: MouseButton::Left, click_count: n, modifiers: Default::default() });
+        u.settle();
+    };
+    let p = point(b.left() + px(80.0), b.top() + px(4.0));
+    click(&mut u, p, 3);
+    assert_eq!(copied(&mut u), "\tx0 = 1\n");
+    u.keys("down down");
+    click(&mut u, p, 3);
+    assert_eq!(copied(&mut u), "\tx2 = 1\n");
+    u.keys("end");
+    click(&mut u, point(p.x, b.bottom() - px(4.0)), 3);
+    assert_eq!(copied(&mut u), "\tx499 = 1");
+    // Over two lines, and past the end of the first.
+    u.keys("home");
+    u.cx.simulate_mouse_down(point(b.right() - px(20.0), b.top() + px(4.0)), MouseButton::Left, Modifiers::default());
+    u.cx.simulate_mouse_move(point(b.right() - px(20.0), b.top() + px(24.0)), MouseButton::Left, Modifiers::default());
+    u.cx.simulate_mouse_up(point(b.right() - px(20.0), b.top() + px(24.0)), MouseButton::Left, Modifiers::default());
+    u.settle();
+    assert_eq!(copied(&mut u), "\n\tx1 = 1");
+    u.keys("right");
+    u.cx.run_until_parked();
+    assert!(all(&u).is_none() && u.cx.debug_bounds("open-with").is_some());
+    u.keys("right");
+    u.until("text without a known end", |m| m.quick.text().is_some());
+    assert_eq!(all(&u).as_deref(), Some("\u{8349}むら"));
+    u.keys("right");
+    u.cx.run_until_parked();
+    assert!(all(&u).is_none());
+}
+
+#[gpui::test]
 fn quick_look_goes_through_the_artboards(cx: &mut TestAppContext) {
     use loom_viewer::{Event as E, Info};
     let mut u = ui(cx, &["a.ai", "b.ai"]);

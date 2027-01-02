@@ -3,6 +3,7 @@ pub mod anim;
 pub mod film;
 pub mod geo;
 mod iff;
+pub mod ink;
 pub mod inside;
 pub mod mesh;
 pub mod model;
@@ -14,6 +15,7 @@ pub mod roles;
 mod sgi;
 pub mod tangent;
 pub mod tex;
+pub mod text;
 pub mod tones;
 use std::path::Path;
 
